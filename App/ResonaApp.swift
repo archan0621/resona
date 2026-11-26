@@ -6,6 +6,6 @@ struct ResonaApp: App {
         WindowGroup("Resona") {
             ContentView()
         }
-        .defaultSize(width: 560, height: 340)
+        .defaultSize(width: 860, height: 760)
     }
 }

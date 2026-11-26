@@ -25,6 +25,7 @@
 		50AC5B558C98FF5A9D1BD250 /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 21563F53145858050763BCA7 /* Security.framework */; };
 		527F809DA8DD9ED32D08C9A9 /* CoreAudio.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 1F8921109518F65F26B3B3F5 /* CoreAudio.framework */; };
 		5F2A7FDE5060684F9D10C11A /* IOKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0FBDBB82BC02BAD760025D4D /* IOKit.framework */; };
+		748677F53E6504071DD14F67 /* ComparisonReport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6633378EBD97E5A588F55AF /* ComparisonReport.swift */; };
 		8474EBFA178466C50FBA6222 /* juce_audio_basics.mm in Sources */ = {isa = PBXBuildFile; fileRef = 161E1C53619B3D8021F615AA /* juce_audio_basics.mm */; settings = {COMPILER_FLAGS = "-fno-objc-arc"; }; };
 		BF48B70B72FAF676D9987FE0 /* WavReader.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C7A1838ED79D0C6400246325 /* WavReader.cpp */; };
 		D10F7147CFD1F298EF381A9D /* ComparisonResult.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50233D6185E664347394CD7B /* ComparisonResult.swift */; };
@@ -67,6 +68,7 @@
 		AC29AF414703F63D692693DC /* ContentView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		AC92F1CE622BD95D80E3A3C2 /* WavInfo.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = WavInfo.swift; sourceTree = "<group>"; };
 		B0DF93FD6466E5FD617EA3CF /* CoreMIDI.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreMIDI.framework; path = Platforms/MacOSX.platform/Developer/SDKs/MacOSX15.0.sdk/System/Library/Frameworks/CoreMIDI.framework; sourceTree = DEVELOPER_DIR; };
+		B6633378EBD97E5A588F55AF /* ComparisonReport.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ComparisonReport.swift; sourceTree = "<group>"; };
 		C015D697EDB8FCD72F456BE8 /* ResonaApp.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ResonaApp.swift; sourceTree = "<group>"; };
 		C4AD6AEBA838F860B021FC94 /* Accelerate.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Accelerate.framework; path = Platforms/MacOSX.platform/Developer/SDKs/MacOSX15.0.sdk/System/Library/Frameworks/Accelerate.framework; sourceTree = DEVELOPER_DIR; };
 		C7A1838ED79D0C6400246325 /* WavReader.cpp */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.cpp.cpp; path = WavReader.cpp; sourceTree = "<group>"; };
@@ -113,6 +115,7 @@
 				AC29AF414703F63D692693DC /* ContentView.swift */,
 				AC92F1CE622BD95D80E3A3C2 /* WavInfo.swift */,
 				50233D6185E664347394CD7B /* ComparisonResult.swift */,
+				B6633378EBD97E5A588F55AF /* ComparisonReport.swift */,
 			);
 			name = App;
 			path = App;
@@ -315,6 +318,7 @@
 				19B95110321B3B724DC11708 /* juce_dsp.mm in Sources */,
 				2C0ACE22C6DD7A86B41C1890 /* ebur128.c in Sources */,
 				D10F7147CFD1F298EF381A9D /* ComparisonResult.swift in Sources */,
+				748677F53E6504071DD14F67 /* ComparisonReport.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
