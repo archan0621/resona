@@ -36,6 +36,18 @@
             ReferencedContainer = "container:Resona.xcodeproj">
          </BuildableReference>
       </MacroExpansion>
+      <Testables>
+         <TestableReference
+            skipped = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "0A7183AD729189E95C6E0C51"
+               BuildableName = "ResonaTests.xctest"
+               BlueprintName = "ResonaTests"
+               ReferencedContainer = "container:Resona.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+      </Testables>
    </TestAction>
    <LaunchAction
       buildConfiguration = "Debug"
