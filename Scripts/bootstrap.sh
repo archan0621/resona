@@ -17,3 +17,15 @@ if [[ ! -f "$juce_dir/modules/juce_audio_formats/juce_audio_formats.h" ]] ||
     exit 1
 fi
 
+ebur128_revision=67b33abe1558160ed76ada1322329b0e9e058b02 # v1.2.6
+ebur128_dir=Vendor/libebur128
+
+if [[ ! -d "$ebur128_dir" ]]; then
+    git clone --depth 1 --branch v1.2.6 https://github.com/jiixyj/libebur128.git "$ebur128_dir"
+fi
+
+if [[ ! -f "$ebur128_dir/ebur128/ebur128.c" ]] ||
+   [[ "$(git -C "$ebur128_dir" rev-parse HEAD)" != "$ebur128_revision" ]]; then
+    echo "Expected libebur128 v1.2.6 ($ebur128_revision) in $ebur128_dir." >&2
+    exit 1
+fi
