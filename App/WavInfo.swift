@@ -1,4 +1,5 @@
 import Foundation
+import ResonaEngine
 
 struct WavInfo: Sendable {
     let sampleRate: Double

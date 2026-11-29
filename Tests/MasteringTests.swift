@@ -1,0 +1,75 @@
+import AVFoundation
+import XCTest
+@testable import Resona
+
+final class MasteringTests: XCTestCase {
+    func testSavedPresetRendersStereoWavWithPeakCeiling() throws {
+        let source = try fixture()
+        let output = temporaryWav()
+        var preset = MasteringPreset()
+        preset.name = "Ceiling test"
+        preset.outputGain = 12
+        preset.ceiling = -3
+
+        let saved = try JSONEncoder().encode(preset)
+        let restored = try JSONDecoder().decode(MasteringPreset.self, from: saved)
+        XCTAssertEqual(restored.name, preset.name)
+        XCTAssertEqual(restored.outputGain, preset.outputGain)
+
+        try restored.render(source: source, output: output)
+
+        let exported = try WavInfo(url: output)
+        XCTAssertEqual(exported.sampleRate, 48_000)
+        XCTAssertEqual(exported.channelCount, 2)
+        XCTAssertEqual(exported.bitsPerSample, 24)
+        XCTAssertEqual(exported.sampleCount, 4_800)
+
+        let file = try AVAudioFile(forReading: output)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 4_800))
+        try file.read(into: buffer)
+        let samples = try XCTUnwrap(buffer.floatChannelData)
+        let peak = (0..<Int(buffer.frameLength)).map { abs(samples[0][$0]) }.max()
+        XCTAssertEqual(try XCTUnwrap(peak), powf(10, -3.0 / 20), accuracy: 0.000_1)
+        for frame in 0..<Int(buffer.frameLength) {
+            XCTAssertEqual(samples[1][frame], -0.5 * samples[0][frame], accuracy: 0.000_01)
+        }
+    }
+
+    func testRenderingRefusesToOverwriteTheSource() throws {
+        let source = try fixture()
+        let original = try Data(contentsOf: source)
+        XCTAssertThrowsError(try MasteringPreset().render(source: source, output: source))
+        XCTAssertEqual(try Data(contentsOf: source), original)
+    }
+
+    private func temporaryWav() -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+            .appendingPathExtension("wav")
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return url
+    }
+
+    private func fixture() throws -> URL {
+        let url = temporaryWav()
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4_800))
+        let samples = try XCTUnwrap(buffer.floatChannelData)
+        buffer.frameLength = 4_800
+        for frame in 0..<4_800 {
+            let signal = Float(0.8 * sin(2 * .pi * Double(frame) / 48))
+            samples[0][frame] = signal
+            samples[1][frame] = -0.5 * signal
+        }
+
+        let file = try AVAudioFile(forWriting: url, settings: [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: 48_000,
+            AVNumberOfChannelsKey: 2,
+            AVLinearPCMBitDepthKey: 32,
+            AVLinearPCMIsFloatKey: true
+        ])
+        try file.write(from: buffer)
+        return url
+    }
+}

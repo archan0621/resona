@@ -2,11 +2,16 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct ContentView: View {
+    @AppStorage(MasteringPresetLibrary.storageKey) private var savedPresets = Data()
     @State private var original: WavSelection?
     @State private var mastered: WavSelection?
     @State private var result: ComparisonResult?
     @State private var errorMessage: String?
     @State private var isAnalyzing = false
+    @State private var showsPresetSheet = false
+    @State private var presetName = ""
+    @State private var presetMessage: String?
+    @State private var presetSaveError: String?
 
     var body: some View {
         ScrollView {
@@ -29,11 +34,22 @@ struct ContentView: View {
                         .disabled(original == nil || mastered == nil || isAnalyzing)
 
                     if isAnalyzing {
-                        ProgressView("Analyzing WAVs…")
+                        ProgressView("Analyzing WAVs and checking preset…")
                             .controlSize(.small)
+                    }
+                    if result?.preset != nil {
+                        Button("Save as Preset…") {
+                            presetName = mastered?.url.deletingPathExtension().lastPathComponent ?? ""
+                            presetSaveError = nil
+                            showsPresetSheet = true
+                        }
                     }
                 }
 
+                if let presetMessage {
+                    Label(presetMessage, systemImage: "checkmark.circle")
+                        .foregroundStyle(.secondary)
+                }
                 if let errorMessage {
                     Label(errorMessage, systemImage: "exclamationmark.circle")
                         .foregroundStyle(.red)
@@ -47,11 +63,52 @@ struct ContentView: View {
             .frame(maxWidth: .infinity, alignment: .top)
         }
         .frame(minWidth: 700, minHeight: 420)
+        .sheet(isPresented: $showsPresetSheet) {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Save Comparison Preset")
+                    .font(.headline)
+                Text("Save the estimated settings from this WAV pair to use in Master.")
+                    .foregroundStyle(.secondary)
+                TextField("Preset name", text: $presetName)
+                    .textFieldStyle(.roundedBorder)
+
+                if let presetSaveError {
+                    Text(presetSaveError)
+                        .foregroundStyle(.red)
+                }
+
+                HStack {
+                    Spacer()
+                    Button("Cancel") { showsPresetSheet = false }
+                        .keyboardShortcut(.cancelAction)
+                    Button("Save") { saveComparisonPreset() }
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(presetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .padding(24)
+            .frame(width: 420)
+        }
     }
 
     private func clearResult() {
         result = nil
         errorMessage = nil
+        presetMessage = nil
+    }
+
+    private func saveComparisonPreset() {
+        guard var preset = result?.preset else { return }
+        let name = presetName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        preset.name = name
+        do {
+            savedPresets = try MasteringPresetLibrary.save(preset, in: savedPresets, replaceExisting: false)
+            presetMessage = "Saved “\(name)”. Load it in Master."
+            showsPresetSheet = false
+        } catch {
+            presetSaveError = error.localizedDescription
+        }
     }
 
     private func compare() {
@@ -61,9 +118,11 @@ struct ContentView: View {
         Task {
             defer { isAnalyzing = false }
             do {
-                result = try await Task.detached(priority: .userInitiated) {
-                    try ComparisonResult(original: original, mastered: mastered)
-                }.value
+                result = try await NativeAudioJobs.shared.run {
+                    try await Task.detached(priority: .userInitiated) {
+                        try ComparisonResult(original: original, mastered: mastered)
+                    }.value
+                }
             } catch {
                 errorMessage = error.localizedDescription
             }
@@ -71,12 +130,13 @@ struct ContentView: View {
     }
 }
 
-private struct WavSelection: Sendable {
+struct WavSelection: Sendable {
+    let loadID = UUID()
     let url: URL
     let info: WavInfo
 }
 
-private struct WavInput: View {
+struct WavInput: View {
     let title: String
     @Binding var selection: WavSelection?
     let onChange: () -> Void
@@ -141,9 +201,11 @@ private struct WavInput: View {
         Task {
             defer { isReading = false }
             do {
-                selection = try await Task.detached(priority: .userInitiated) {
-                    try WavSelection(url: url, info: WavInfo(url: url))
-                }.value
+                selection = try await NativeAudioJobs.shared.run {
+                    try await Task.detached(priority: .userInitiated) {
+                        try WavSelection(url: url, info: WavInfo(url: url))
+                    }.value
+                }
             } catch {
                 errorMessage = error.localizedDescription
             }

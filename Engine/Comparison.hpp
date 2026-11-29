@@ -1,14 +1,9 @@
 #ifndef RESONA_COMPARISON_HPP
 #define RESONA_COMPARISON_HPP
 
+#include "Mastering.hpp"
 #include <string>
 #include <vector>
-
-struct ResonaLoudness {
-    double integrated;
-    double truePeak;
-    double range;
-};
 
 struct ResonaLevelPoint {
     double seconds;
@@ -20,6 +15,22 @@ struct ResonaBand {
     double lowHz;
     double highHz;
     double change;
+    double originalPower;
+    double timeSpread;
+};
+
+struct ResonaPresetCheck {
+    bool available{};
+    ResonaLoudness rendered{};
+    double quietError{};
+    double loudError{};
+    double meanBandError{};
+    double maxBandError{};
+    double referenceStereoWidth{};
+    double renderedStereoWidth{};
+    double shortPeakError{};
+    double shortStereoError{};
+    std::vector<ResonaBand> bands;
 };
 
 struct ResonaComparison {
@@ -37,6 +48,9 @@ struct ResonaComparison {
     double masteredWidth{};
     double originalStereoCorrelation{};
     double masteredStereoCorrelation{};
+    bool hasPreset{};
+    ResonaMasteringSettings preset{};
+    ResonaPresetCheck presetCheck{};
     std::vector<ResonaLevelPoint> levels;
     std::vector<ResonaBand> bands;
 };

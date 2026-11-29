@@ -1,0 +1,177 @@
+import Foundation
+import ResonaEngine
+
+enum FactoryPreset: Int32, CaseIterable, Identifiable, Sendable {
+    case balance, preserve, quietLift, snap, weight, open, warm, wide, center, dense
+    case switchTest
+
+    static let masteringPresets = allCases.filter { $0 != .switchTest }
+
+    var id: Int32 { rawValue }
+
+    var title: String {
+        switch self {
+        case .balance: "Balance"
+        case .preserve: "Preserve"
+        case .quietLift: "Quiet Lift"
+        case .snap: "Snap"
+        case .weight: "Weight"
+        case .open: "Open"
+        case .warm: "Warm"
+        case .wide: "Wide"
+        case .center: "Center"
+        case .dense: "Dense"
+        case .switchTest: "Switch Test"
+        }
+    }
+
+    var description: String {
+        switch self {
+        case .balance: "Even tone, gentle correction"
+        case .preserve: "Original tone and dynamics"
+        case .quietLift: "Bring out quieter details"
+        case .snap: "Sharpen the first hit of drums"
+        case .weight: "Fuller bass you can hear on speakers"
+        case .open: "Brighter highs, clearer quiet detail"
+        case .warm: "Rounder body and a softer top"
+        case .wide: "Push the upper stereo image outward"
+        case .center: "Bring the sides closer to the middle"
+        case .dense: "Hold peaks back and fill out the body"
+        case .switchTest: "Telephone tone with a repeating pulse"
+        }
+    }
+}
+
+struct FactoryPreview: Sendable {
+    let url: URL
+    let loudness: Double
+    let truePeak: Double
+    let range: Double
+    let peakReduction: Double
+    let quietLift: Double
+    let lowCut: Double
+    let highCut: Double
+    let sideScale: Double
+}
+
+struct FactoryAudition: Sendable {
+    let sourceLoudness: Double
+    let recommended: FactoryPreset
+    let previews: [FactoryPreset: FactoryPreview]
+    private let files: FactoryPreviewFiles
+
+    static func prepare(source: URL, estimatedPCMBytes: Int64,
+                        progress: @MainActor @Sendable (Int) -> Void) async throws -> FactoryAudition {
+        let sourceSession = try await Task.detached(priority: .userInitiated) {
+            try FactoryRenderSession(source: source)
+        }.value
+        // The audition only keeps the rendered files. Release JUCE's source buffer
+        // after the batch has drained, even when a render failed.
+        defer { sourceSession.close() }
+        let previews = try await sourceSession.renderAll(estimatedPCMBytes: estimatedPCMBytes, progress: progress)
+        return FactoryAudition(sourceLoudness: sourceSession.sourceLoudness,
+                               recommended: sourceSession.recommended, previews: previews, files: sourceSession.files)
+    }
+}
+
+private final class FactoryPreviewFiles: Sendable {
+    let directory: URL
+
+    init() throws {
+        directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Resona-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    }
+
+    deinit {
+        try? FileManager.default.removeItem(at: directory)
+    }
+}
+
+private final class FactoryRenderSession: @unchecked Sendable {
+    // The handle is read by workers and closed by prepare only after all workers have returned.
+    private var handle: OpaquePointer?
+    let files: FactoryPreviewFiles
+    let sourceLoudness: Double
+    let recommended: FactoryPreset
+
+    init(source: URL) throws {
+        let files = try FactoryPreviewFiles()
+
+        let access = source.startAccessingSecurityScopedResource()
+        defer { if access { source.stopAccessingSecurityScopedResource() } }
+        var info = ResonaFactoryInfo()
+        guard let session = source.path.withCString({ resonaOpenFactorySession($0, &info) }) else {
+            throw FactoryError(errorDescription: String(info.error))
+        }
+
+        handle = session
+        self.files = files
+        sourceLoudness = info.source.integrated
+        recommended = FactoryPreset(rawValue: info.recommended) ?? .balance
+    }
+
+    deinit {
+        close()
+    }
+
+    func close() {
+        if let handle {
+            resonaCloseFactorySession(handle)
+            self.handle = nil
+        }
+    }
+
+    private func render(_ preset: FactoryPreset) throws -> FactoryPreview {
+        guard let handle else { throw FactoryError(errorDescription: "The render session is closed.") }
+        let output = files.directory.appendingPathComponent(preset.title + ".wav")
+        let result = output.path.withCString { resonaRenderFactory(handle, preset.rawValue, $0) }
+        let error = String(result.error)
+        guard error.isEmpty else { throw FactoryError(errorDescription: error) }
+        return FactoryPreview(
+            url: output, loudness: result.output.integrated, truePeak: result.output.truePeak,
+            range: result.output.range, peakReduction: result.limiterReduction, quietLift: result.quietLift,
+            lowCut: result.dynamicLowCut, highCut: result.dynamicHighCut, sideScale: result.sideAboveBass
+        )
+    }
+
+    func renderAll(estimatedPCMBytes: Int64, progress: @MainActor @Sendable (Int) -> Void)
+        async throws -> [FactoryPreset: FactoryPreview] {
+        let presets = FactoryPreset.allCases
+        let workers = OperationQueue()
+        workers.qualityOfService = .userInitiated
+        let system = ProcessInfo.processInfo
+        let budget = min(Int64(system.physicalMemory / 6), 1_280 * 1_024 * 1_024)
+        let memorySlots = max(1, Int(budget / max(1, estimatedPCMBytes)))
+        // Each worker owns a full-size PCM copy. Keep simultaneous renders within the memory budget.
+        workers.maxConcurrentOperationCount = min(FactoryPreset.masteringPresets.count, max(1, system.activeProcessorCount), memorySlots)
+
+        return try await withThrowingTaskGroup(of: (FactoryPreset, FactoryPreview).self) { group in
+            for preset in presets {
+                group.addTask {
+                    let preview = try await withCheckedThrowingContinuation { continuation in
+                        workers.addOperation {
+                            do {
+                                continuation.resume(returning: try self.render(preset))
+                            } catch {
+                                continuation.resume(throwing: error)
+                            }
+                        }
+                    }
+                    return (preset, preview)
+                }
+            }
+
+            var previews: [FactoryPreset: FactoryPreview] = [:]
+            for try await (preset, preview) in group {
+                previews[preset] = preview
+                await progress(previews.count)
+            }
+            return previews
+        }
+    }
+
+    private struct FactoryError: LocalizedError {
+        let errorDescription: String?
+    }
+}

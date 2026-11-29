@@ -8,9 +8,13 @@ struct ComparisonReport: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
+            if let check = result.presetCheck {
+                presetCheck(check)
+            }
+
             GroupBox("Loudness · Full files") {
                 Grid(alignment: .trailing, horizontalSpacing: 24, verticalSpacing: 9) {
-                    tableHeader
+                    tableHeader()
                     Divider().gridCellUnsizedAxes(.horizontal)
                     metric("Integrated loudness", result.original.integrated, result.mastered.integrated, unit: "LUFS", deltaUnit: "LU")
                     metric("True peak", result.original.truePeak, result.mastered.truePeak, unit: "dBTP", deltaUnit: "dB")
@@ -34,17 +38,48 @@ struct ComparisonReport: View {
         }
     }
 
-    private var tableHeader: some View {
+    private func tableHeader(_ first: String = "Original", _ second: String = "Mastered") -> some View {
         GridRow {
             Color.clear
                 .frame(width: 1, height: 1)
                 .accessibilityHidden(true)
-            Text("Original")
-            Text("Mastered")
+            Text(first)
+            Text(second)
             Text("Change")
         }
         .font(.caption.weight(.medium))
         .foregroundStyle(.secondary)
+    }
+
+    private func presetCheck(_ check: ComparisonResult.PresetCheck) -> some View {
+        GroupBox("Preset check · This song") {
+            VStack(alignment: .leading, spacing: 14) {
+                Grid(alignment: .trailing, horizontalSpacing: 24, verticalSpacing: 9) {
+                    tableHeader("Reference", "Preset render")
+                    Divider().gridCellUnsizedAxes(.horizontal)
+                    metric("Integrated loudness", result.mastered.integrated, check.rendered.integrated, unit: "LUFS", deltaUnit: "LU")
+                    metric("True peak", result.mastered.truePeak, check.rendered.truePeak, unit: "dBTP", deltaUnit: "dB")
+                    metric("Loudness range", result.mastered.range, check.rendered.range, unit: "LU")
+                    if check.referenceStereoWidth.isFinite && check.renderedStereoWidth.isFinite {
+                        metric("Side relative to mid", check.referenceStereoWidth, check.renderedStereoWidth, unit: "dB")
+                    }
+                }
+                HStack(spacing: 24) {
+                    reading("Quiet sections vs. reference", check.quietError)
+                    reading("Loud sections vs. reference", check.loudError)
+                }
+                Text("Mean 20 ms peak error \(number(check.shortPeakError, "dB")) · Stereo width error \(number(check.shortStereoError, "dB"))")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if check.meanBandError.isFinite {
+                    DisclosureGroup("Level-matched band error · Mean \(number(check.meanBandError, "dB", digits: 2)) · Worst \(number(check.maxBandError, "dB", digits: 2))") {
+                        bandValues(check.bands)
+                    }
+                }
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 
     private func metric(_ title: String, _ original: Double, _ mastered: Double,
@@ -138,8 +173,8 @@ struct ComparisonReport: View {
                             BarMark(x: .value("Frequency band", band.label),
                                     y: .value("Change", band.change))
                                 .foregroundStyle(band.change >= 0 ? masteredColor : Color.teal)
-                                .accessibilityLabel("\(band.label) hertz")
-                                .accessibilityValue(number(band.change, "dB", signed: true))
+                                .accessibilityLabel(band.rangeLabel)
+                                .accessibilityValue(number(band.change, "dB", signed: true, digits: 2))
                         }
                     }
                     .chartXScale(domain: report.bands.map(\.label))
@@ -148,7 +183,9 @@ struct ComparisonReport: View {
                     .chartYAxisLabel("Change (dB)")
                     .accessibilityLabel("Mastered frequency balance relative to the original")
                     .frame(height: 205)
-                    Text("Overall RMS gain is removed. Empty bands have too little signal to compare.")
+                    bandValues(report.bands)
+
+                    Text("Overall RMS gain is removed. Spread measures the variation across time (10th–90th percentile).")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
@@ -158,6 +195,30 @@ struct ComparisonReport: View {
             }
             .padding(8)
         }
+    }
+
+    private func bandValues(_ bands: [ComparisonResult.Band]) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 12)],
+                  alignment: .leading, spacing: 12) {
+            ForEach(bands) { band in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(band.rangeLabel)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(number(band.change, "dB", signed: true, digits: 2))
+                        .font(.callout.weight(.semibold).monospacedDigit())
+                    if band.timeSpread.isFinite {
+                        Text("Spread \(number(band.timeSpread, "dB", digits: 2))")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .textSelection(.enabled)
+        .padding(.vertical, 4)
     }
 
     private func spectrumDomain(_ report: ComparisonResult.Aligned) -> ClosedRange<Double> {
@@ -171,7 +232,7 @@ struct ComparisonReport: View {
         GroupBox("Stereo · Aligned audio") {
             VStack(alignment: .leading, spacing: 8) {
                 Grid(alignment: .trailing, horizontalSpacing: 24, verticalSpacing: 9) {
-                    tableHeader
+                    tableHeader()
                     Divider().gridCellUnsizedAxes(.horizontal)
                     metric("Side relative to mid", report.originalWidth, report.masteredWidth, unit: "dB")
                     metric("Left / right correlation", report.originalStereoCorrelation,

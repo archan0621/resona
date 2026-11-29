@@ -1,0 +1,8 @@
+module ResonaEngine {
+    requires cplusplus
+    header "Comparison.hpp"
+    header "FactoryMastering.hpp"
+    header "Mastering.hpp"
+    header "WavReader.hpp"
+    export *
+}

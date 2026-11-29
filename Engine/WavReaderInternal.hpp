@@ -4,5 +4,6 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 
 std::unique_ptr<juce::AudioFormatReader> openWav(const char* path);
+bool readWavSamples(juce::AudioFormatReader& reader, juce::AudioBuffer<float>& audio);
 
 #endif

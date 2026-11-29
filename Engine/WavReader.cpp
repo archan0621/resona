@@ -27,3 +27,20 @@ ResonaWavInfo resonaInspectWav(const char* path)
     return {reader->sampleRate, reader->lengthInSamples,
             static_cast<int>(reader->numChannels), static_cast<int>(reader->bitsPerSample)};
 }
+
+bool readWavSamples(juce::AudioFormatReader& reader, juce::AudioBuffer<float>& audio)
+{
+    audio.setSize(static_cast<int>(reader.numChannels), static_cast<int>(reader.lengthInSamples));
+    if (!reader.read(audio.getArrayOfWritePointers(), audio.getNumChannels(), 0, audio.getNumSamples()))
+        return false;
+
+    if (reader.usesFloatingPointData) {
+        for (int ch = 0; ch < audio.getNumChannels(); ++ch) {
+            const auto* samples = audio.getReadPointer(ch);
+            if (!std::all_of(samples, samples + audio.getNumSamples(),
+                             [](float sample) { return std::isfinite(sample) && std::abs(sample) <= 1e6f; }))
+                return false;
+        }
+    }
+    return true;
+}
