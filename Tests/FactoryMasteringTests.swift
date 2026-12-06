@@ -32,18 +32,47 @@ final class FactoryMasteringTests: XCTestCase {
         let original = try fixture()
         let audition = try await prepare(original)
         defer { withExtendedLifetime(audition) {} }
-        let preserve = try read(XCTUnwrap(audition.previews[.preserve]).url)
-        let quiet = try read(XCTUnwrap(audition.previews[.quietLift]).url)
-        let open = try read(XCTUnwrap(audition.previews[.open]).url)
-        let snap = try read(XCTUnwrap(audition.previews[.snap]).url)
-        let dense = try read(XCTUnwrap(audition.previews[.dense]).url)
-        let wide = try read(XCTUnwrap(audition.previews[.wide]).url)
-        let center = try read(XCTUnwrap(audition.previews[.center]).url)
+        let renders = try FactoryPreset.masteringPresets.map { preset in
+            (preset, try read(XCTUnwrap(audition.previews[preset]).url))
+        }
+        let audio = Dictionary(uniqueKeysWithValues: renders)
+        let preserve = try XCTUnwrap(audio[.preserve])
+        let quiet = try XCTUnwrap(audio[.quietLift])
+        let open = try XCTUnwrap(audio[.open])
+        let snap = try XCTUnwrap(audio[.snap])
+        let dense = try XCTUnwrap(audio[.dense])
+        let wide = try XCTUnwrap(audio[.wide])
+        let center = try XCTUnwrap(audio[.center])
 
         XCTAssertGreaterThan(try quietContrast(quiet) - quietContrast(preserve), 1.0)
         XCTAssertGreaterThan(try highDetail(open) - highDetail(preserve), 5.0)
         XCTAssertGreaterThan(try attackContrast(snap) - attackContrast(dense), 1.0)
         XCTAssertGreaterThan(try stereoWidth(wide) - stereoWidth(center), 4.0)
+
+        for (index, (preset, samples)) in renders.enumerated() {
+            for (other, reference) in renders.dropFirst(index + 1) {
+                XCTAssertGreaterThan(try gainMatchedResidual(samples, reference), 0.02,
+                                     "\(preset.title) and \(other.title) differ too little after gain matching")
+            }
+        }
+    }
+
+    private func gainMatchedResidual(_ audio: AVAudioPCMBuffer, _ reference: AVAudioPCMBuffer) throws -> Double {
+        let samples = try XCTUnwrap(audio.floatChannelData)
+        let target = try XCTUnwrap(reference.floatChannelData)
+        var inputPower = 0.0
+        var targetPower = 0.0
+        var cross = 0.0
+        for frame in stride(from: 0, to: Int(audio.frameLength), by: 8) {
+            for channel in 0..<2 {
+                let input = Double(samples[channel][frame])
+                let output = Double(target[channel][frame])
+                inputPower += input * input
+                targetPower += output * output
+                cross += input * output
+            }
+        }
+        return sqrt(max(0, 1 - cross * cross / (inputPower * targetPower)))
     }
 
     private func prepare(_ source: URL) async throws -> FactoryAudition {

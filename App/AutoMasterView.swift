@@ -319,7 +319,7 @@ struct AutoMasterView: View {
         if preview.quietLift > 0.1 { readings.append("Quiet lift up to \(reading(preview.quietLift, "dB"))") }
         if preview.lowCut > 0.1 { readings.append("Momentary low-mid cut \(reading(preview.lowCut, "dB"))") }
         if preview.highCut > 0.1 { readings.append("Momentary high cut \(reading(preview.highCut, "dB"))") }
-        if preview.sideScale != 1 { readings.append("Upper side \(reading(preview.sideScale * 100, "%"))") }
+        if preview.sideScale != 1 { readings.append("High-frequency side \(reading(preview.sideScale * 100, "%"))") }
         if preview.peakReduction > 0.1 { readings.append("Peak limiting up to \(reading(preview.peakReduction, "dB"))") }
         return readings.joined(separator: " · ")
     }

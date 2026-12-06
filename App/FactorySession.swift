@@ -27,16 +27,16 @@ enum FactoryPreset: Int32, CaseIterable, Identifiable, Sendable {
 
     var description: String {
         switch self {
-        case .balance: "Even tone, gentle correction"
-        case .preserve: "Original tone and dynamics"
-        case .quietLift: "Bring out quieter details"
-        case .snap: "Sharpen the first hit of drums"
-        case .weight: "Fuller bass you can hear on speakers"
-        case .open: "Brighter highs, clearer quiet detail"
-        case .warm: "Rounder body and a softer top"
-        case .wide: "Push the upper stereo image outward"
-        case .center: "Bring the sides closer to the middle"
-        case .dense: "Hold peaks back and fill out the body"
+        case .balance: "Clear mids, centered bass, gently controlled peaks"
+        case .preserve: "Natural dynamics with a touch of air and attack"
+        case .quietLift: "Lift low-level detail and give it room in the mix"
+        case .snap: "Bring drum attacks forward and pull the sustain back"
+        case .weight: "Fuller bass with harmonics that carry on small speakers"
+        case .open: "Bright highs, lifted detail, and a more open low midrange"
+        case .warm: "Rounded harmonics, fuller mids, and a softer top"
+        case .wide: "Spread the upper image around a tight bass center"
+        case .center: "Bring the lead forward and pull the sides inward"
+        case .dense: "Compact peaks, bring up quiet sounds, fill out the mids"
         case .switchTest: "Telephone tone with a repeating pulse"
         }
     }
@@ -131,7 +131,7 @@ private final class FactoryRenderSession: @unchecked Sendable {
         return FactoryPreview(
             url: output, loudness: result.output.integrated, truePeak: result.output.truePeak,
             range: result.output.range, peakReduction: result.limiterReduction, quietLift: result.quietLift,
-            lowCut: result.dynamicLowCut, highCut: result.dynamicHighCut, sideScale: result.sideAboveBass
+            lowCut: result.dynamicLowCut, highCut: result.dynamicHighCut, sideScale: result.highSideScale
         )
     }
 

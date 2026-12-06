@@ -18,7 +18,7 @@ struct ResonaFactoryRender {
     double dynamicLowCut{};
     double dynamicHighCut{};
     double quietLift{};
-    double sideAboveBass{};
+    double highSideScale{};
 };
 
 ResonaFactorySession* resonaOpenFactorySession(const char* path, ResonaFactoryInfo& info);

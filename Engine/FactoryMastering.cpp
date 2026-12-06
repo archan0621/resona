@@ -42,10 +42,15 @@ struct FactoryPlan {
     double dynamicHigh{};
     double bassSide{1};
     double upperSide{1};
+    double bodySideGain{};
+    double airSideGain{};
     double target{};
     double limiterHeadroom{};
     double maxLift{};
     double attackAccent{};
+    double sustainCut{};
+    double saturationMix{};
+    double saturationFrequency{};
 };
 
 double db(double power) { return 10 * std::log10(std::max(1e-16, power)); }
@@ -195,41 +200,61 @@ FactoryPlan makePlan(FactoryPreset preset, const SourceStats& s, int rate)
     plan.limiterHeadroom = 1.0;
     switch (preset) {
     case balance:
-        dsp.midGain = -bodyCorrection;
-        dsp.highGain = std::clamp((0.065 - tone.highShare) * 26, 0.0, 1.5);
+        dsp.midGain = -1.1 - bodyCorrection;
+        dsp.highGain = std::clamp((0.09 - tone.highShare) * 26, 0.0, 1.8);
+        dsp.threshold = std::clamp(s.loud - 0.5, -42.0, -5.0);
+        dsp.ratio = 1.55;
+        plan.presenceFrequency = 1150;
+        plan.presenceGain = 1.9;
         plan.dynamicLow = lowVariation * 0.75;
+        plan.bassSide = 0.82;
         break;
     case preserve:
         plan.target = -14.0;
-        plan.limiterHeadroom = 0;  // Level matching with the original envelope intact.
+        plan.limiterHeadroom = 0;
+        dsp.lowFrequency = 40;
+        dsp.lowGain = -0.9;
+        dsp.highFrequency = std::min(7900.0, rate * 0.39);
+        dsp.highGain = 1.3;
+        plan.attackAccent = 1.9;
         break;
     case quietLift:
         plan.target = -11.2;
         plan.limiterHeadroom = 1.2;
-        dsp.midGain = -bodyCorrection * 0.65;
-        dsp.attackMs = 16;
-        dsp.releaseMs = 110;
-        plan.maxLift = detailRoom;
+        dsp.midGain = -0.8 - bodyCorrection * 0.65;
+        dsp.highFrequency = std::min(7600.0, rate * 0.39);
+        dsp.highGain = 2.5;
+        dsp.attackMs = 13;
+        dsp.releaseMs = 150;
+        plan.maxLift = std::min(12.0, detailRoom * 1.3);
+        plan.bodySideGain = 1.5;
         break;
     case snap:
         plan.target = -12.5;
         plan.limiterHeadroom = 0.25;
-        plan.attackAccent = std::clamp(4.4 - (s.transientCrest - 9) * 0.23, 2.2, 4.8);
+        plan.attackAccent = std::clamp(5.4 - (s.transientCrest - 9) * 0.23, 3.2, 6.0);
+        plan.sustainCut = 2.4;
         dsp.lowFrequency = 110;
-        dsp.lowGain = tone.bassShare < 0.3 ? 1.0 : 0.20;
-        plan.presenceGain = 1.05;
+        dsp.lowGain = tone.bassShare < 0.4 ? 1.5 : 0.4;
+        dsp.midGain = -1.6;
+        plan.presenceFrequency = 2900;
+        plan.presenceGain = 3.1;
         plan.dynamicLow = lowVariation;
+        plan.bassSide = 0.74;
         break;
     case weight:
         dsp.lowFrequency = 70;
-        dsp.lowGain = std::clamp((0.42 - tone.bassShare) * 7, 0.0, 2.2);
+        dsp.lowGain = std::clamp((0.55 - tone.bassShare) * 9, 0.0, 2.8);
         if (tone.subShare > 0.19)
             dsp.lowGain = 0;
-        dsp.midFrequency = 126;
-        dsp.midQ = 0.85;
-        dsp.midGain = std::clamp(3.6 - (tone.bassShare - 0.25) * 10, 0.75, 4.2);
+        dsp.midFrequency = 115;
+        dsp.midQ = 0.78;
+        dsp.midGain = std::clamp(5.3 - (tone.bassShare - 0.25) * 7, 2.2, 6.0);
+        dsp.highGain = -1.1;
         plan.dynamicLow = lowVariation;
-        plan.bassSide = tone.wideBass > -9 ? 0.80 : 1;
+        plan.bassSide = 0.60;
+        plan.saturationMix = 0.32;
+        plan.saturationFrequency = 155;
         break;
     case open: {
         // A dark mix can take a broad shelf. Back off as the input already contains more high-band energy.
@@ -239,37 +264,50 @@ FactoryPlan makePlan(FactoryPreset preset, const SourceStats& s, int rate)
         dsp.lowFrequency = 54;
         dsp.lowGain = std::clamp(1.8 + (0.43 - tone.bassShare) * 14, 0.0, 3.0)
                     * std::clamp(1 - tone.subShare * 4, 0.0, 1.0);
-        dsp.midGain = -std::clamp(1.6 + bodyCorrection * 0.8, 1.6, 3.0);
+        dsp.midGain = -std::clamp(2.3 + bodyCorrection * 0.9, 2.3, 3.8);
         dsp.midQ = 0.65;
         dsp.highFrequency = std::min(3900.0, rate * 0.39);
         dsp.highGain = 0.6 + airRoom * 8.6;
-        plan.presenceGain = std::clamp((1.0 - tone.presenceContrast) * 0.25, 0.0, 1.35);
+        plan.presenceGain = std::clamp((1.0 - tone.presenceContrast) * 0.30, 0.3, 1.7);
         plan.dynamicHigh = edgeVariation;
-        if (s.sideToMid < -7)
-            plan.upperSide = 1 + airRoom * 0.14;
-        dsp.attackMs = 16;
-        dsp.releaseMs = 110;
-        plan.maxLift = std::min(9.0, detailRoom * 0.90);
+        plan.bassSide = tone.wideBass < -15 ? 1.75 : 1.03;
+        plan.bodySideGain = s.sideToMid < -7 ? 2.4 : 0.85;
+        plan.airSideGain = 0.6;
+        dsp.threshold = std::clamp(s.loud - 1.0, -42.0, -5.0);
+        dsp.ratio = 1.75;
+        dsp.attackMs = 17;
+        dsp.releaseMs = 105;
+        plan.maxLift = std::min(10.5, detailRoom * 1.15);
         break;
     }
     case warm:
-        dsp.highFrequency = std::min(3100.0, rate * 0.39);
-        dsp.highGain = -std::clamp(2.1 + tone.highShare * 10, 2.1, 4.0);
-        dsp.midFrequency = 280;
+        dsp.highFrequency = std::min(2750.0, rate * 0.39);
+        dsp.highGain = -std::clamp(3.4 + tone.highShare * 10, 3.4, 5.4);
+        dsp.midFrequency = 330;
         dsp.midQ = 0.60;
-        dsp.midGain = std::clamp(2.0 - bodyCorrection, 0.4, 2.0);
+        dsp.midGain = std::clamp(3.0 - bodyCorrection, 1.2, 3.0);
         plan.dynamicHigh = edgeVariation * 0.8;
+        plan.saturationMix = 0.44;
+        plan.saturationFrequency = 670;
+        plan.airSideGain = -1.8;
         break;
     case wide:
-        plan.upperSide = 1 + 0.58 * std::clamp((-4 - s.sideToMid) / 9, 0.0, 1.0);
+        plan.upperSide = 1 + 0.65 * std::clamp((-3 - s.sideToMid) / 9, 0.0, 1.0);
         if (s.sideToMid < -32)
             plan.upperSide = 1.18;
-        plan.bassSide = tone.wideBass > -10 ? 0.83 : 1;
+        plan.bassSide = 0.74;
+        plan.airSideGain = s.sideToMid < -5 ? 2.3 : 0.7;
+        dsp.midGain = -1.0;
+        dsp.highGain = 1.0;
         break;
     case center:
-        plan.upperSide = s.sideToMid < -23 ? 0.83 : 0.54;
+        plan.upperSide = s.sideToMid < -23 ? 0.80 : 0.54;
         plan.bassSide = tone.wideBass < -20 ? 0.92 : 0.55;
-        plan.presenceGain = 0.45;
+        plan.bodySideGain = -1.8;
+        plan.presenceFrequency = 1900;
+        plan.presenceGain = 2.4;
+        dsp.lowFrequency = 125;
+        dsp.lowGain = -1.7;
         break;
     case dense:
         plan.target = -9.5;
@@ -278,10 +316,14 @@ FactoryPlan makePlan(FactoryPreset preset, const SourceStats& s, int rate)
         dsp.ratio = s.transientCrest > 12 ? 3.4 : 2.8;
         dsp.attackMs = 10;
         dsp.releaseMs = 150;
-        dsp.midGain = -bodyCorrection * 0.85;
+        dsp.lowGain = -1.1;
+        dsp.midFrequency = 650;
+        dsp.midGain = 1.75;
+        dsp.highGain = -1.2;
         plan.dynamicLow = lowVariation * 0.75;
         plan.dynamicHigh = edgeVariation * 0.5;
-        plan.maxLift = std::clamp((s.loud - s.quiet - 5) * 0.26, 0.0, 3.5);
+        plan.maxLift = std::clamp((s.loud - s.quiet - 5) * 0.30, 0.0, 4.5);
+        plan.bassSide = 0.74;
         break;
     case switchTest:
         plan.target = -14;
@@ -289,6 +331,8 @@ FactoryPlan makePlan(FactoryPreset preset, const SourceStats& s, int rate)
     case presetCount:
         break;
     }
+    dsp.midFrequency = std::min(dsp.midFrequency, rate * 0.39);
+    plan.presenceFrequency = std::min(plan.presenceFrequency, rate * 0.39);
 
     if (plan.maxLift > 0.1 && (preset == open || preset == quietLift)) {
         // Lift details across several quiet level bands, with the strongest lift below
@@ -403,15 +447,15 @@ double tameBand(juce::AudioBuffer<float>& audio, const juce::AudioBuffer<float>&
     return largest;
 }
 
-void shapeAttacks(juce::AudioBuffer<float>& audio, int rate, double loudLevel, double amount)
+void shapeAttacks(juce::AudioBuffer<float>& audio, int rate, double loudLevel, const FactoryPlan& plan)
 {
-    if (amount <= 0)
+    if (plan.attackAccent <= 0)
         return;
 
     const auto coefficient = [rate](double seconds) { return std::exp(-1 / (rate * seconds)); };
     const double fastAttack = coefficient(0.0008), fastRelease = coefficient(0.007);
     const double bodyAttack = coefficient(0.028), bodyRelease = coefficient(0.105);
-    const double trigger = amplitude(std::clamp(loudLevel - 15, -60.0, -12.0));
+    const double trigger = amplitude(std::clamp(loudLevel - 19, -63.0, -14.0));
     const int interval = std::max(1, rate / 1000);
     auto* left = audio.getWritePointer(0);
     auto* right = audio.getNumChannels() == 2 ? audio.getWritePointer(1) : nullptr;
@@ -425,9 +469,10 @@ void shapeAttacks(juce::AudioBuffer<float>& audio, int rate, double loudLevel, d
         body = peak + slow * (body - peak);
         if (frame % interval == 0) {
             const double onset = 20 * std::log10((edge + trigger) / (body + trigger));
-            const double active = std::clamp(edge / trigger - 1, 0.0, 1.0);
-            const double accent = amount * active * std::clamp((onset - 1.0) / 5.0, 0.0, 1.0);
-            step = (amplitude(accent) - gain) / interval;
+            const double active = std::clamp(edge / trigger - 0.75, 0.0, 1.0);
+            const double accent = plan.attackAccent * std::clamp((onset - 0.55) / 4.3, 0.0, 1.0);
+            const double sustain = plan.sustainCut * std::clamp((1.1 - onset) / 1.1, 0.0, 1.0);
+            step = (amplitude(active * (accent - sustain)) - gain) / interval;
         }
         gain += step;
         left[frame] *= gain;
@@ -436,21 +481,55 @@ void shapeAttacks(juce::AudioBuffer<float>& audio, int rate, double loudLevel, d
     }
 }
 
+void colorBody(juce::AudioBuffer<float>& audio, int rate, double loudLevel, const FactoryPlan& plan)
+{
+    if (plan.saturationMix <= 0)
+        return;
+
+    const float knee = amplitude(std::clamp(loudLevel - 7, -38.0, -9.0));
+    const auto coefficients = MasteringEQ::makeLowPass(rate,
+        static_cast<float>(std::min(plan.saturationFrequency, rate * 0.10)));
+    for (int channel = 0; channel < audio.getNumChannels(); ++channel) {
+        juce::dsp::IIR::Filter<float> body(coefficients);
+        auto* samples = audio.getWritePointer(channel);
+        for (int frame = 0; frame < audio.getNumSamples(); ++frame) {
+            const float clean = body.processSample(samples[frame]);
+            const float drive = clean / knee;
+            const float saturated = clean / std::sqrt(1.0f + drive * drive);
+            samples[frame] += static_cast<float>(plan.saturationMix) * (saturated - clean);
+        }
+    }
+}
+
 void shapeStereo(juce::AudioBuffer<float>& audio, int rate, const FactoryPlan& plan)
 {
-    if (audio.getNumChannels() != 2 || (plan.upperSide == 1 && plan.bassSide == 1))
+    if (audio.getNumChannels() != 2)
         return;
-    juce::dsp::IIR::Filter<float> bass(MasteringEQ::makeLowPass(rate, 145.0f));
+    const auto bass = plan.bassSide != plan.upperSide
+        ? MasteringEQ::makeLowShelf(rate, 95.0f, 0.7071f, static_cast<float>(plan.bassSide / plan.upperSide)) : nullptr;
+    const auto body = plan.bodySideGain != 0
+        ? MasteringEQ::makePeakFilter(rate, static_cast<float>(std::min(445.0, rate * 0.39)),
+                                      0.74f, amplitude(plan.bodySideGain)) : nullptr;
+    const auto air = plan.airSideGain != 0
+        ? MasteringEQ::makeHighShelf(rate, static_cast<float>(std::min(2700.0, rate * 0.39)),
+                                     0.7071f, amplitude(plan.airSideGain)) : nullptr;
+    if (plan.upperSide == 1 && !bass && !body && !air)
+        return;
+    juce::dsp::IIR::Filter<float> bassFilter, bodyFilter, airFilter;
+    if (bass) bassFilter.coefficients = bass;
+    if (body) bodyFilter.coefficients = body;
+    if (air) airFilter.coefficients = air;
     auto* left = audio.getWritePointer(0);
     auto* right = audio.getWritePointer(1);
     for (int i = 0; i < audio.getNumSamples(); ++i) {
         const float mid = (left[i] + right[i]) * 0.5f;
-        const float side = (left[i] - right[i]) * 0.5f;
-        const float low = bass.processSample(side);
         // Change only the Side signal so the center signal survives mono summing.
-        const float shaped = static_cast<float>(side * plan.upperSide + low * (plan.bassSide - plan.upperSide));
-        left[i] = mid + shaped;
-        right[i] = mid - shaped;
+        float side = (left[i] - right[i]) * static_cast<float>(0.5 * plan.upperSide);
+        if (bass) side = bassFilter.processSample(side);
+        if (body) side = bodyFilter.processSample(side);
+        if (air) side = airFilter.processSample(side);
+        left[i] = mid + side;
+        right[i] = mid - side;
     }
 }
 
@@ -540,7 +619,8 @@ ResonaFactoryRender resonaRenderFactory(const ResonaFactorySession* session, int
         result.dynamicHighCut = tameBand(render, session->source, rate, stats.tone.edgeFrequency, plan.dynamicHigh);
         applyMasteringBody(render, rate, plan.dsp);
         addPresence(render, rate, plan);
-        shapeAttacks(render, rate, stats.loud, plan.attackAccent);
+        colorBody(render, rate, stats.loud, plan);
+        shapeAttacks(render, rate, stats.loud, plan);
         shapeStereo(render, rate, plan);
     }
 
@@ -570,7 +650,7 @@ ResonaFactoryRender resonaRenderFactory(const ResonaFactorySession* session, int
         return result;
     }
     result.quietLift = plan.maxLift;
-    result.sideAboveBass = render.getNumChannels() == 2 ? plan.upperSide : 1;
+    result.highSideScale = render.getNumChannels() == 2 ? plan.upperSide * amplitude(plan.airSideGain) : 1;
     result.error = writeMasteringWav(render, rate, outputPath);
     return result;
 }
