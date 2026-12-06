@@ -8,6 +8,8 @@ struct ResonaApp: App {
     var body: some Scene {
         WindowGroup("Resona") {
             TabView {
+                MIDIEditorView()
+                    .tabItem { Label("MIDI", systemImage: "pianokeys") }
                 AutoMasterView()
                     .tabItem { Label("Auto Master", systemImage: "waveform.path") }
                 ContentView()
@@ -17,7 +19,7 @@ struct ResonaApp: App {
             }
             .frame(minWidth: 740, minHeight: 460)
         }
-        .defaultSize(width: 860, height: 760)
+        .defaultSize(width: 1280, height: 820)
     }
 }
 
