@@ -373,7 +373,7 @@ struct MIDIEditorView: View {
             activate(composition.active)
         }
         .onChange(of: workspace.restoration) { _, _ in
-            stopPlayback()
+            if take != nil { stopPlayback() }
             activate(composition.active)
         }
         .alert("Replace overlapping chords?", isPresented: $confirmChords) {

@@ -177,9 +177,10 @@ extension MIDICompositionTests {
         song.current.program = 24
         try transport.synchronize(from: mixed, to: song)
         XCTAssertTrue(transport.isPlaying)
+        let voiced = song
         song.notes.removeAll()
-        try transport.synchronize(from: old, to: song)
-        XCTAssertFalse(transport.isPlaying)
+        try transport.synchronize(from: voiced, to: song)
+        XCTAssertTrue(transport.isPlaying)
     }
 }
 
@@ -2039,5 +2040,103 @@ extension MIDICompositionTests {
         XCTAssertEqual(song.requiredBars(at: 120), 2)
         song.tracks[1].performance?.base.intensity = 101
         XCTAssertThrowsError(try MIDIProject(song).data())
+    }
+
+    @MainActor
+    func testLoopEditsReachSamplerWithoutResettingClockOrStem() async throws {
+        let url = try writeStem(rate: 48000)
+        defer { try? FileManager.default.removeItem(at: url) }
+        var song = MIDIComposition(bpm: 120, bars: 2)
+        try song.addStems([AudioStem.read(url, at: 480)])
+        let transport = MIDITransport()
+        try transport.play(song, cycle: 480..<960)
+        defer { transport.stop() }
+        let levels = transport.levels
+        func monitor() async throws -> Float {
+            var peak: Float = 0
+            for _ in 0..<16 {
+                try await Task.sleep(for: .milliseconds(50))
+                transport.update()
+                XCTAssertTrue(transport.isPlaying)
+                XCTAssertTrue(transport.levels === levels)
+                XCTAssertTrue((480...960).contains(transport.tick(bpm: 120)))
+                peak = max(peak, levels.tracks[song.current.id]?.left ?? 0)
+            }
+            XCTAssertGreaterThan(levels.tracks[song.stems[0].id]?.left ?? 0, 0.01)
+            return peak
+        }
+        let empty = song
+        let silent = try await monitor()
+        XCTAssertLessThan(silent, 0.001)
+        song.notes = [MIDINote(pitch: 67, startTick: 720, durationTicks: 120)]
+        try transport.synchronize(from: empty, to: song)
+        let sounding = try await monitor()
+        XCTAssertGreaterThan(sounding, 0.001)
+        try transport.synchronize(from: song, to: empty)
+        _ = try await monitor()
+        let muted = try await monitor()
+        XCTAssertLessThan(muted, 0.001)
+        try transport.synchronize(from: empty, to: song)
+        let restored = try await monitor()
+        XCTAssertGreaterThan(restored, 0.001)
+    }
+
+    func testLiveEventReplacementMatchesFreshScheduleForCycleAndCountIn() throws {
+        var song = MIDIComposition(bars: 3)
+        song.chords = try XCTUnwrap(ChordBlock.progression("C Am Dm G7", startingAt: 0, length: 960))
+        song.addAccompaniment(.sustained)
+        let original = song.current
+        var map = try XCTUnwrap(original.playingMap)
+        map.edit(317..<3013) { $0.pattern = .broken; $0.complexity = .busy }
+        song.current.perform(map, over: song.chords)
+        let changed = song.current
+        let sequence = AVAudioSequencer(audioEngine: AVAudioEngine())
+        func snapshot(_ track: AVMusicTrack) -> [String] {
+            var notes = [String]()
+            track.enumerateEvents(in: AVMakeBeatRange(0, 24)) { event, time, _ in
+                if let note = event as? AVMIDINoteEvent {
+                    notes.append("\(time.pointee) \(note.key) \(note.velocity) \(note.duration)")
+                }
+            }
+            return notes.sorted()
+        }
+        for loop in [false, true] {
+            let window = PlaybackWindow(end: 5760, start: 120, cycle: loop ? 120..<3199 : nil, leadInBeats: loop ? 0 : 4)
+            let track = sequence.createAndAppendTrack()
+            window.write(original, to: track)
+            let baseline = snapshot(track)
+            let fresh = sequence.createAndAppendTrack()
+            window.write(changed, to: fresh)
+            for _ in 0..<3 {
+                window.replace(original, with: changed, on: track)
+                XCTAssertEqual(snapshot(track), snapshot(fresh))
+                window.replace(changed, with: original, on: track)
+                XCTAssertEqual(snapshot(track), baseline)
+                XCTAssertEqual(track.isLoopingEnabled, loop)
+                XCTAssertEqual(track.lengthInBeats, fresh.lengthInBeats)
+            }
+        }
+    }
+
+    @MainActor
+    func testLiveInsertChasesHeldNotesAndKeepsLinearClockMoving() async throws {
+        var song = MIDIComposition(bars: 4)
+        let transport = MIDITransport()
+        transport.seek(to: 1920, in: song)
+        try transport.play(song)
+        defer { transport.stop() }
+        try await Task.sleep(for: .milliseconds(180))
+        let initial = transport.tick(bpm: 120)
+        let empty = song
+        song.notes = [MIDINote(pitch: 67, startTick: 0, durationTicks: 5760)]
+        try transport.synchronize(from: empty, to: song)
+        try await Task.sleep(for: .milliseconds(300))
+        transport.update()
+        XCTAssertGreaterThan(transport.levels.tracks[song.current.id]?.left ?? 0, 0.001)
+        let elapsed = transport.tick(bpm: 120) - initial
+        XCTAssertGreaterThan(elapsed, 200)
+        XCTAssertLessThan(elapsed, 600)
+        try transport.synchronize(from: song, to: empty)
+        XCTAssertTrue(transport.isPlaying)
     }
 }

@@ -310,6 +310,69 @@ enum MIDIComposerError: LocalizedError {
     }
 }
 
+/// Map project ticks to the sequencer's local beat zero, including count-in and cycle boundaries.
+struct PlaybackWindow {
+    let range: Range<Int>
+    let padding: Int
+    let looping: Bool
+
+    init(end: Int, start: Int, cycle: Range<Int>?, leadInBeats: Int) {
+        let origin = start - leadInBeats * MIDIComposition.ticksPerBeat
+        range = cycle ?? max(0, origin)..<end
+        padding = cycle == nil ? max(0, -origin) : 0
+        looping = cycle != nil
+    }
+
+    private var ppq: Double { Double(MIDIComposition.ticksPerBeat) }
+    private var length: Double { Double(range.count + padding) / ppq }
+
+    private func add(_ note: MIDINote, to track: AVMusicTrack) {
+        let event = AVMIDINoteEvent(channel: 0, key: UInt32(note.pitch), velocity: UInt32(note.velocity),
+                                    duration: Double(note.durationTicks) / ppq)
+        track.addEvent(event, at: Double(padding + note.startTick) / ppq)
+    }
+
+    func write(_ part: MIDITrack, to track: AVMusicTrack) {
+        for note in part.clipped(to: range) { add(note, to: track) }
+        track.lengthInBeats = length
+        if looping {
+            track.loopRange = AVMakeBeatRange(0, length)
+            track.numberOfLoops = AVMusicTrackLoopCount.forever.rawValue
+            track.isLoopingEnabled = true
+        }
+    }
+
+    // Compare sounding values, since regenerating accompaniment and expanding loops assign new IDs.
+    func replace(_ before: MIDITrack, with after: MIDITrack, on track: AVMusicTrack) {
+        let old = Dictionary(grouping: before.clipped(to: range), by: \.startTick)
+        let new = Dictionary(grouping: after.clipped(to: range), by: \.startTick)
+        let changed = Set(old.keys).union(new.keys).filter { tick in
+            guard let a = old[tick], let b = new[tick] else { return true }
+            return !a.elementsEqual(b) { $0.pitch == $1.pitch && $0.durationTicks == $1.durationTicks && $0.velocity == $1.velocity }
+        }
+        guard let first = changed.min(), let last = changed.max() else { return }
+        let span = AVMakeBeatRange(max(0, Double(first + padding) - 0.5) / ppq, Double(last - first + 1) / ppq)
+        // Clearing an empty music track raises an exception. Only remove actual onsets.
+        track.enumerateEvents(in: span) { _, beat, remove in
+            let tick = Int((beat.pointee * ppq).rounded()) - padding
+            if changed.contains(tick) { remove.pointee = true }
+        }
+        for tick in changed.sorted() {
+            for note in new[tick] ?? [] { add(note, to: track) }
+        }
+    }
+
+    func held(_ part: MIDITrack, at tick: Int) -> [Int: MIDINote] {
+        var sounding = [Int: MIDINote]()
+        guard range.contains(tick) else { return sounding }
+        for note in part.playbackNotes where note.startTick < tick && tick < note.startTick + note.durationTicks {
+            if let previous = sounding[note.pitch], previous.startTick > note.startTick { continue }
+            sounding[note.pitch] = note
+        }
+        return sounding
+    }
+}
+
 @MainActor
 final class MIDITransport: ObservableObject {
     @Published private(set) var isPlaying = false
@@ -320,6 +383,9 @@ final class MIDITransport: ObservableObject {
     private var duration: TimeInterval = 0
     private var instruments: [UUID: AVAudioUnitSampler] = [:]
     private var players: [StemPlayer] = []
+    private var window: PlaybackWindow?
+    private var musicTracks: [UUID: AVMusicTrack] = [:]
+    private var releases = [UUID: [Int: Task<Void, Never>]]()
     private(set) var levels = MixerLevels()
 
     func synchronize(from old: MIDIComposition, to song: MIDIComposition) throws {
@@ -331,17 +397,21 @@ final class MIDITransport: ObservableObject {
         guard isPlaying else { return }
         guard old.stems.count == song.stems.count,
               zip(old.stems, song.stems).allSatisfy({ $0.matchesTimeline($1) }),
-              old.tracks.count == song.tracks.count,
-              zip(old.tracks, song.tracks).allSatisfy({ a, b in
-                  a.id == b.id && a.notes == b.notes && a.loopedRegions == b.loopedRegions
-              }) else { pause(); return }
+              let window, song.tracks.count == musicTracks.count,
+              song.tracks.allSatisfy({ musicTracks[$0.id] != nil }) else { pause(); return }
+        let previous = Dictionary(uniqueKeysWithValues: old.tracks.map { ($0.id, $0) })
         do {
-            for (before, after) in zip(old.tracks, song.tracks) {
-                guard let sampler = instruments[after.id],
-                      before.program != after.program || before.drums != after.drums ||
-                        before.variation != after.variation else { continue }
-                sampler.sendController(120, withValue: 0, onChannel: 0)
-                try loadVoice(after, into: sampler)
+            for after in song.tracks {
+                guard let before = previous[after.id], let sampler = instruments[after.id],
+                      let track = musicTracks[after.id] else { pause(); return }
+                if before.program != after.program || before.drums != after.drums || before.variation != after.variation {
+                    sampler.sendController(120, withValue: 0, onChannel: 0)
+                    try loadVoice(after, into: sampler)
+                }
+                if before.notes != after.notes || before.loopedRegions != after.loopedRegions {
+                    window.replace(before, with: after, on: track)
+                    chase(before, after, sampler: sampler, window: window, bpm: song.bpm)
+                }
             }
         } catch {
             pause()
@@ -351,6 +421,37 @@ final class MIDITransport: ObservableObject {
         engine?.mainMixerNode.outputVolume = song.outputVolume
         Self.mix(song, instruments: instruments)
         StemPlayer.mix(players, song: song)
+    }
+
+    /// Start newly held notes on a separate channel so the previous sequence's pending
+    /// note-offs cannot silence them. Velocity-only edits take effect on the next attack.
+    private func chase(_ before: MIDITrack, _ after: MIDITrack, sampler: AVAudioUnitSampler,
+                       window: PlaybackWindow, bpm: Int) {
+        let now = tick(bpm: bpm)
+        let old = window.held(before, at: now)
+        let new = window.held(after, at: now)
+        for pitch in Set(old.keys).union(new.keys) {
+            if let a = old[pitch], let b = new[pitch], a.startTick == b.startTick && a.durationTicks == b.durationTicks {
+                continue
+            }
+            let key = UInt8(pitch)
+            if old[pitch] != nil { sampler.stopNote(key, onChannel: 0) }
+            if let release = releases[after.id]?.removeValue(forKey: pitch) {
+                release.cancel()
+                sampler.stopNote(key, onChannel: 1)
+            }
+            guard let note = new[pitch] else { continue }
+            let end = min(window.range.upperBound, note.startTick + note.durationTicks)
+            let seconds = Double(end - now) * 60 / Double(bpm * MIDIComposition.ticksPerBeat)
+            sampler.startNote(key, withVelocity: UInt8(note.velocity), onChannel: 1)
+            let id = after.id
+            releases[id, default: [:]][pitch] = Task { [weak self, weak sampler] in
+                try? await Task.sleep(for: .seconds(seconds))
+                guard !Task.isCancelled else { return }
+                sampler?.stopNote(key, onChannel: 1)
+                self?.releases[id]?[pitch] = nil
+            }
+        }
     }
 
     nonisolated private static func mix(_ song: MIDIComposition, instruments: [UUID: AVAudioUnitSampler]) {
@@ -424,7 +525,10 @@ final class MIDITransport: ObservableObject {
         leadTime = Double(countInBeats) * 60 / Double(composition.bpm)
         position = max(0, startOffset - leadTime)
         let (engine, sequencer, instruments) = try Self.makeGraph(composition, cycle: cycle, start: start,
-                                                                  leadInBeats: countInBeats, levels: levels)
+                                                                  leadInBeats: countInBeats, levels: levels,
+                                                                  includeEmpty: true)
+        window = PlaybackWindow(end: end, start: start, cycle: cycle, leadInBeats: countInBeats)
+        musicTracks = Dictionary(uniqueKeysWithValues: zip(composition.tracks.map(\.id), sequencer.tracks))
         let players = try StemPlayer.attach(to: engine, song: composition,
                                             origin: start - countInBeats * MIDIComposition.ticksPerBeat,
                                             cycle: cycle, levels: levels)
@@ -463,6 +567,10 @@ final class MIDITransport: ObservableObject {
         countInBeats = 0
         leadTime = 0
         clickTrack = nil
+        window = nil
+        for tasks in releases.values { for task in tasks.values { task.cancel() } }
+        releases.removeAll()
+        musicTracks.removeAll()
         sequencer?.stop()
         for player in players { player.node.stop() }
         players.removeAll()
@@ -546,36 +654,23 @@ final class MIDITransport: ObservableObject {
     }
 
     nonisolated static func makeGraph(_ composition: MIDIComposition, cycle: Range<Int>? = nil,
-                                      start: Int = 0, leadInBeats: Int = 0, levels: MixerLevels? = nil)
+                                      start: Int = 0, leadInBeats: Int = 0, levels: MixerLevels? = nil,
+                                      includeEmpty: Bool = false)
         throws -> (AVAudioEngine, AVAudioSequencer, [UUID: AVAudioUnitSampler]) {
         var instruments: [UUID: AVAudioUnitSampler] = [:]
         let engine = AVAudioEngine()
         engine.mainMixerNode.outputVolume = composition.outputVolume
         let sequencer = AVAudioSequencer(audioEngine: engine)
         sequencer.tempoTrack.addEvent(AVExtendedTempoEvent(tempo: Double(composition.bpm)), at: 0)
-        let ppq = Double(MIDIComposition.ticksPerBeat)
         let end = composition.bars * MIDIComposition.ticksPerBar
         guard (0..<end).contains(start) else { throw MIDIComposerError.renderingFailed }
-        let origin = start - leadInBeats * MIDIComposition.ticksPerBeat
-        let range = cycle ?? max(0, origin)..<end
-        let padding = cycle == nil ? Double(max(0, -origin)) / ppq : 0
-        for part in composition.tracks where !part.notes.isEmpty {
+        let window = PlaybackWindow(end: end, start: start, cycle: cycle, leadInBeats: leadInBeats)
+        for part in composition.tracks where includeEmpty || !part.notes.isEmpty {
             let sampler = try attachInstrument(part, to: engine, levels: levels)
             instruments[part.id] = sampler
             let track = sequencer.createAndAppendTrack()
             track.destinationAudioUnit = sampler
-            let events = start == 0 && cycle == nil ? part.playbackNotes : part.clipped(to: range)
-            for note in events {
-                let event = AVMIDINoteEvent(channel: 0, key: UInt32(note.pitch), velocity: UInt32(note.velocity),
-                                            duration: Double(note.durationTicks) / ppq)
-                track.addEvent(event, at: padding + Double(note.startTick) / ppq)
-            }
-            track.lengthInBeats = padding + Double(range.count) / ppq
-            if cycle != nil {
-                track.loopRange = AVMakeBeatRange(0, track.lengthInBeats)
-                track.numberOfLoops = AVMusicTrackLoopCount.forever.rawValue
-                track.isLoopingEnabled = true
-            }
+            window.write(part, to: track)
         }
         mix(composition, instruments: instruments)
         return (engine, sequencer, instruments)
