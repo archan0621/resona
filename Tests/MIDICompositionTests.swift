@@ -277,6 +277,29 @@ final class MIDICompositionTests: XCTestCase {
         XCTAssertEqual(limit.tick(atBar: 1024), 1023 * 1920 + 960)
     }
 
+    func testMeterMoveValidatesOnlyFinishedTimelineAtBarLimit() throws {
+        let last = 120 + 1021 * 960
+        let meter = MIDIMeter(1, 16, changes: [
+            .init(tick: 120, meter: MIDIMeter(2, 4)), .init(tick: last, meter: .common)
+        ])
+        XCTAssertNil(meter.setting(nil, at: 120))
+        let moved = try XCTUnwrap(meter.moving(from: 120, to: 240))
+        XCTAssertEqual(moved.changes.map(\.tick), [240, last])
+        XCTAssertEqual(moved.bar(at: last), 1023)
+        XCTAssertEqual(moved.tick(atBar: 1024), last + 1920)
+        XCTAssertEqual(moved.moving(from: 240, to: 120), meter)
+        for invalid in [0, 120, 360, last, Int.max] {
+            XCTAssertNil(meter.moving(from: 120, to: invalid))
+        }
+        XCTAssertNil(meter.moving(from: 0, to: 120))
+        XCTAssertNil(meter.moving(from: 99, to: 240))
+        var song = MIDIComposition(bars: 1024, meter: meter)
+        XCTAssertTrue(song.moveSignature(from: 120, to: 240))
+        XCTAssertEqual(song.meter, moved)
+        XCTAssertFalse(song.moveSignature(from: 240, to: 360))
+        XCTAssertEqual(song.meter, moved)
+    }
+
     func testMeterTimelineRejectsMalformedChangesAndKeepsLegacyEncoding() throws {
         let legacy = try JSONEncoder().encode(MIDIMeter.common)
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: legacy) as? [String: Int])
@@ -309,7 +332,14 @@ final class MIDICompositionTests: XCTestCase {
         XCTAssertEqual(try MIDIProject.read(data).composition, song)
         object["version"] = 11
         XCTAssertThrowsError(try MIDIProject.read(JSONSerialization.data(withJSONObject: object)))
-        let imported = try MIDIComposition.readMIDI(song.midiData())
+        let file = song.midiData()
+        // At 720 all three events share a tick. The next signature is 1680 ticks later.
+        let events = Data([0x81, 0x70, 0xff, 0x51, 3, 6, 0xc8, 0x1c,
+                           0, 0xff, 0x58, 4, 7, 3, 12, 8,
+                           0, 0xff, 0x59, 2, 2, 1,
+                           0x8d, 0x10, 0xff, 0x58, 4, 3, 2, 24, 8])
+        XCTAssertNotNil(file.range(of: events))
+        let imported = try MIDIComposition.readMIDI(file)
         XCTAssertEqual(imported.meter, meter)
         XCTAssertEqual(imported.current.meter, meter)
         XCTAssertEqual(imported.keyChanges, song.keyChanges)
@@ -317,6 +347,11 @@ final class MIDICompositionTests: XCTestCase {
         XCTAssertEqual(imported.endTick, 3840)
         let excerpt = try XCTUnwrap(song.excerpt(in: 840..<2600))
         XCTAssertEqual(excerpt.meter, MIDIMeter(7, 8, changes: [.init(tick: 1560, meter: MIDIMeter(3, 4))]))
+        let restored = try MIDIComposition.readMIDI(excerpt.midiData(endTick: 1760))
+        XCTAssertEqual(restored.meter, excerpt.meter)
+        XCTAssertEqual(restored.bpm, 135)
+        XCTAssertEqual(restored.keyChanges, excerpt.keyChanges)
+        XCTAssertEqual(restored.notes.first?.startTick, 120)
         song.bars = 2
         XCTAssertThrowsError(try MIDIProject(song).data())
     }

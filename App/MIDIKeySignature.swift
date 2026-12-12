@@ -87,6 +87,20 @@ struct MIDIMeter: Codable, Hashable, Sendable {
         return MIDIMeter(checking: numerator, denominator, changes: points)
     }
 
+    func moving(from source: Int, to tick: Int) -> MIDIMeter? {
+        guard tick > 0, source != tick,
+              let index = lastIndex(where: { changes[$0].tick <= source }),
+              changes[index].tick == source else { return nil }
+        // Removing the signature alone could expand the remaining timeline
+        // beyond 1024 bars even when the completed move is within the limit.
+        var points = changes
+        let moved = points.remove(at: index)
+        let destination = points.firstIndex { $0.tick >= tick } ?? points.count
+        guard destination == points.count || points[destination].tick != tick else { return nil }
+        points.insert(.init(tick: tick, meter: moved.meter), at: destination)
+        return MIDIMeter(checking: numerator, denominator, changes: points)
+    }
+
     fileprivate static func valid(_ numerator: Int, _ denominator: Int) -> Bool {
         (1...16).contains(numerator) && [2, 4, 8, 16].contains(denominator)
     }
