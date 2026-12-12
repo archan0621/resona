@@ -568,3 +568,60 @@ extension MIDIComposition {
         }
     }
 }
+
+extension MIDIComposition {
+    mutating func duplicateTrack(_ index: Int) {
+        var copy = tracks[index]
+        copy.id = UUID()
+        copy.notes = copy.notes.map { note in
+            var duplicate = note
+            duplicate.id = UUID()
+            return duplicate
+        }
+        tracks.insert(copy, at: index + 1)
+        active = index + 1
+    }
+
+    mutating func deleteTrack(_ index: Int) {
+        let selected = current.id
+        tracks.remove(at: index)
+        if tracks.isEmpty { tracks.append(MIDITrack()) }
+        active = tracks.firstIndex { $0.id == selected } ?? min(index, tracks.count - 1)
+    }
+}
+
+@MainActor
+final class MIDIWorkspace: ObservableObject {
+    weak var undoManager: UndoManager?
+    private var gestureStart: MIDIComposition?
+    @Published var composition: MIDIComposition {
+        didSet {
+            if gestureStart == nil { registerChange(from: oldValue) }
+        }
+    }
+    @Published private(set) var restoration = 0
+
+    init(_ composition: MIDIComposition) {
+        self.composition = composition
+    }
+
+    func editing(_ started: Bool) {
+        if started {
+            if gestureStart == nil { gestureStart = composition }
+        } else if let initial = gestureStart {
+            gestureStart = nil
+            registerChange(from: initial)
+        }
+    }
+
+    private func registerChange(from original: MIDIComposition) {
+        guard original.bpm != composition.bpm || original.bars != composition.bars ||
+                original.tracks != composition.tracks else { return }
+        undoManager?.registerUndo(withTarget: self) { workspace in
+            workspace.gestureStart = nil
+            workspace.composition = original
+            workspace.restoration += 1
+        }
+        undoManager?.setActionName("MIDI Edit")
+    }
+}

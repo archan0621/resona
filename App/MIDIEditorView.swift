@@ -10,16 +10,22 @@ struct MIDIEditorView: View {
     private static let arrangementLaneHeight = 76.0
     @State private var lowestPitch = 48
     @State private var highestPitch = 84
+    @State private var recordingTrack: MIDITrack?
     @State private var take: MIDITake?
     @State private var importing = false
 
-    @State private var composition: MIDIComposition = {
+    @Environment(\.undoManager) private var undoManager
+    @StateObject private var workspace = MIDIWorkspace({
         guard let data = UserDefaults.standard.data(forKey: storageKey),
               let saved = try? JSONDecoder().decode(MIDIComposition.self, from: data) else {
             return MIDIComposition()
         }
         return saved
-    }()
+    }())
+    private var composition: MIDIComposition {
+        get { workspace.composition }
+        nonmutating set { workspace.composition = newValue }
+    }
     @State private var selectedNotes: Set<UUID> = []
     @State private var selectedBars: ClosedRange<Int>?
     @State private var selectedRegionRange: Range<Int>?
@@ -131,7 +137,14 @@ struct MIDIEditorView: View {
         .background(surface)
         .foregroundStyle(.white)
         .frame(minWidth: 740, minHeight: 520)
-        .onAppear { activate(composition.active) }
+        .onAppear {
+            workspace.undoManager = undoManager
+            activate(composition.active)
+        }
+        .onChange(of: workspace.restoration) { _, _ in
+            stopPlayback()
+            activate(composition.active)
+        }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.midi]) { result in
             do { importFile(try result.get()) }
             catch { errorMessage = error.localizedDescription }
@@ -153,7 +166,7 @@ struct MIDIEditorView: View {
             transport.update()
             if !transport.isPlaying, let take { finishRecording(at: take.endTick) }
         }
-        .onDisappear { stopPlayback() }
+        .onDisappear { workspace.editing(false); stopPlayback() }
         .onDeleteCommand { if take == nil { deleteSelected() } }
         .fileExporter(isPresented: $exportingMIDI, item: midiExport,
                       contentTypes: [.midi], defaultFilename: midiExport?.filename ?? "Resona MIDI") { result in
@@ -224,7 +237,7 @@ struct MIDIEditorView: View {
                 }
                 .frame(width: 90, alignment: .leading)
                 Divider().frame(height: 26)
-                Stepper("\(composition.bpm) BPM", value: $composition.bpm, in: 4...999)
+                Stepper("\(composition.bpm) BPM", value: $workspace.composition.bpm, in: 4...999)
                     .disabled(take != nil)
                     .font(.system(.caption, design: .monospaced))
                     .fixedSize()
@@ -312,6 +325,15 @@ struct MIDIEditorView: View {
                 composition.current.program = 0
                 composition.current.drums = true
             }
+            Divider()
+            Button("Duplicate Track") {
+                composition.duplicateTrack(index)
+                activate(composition.active)
+            }
+            Button("Delete Track", role: .destructive) {
+                composition.deleteTrack(index)
+                activate(composition.active)
+            }
         } label: {
             Text(composition.tracks[index].instrument).lineLimit(1)
         }
@@ -320,6 +342,13 @@ struct MIDIEditorView: View {
 
     private func trackRow(_ index: Int) -> some View {
         let part = composition.tracks[index]
+        let binding = Binding<MIDITrack>(
+            get: { composition.tracks.first { $0.id == part.id } ?? part },
+            set: { value in
+                if let target = composition.tracks.firstIndex(where: { $0.id == part.id }) {
+                    composition.tracks[target] = value
+                }
+            })
         let active = index == composition.active
         let ruler = index == 0 ? Self.arrangementRulerHeight : 0
         return HStack(spacing: 0) {
@@ -343,9 +372,9 @@ struct MIDIEditorView: View {
                         instrumentMenu(index)
                     }
                     HStack(spacing: 5) {
-                        Toggle("M", isOn: $composition.tracks[index].muted).tint(.blue).help("Mute")
-                        Toggle("S", isOn: $composition.tracks[index].solo).tint(.yellow).help("Solo")
-                        Slider(value: $composition.tracks[index].volume, in: 0...1)
+                        Toggle("M", isOn: binding.muted).tint(.blue).help("Mute")
+                        Toggle("S", isOn: binding.solo).tint(.yellow).help("Solo")
+                        Slider(value: binding.volume, in: 0...1, onEditingChanged: workspace.editing)
                             .tint(accent).accessibilityLabel("Volume")
                     }
                     .toggleStyle(.button)
@@ -439,12 +468,13 @@ struct MIDIEditorView: View {
         DragGesture(minimumDistance: 1, coordinateSpace: .global)
             .onChanged { value in
                 guard barWidth > 0 else { return }
+                workspace.editing(true)
                 let start = resizingRegionFrom ?? composition.resolvedRegionBars
                 resizingRegionFrom = start
                 let delta = Int((value.translation.width / barWidth).rounded())
                 resizeRegion(to: start + delta)
             }
-            .onEnded { _ in resizingRegionFrom = nil }
+            .onEnded { _ in resizingRegionFrom = nil; workspace.editing(false) }
     }
 
     private func resizeRegion(to bars: Int) {
@@ -531,10 +561,10 @@ struct MIDIEditorView: View {
             Text(inspectorTitle)
                 .font(.headline)
             Divider()
-            Stepper("Bars  \(composition.bars)", value: $composition.bars, in: minimumBars...1024)
+            Stepper("Bars  \(composition.bars)", value: $workspace.composition.bars, in: minimumBars...1024)
             LabeledContent("Time signature", value: "4/4")
             instrumentMenu(composition.active)
-            Slider(value: $composition.current.pan, in: -1...1) { Text("Pan") }
+            Slider(value: $workspace.composition.current.pan, in: -1...1) { Text("Pan") } onEditingChanged: { workspace.editing($0) }
             Button("Center Pan") { composition.current.pan = 0 }.controlSize(.small)
             if let index = selectedIndex {
                 Divider()
@@ -544,8 +574,8 @@ struct MIDIEditorView: View {
                 VStack(alignment: .leading) {
                     Text("Velocity  \(composition.notes[index].velocity)")
                     Slider(value: Binding(
-                        get: { Double(composition.notes[index].velocity) },
-                        set: { composition.notes[index].velocity = Int($0) }), in: 1...127)
+                        get: { Double(selectedIndex.map { composition.notes[$0].velocity } ?? 96) },
+                        set: { if let selectedIndex { composition.notes[selectedIndex].velocity = Int($0) } }), in: 1...127, onEditingChanged: workspace.editing)
                         .tint(accent)
                 }
                 let root = composition.notes[index]
@@ -824,6 +854,7 @@ struct MIDIEditorView: View {
                         updateNoteSelection(from: value.startLocation, to: value.location)
                         return
                     }
+                    workspace.editing(true)
                     beginDrag(at: value.startLocation)
                 }
                 guard let drag else { return }
@@ -840,6 +871,7 @@ struct MIDIEditorView: View {
                 }
                 selectionBox = nil
                 drag = nil
+                workspace.editing(false)
             }
     }
 
@@ -945,7 +977,10 @@ struct MIDIEditorView: View {
         activate(composition.active)
         showsLivePiano = true
         if !transport.isPlaying { play() }
-        if transport.isPlaying { take = MIDITake(bars: composition.bars) }
+        if transport.isPlaying {
+            recordingTrack = composition.current
+            take = MIDITake(bars: composition.bars)
+        }
     }
 
     private func stopPlayback() {
@@ -957,7 +992,20 @@ struct MIDIEditorView: View {
         guard let recording = take else { return }
         take = nil
         let notes = recording.snapshot(at: tick)
-        composition.notes += notes
+        defer { recordingTrack = nil }
+        guard !notes.isEmpty, let part = recordingTrack else { return }
+        var song = composition
+        if let index = song.tracks.firstIndex(where: { $0.id == part.id }) {
+            song.active = index
+        } else {
+            var restored = part
+            restored.notes = []
+            song.tracks.append(restored)
+            song.active = song.tracks.count - 1
+        }
+        song.notes += notes
+        song.bars = max(song.bars, song.current.minimumBars)
+        composition = song
         selectedNotes = Set(notes.map(\.id))
     }
 

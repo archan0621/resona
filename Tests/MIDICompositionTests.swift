@@ -217,3 +217,39 @@ extension MIDICompositionTests {
         XCTAssertEqual(song.notes.first, other)
     }
 }
+
+extension MIDICompositionTests {
+    @MainActor
+    func testTrackHistoryAndCoalescedDrag() {
+        let original = MIDIComposition(notes: [MIDINote(pitch: 60, startTick: 0)])
+        let workspace = MIDIWorkspace(original)
+        let manager = UndoManager()
+        manager.groupsByEvent = false
+        workspace.undoManager = manager
+        manager.beginUndoGrouping()
+        workspace.composition.duplicateTrack(0)
+        manager.endUndoGrouping()
+        XCTAssertNotEqual(workspace.composition.current.id, original.current.id)
+        XCTAssertNotEqual(workspace.composition.notes.first?.id, original.notes.first?.id)
+        manager.beginUndoGrouping()
+        workspace.editing(true)
+        workspace.composition.notes[0].pitch = 65
+        workspace.composition.notes[0].pitch = 67
+        workspace.editing(false)
+        manager.endUndoGrouping()
+        manager.undo()
+        XCTAssertEqual(workspace.composition.notes.first?.pitch, 60)
+        manager.undo()
+        XCTAssertEqual(workspace.composition, original)
+        manager.redo()
+        manager.redo()
+        XCTAssertEqual(workspace.composition.notes.first?.pitch, 67)
+        var song = workspace.composition
+        song.deleteTrack(0)
+        XCTAssertEqual(song.active, 0)
+        XCTAssertEqual(song.notes.first?.pitch, 67)
+        song.deleteTrack(0)
+        XCTAssertEqual(song.tracks.count, 1)
+        XCTAssertTrue(song.notes.isEmpty)
+    }
+}
