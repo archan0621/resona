@@ -575,6 +575,13 @@ struct MIDIEditorView: View {
         .background(MIDIKeyInput { event in
             guard !readingAudio else { return false }
             let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+            if event.type == .keyDown, event.keyCode == 42, modifiers.isEmpty || modifiers == .shift,
+               !(event.window?.firstResponder is NSTextView), canQuantize {
+                if !event.isARepeat {
+                    applyCorrection(.trim(modifiers.isEmpty ? .removeOverlap(.following) : .legato(.following, offset: 0)))
+                }
+                return true
+            }
             if event.type == .keyDown, event.keyCode == 15, modifiers == .shift,
                !(event.window?.firstResponder is NSTextView) {
                 if !event.isARepeat { recallPerformance() }
@@ -2124,6 +2131,9 @@ struct MIDIEditorView: View {
     }
 
     private var selectionSummary: String {
+        if let drag, drag.edge != nil, let note = composition.notes.first(where: { $0.id == drag.anchor }) {
+            return "\(note.durationTicks) ticks · ⇧ Align · ⌥⇧ Equal length"
+        }
         if let take { return "Recording · \(take.notes.count) notes" }
         if let ticks = selectedTime {
             let unit = MIDIComposition.ticksPerBar
@@ -2276,6 +2286,18 @@ struct MIDIEditorView: View {
             context.fill(outline, with: .color(accent.opacity(0.16)))
             context.stroke(outline, with: .color(accent.opacity(0.8)))
         }
+        if let drag, let edge = drag.edge, let note = composition.notes.first(where: { $0.id == drag.anchor }) {
+            let rect = noteRect(note)
+            let text = Text("\(MIDINote.name(note.pitch))   \(beatPosition(note.startTick))   ·   \(note.durationTicks) ticks")
+                .font(.system(size: 11, weight: .medium).monospacedDigit()).foregroundColor(.white)
+            let label = context.resolve(text)
+            let size = label.measure(in: CGSize(width: 300, height: 24))
+            let x = edge == .start ? rect.minX : rect.maxX
+            let box = CGRect(x: min(max(0, x - size.width / 2), gridWidth - size.width - 16),
+                             y: max(0, rect.minY - 26), width: size.width + 16, height: 23)
+            context.fill(Path(roundedRect: box, cornerRadius: 5), with: .color(.black.opacity(0.9)))
+            context.draw(label, at: CGPoint(x: box.midX, y: box.midY))
+        }
         if let selectionBox {
             let outline = Path(selectionBox)
             context.fill(outline, with: .color(accent.opacity(0.17)))
@@ -2291,7 +2313,9 @@ struct MIDIEditorView: View {
             .onChanged { value in
                 if togglingNote { return }
                 if drag == nil {
-                    if (NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags).contains(.shift), let note = note(at: value.startLocation) {
+                    let modifiers = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags
+                    if modifiers.contains(.shift), let note = note(at: value.startLocation),
+                       !(selectedNotes.contains(note.id) && noteEdge(at: value.startLocation, in: note) != nil) {
                         togglingNote = true
                         selectedTime = nil
                         selectedRegions.removeAll()
@@ -2321,12 +2345,21 @@ struct MIDIEditorView: View {
                     let source = composition.current
                     composition.notes.append(contentsOf: copies)
                     drag = NoteDrag(originals: Dictionary(uniqueKeysWithValues: copies.map { ($0.id, $0) }),
-                                    resizing: false, copySource: source, sourceIDs: selectedNotes)
+                                    copySource: source, sourceIDs: selectedNotes)
                     self.drag = drag
                     selectedNotes = Set(drag.originals.keys)
                 }
-                composition.dragNotes(drag.originals, ticks: dx * snapTicks, semitones: -dy,
-                                      pitchRange: lowestPitch...highestPitch, resizing: drag.resizing)
+                if let edge = drag.edge, let anchor = drag.anchor {
+                    guard drag.moved || abs(value.translation.width) >= 2 else { return }
+                    drag.moved = true
+                    self.drag = drag
+                    let flags = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags
+                    let mode: LengthMode = flags.contains(.shift) ? (flags.contains(.option) ? .equal : .align) : .relative
+                    composition.resizeNotes(drag.originals, anchor: anchor, edge: edge, mode: mode, ticks: dx * snapTicks)
+                } else {
+                    composition.dragNotes(drag.originals, ticks: dx * snapTicks, semitones: -dy,
+                                          pitchRange: lowestPitch...highestPitch, resizing: false)
+                }
                 if audition {
                     let pitches = Set(composition.notes.filter { selectedNotes.contains($0.id) }.map(\.pitch))
                     if pitches != lastDragPitches {
@@ -2349,6 +2382,9 @@ struct MIDIEditorView: View {
                    composition.notes.filter({ selectedNotes.contains($0.id) }).allSatisfy({ drag.originals[$0.id] == $0 }) {
                     composition.current = source
                     selectedNotes = drag.sourceIDs
+                }
+                if let drag, !drag.moved, drag.toggleOnClick, let anchor = drag.anchor {
+                    selectedNotes.remove(anchor)
                 }
                 if drag != nil { checkpoint() }
                 drag = nil
@@ -2391,6 +2427,14 @@ struct MIDIEditorView: View {
         composition.notes.reversed().first { noteRect($0).contains(point) }
     }
 
+    private func noteEdge(at point: CGPoint, in note: MIDINote) -> NoteEdge? {
+        let rect = noteRect(note)
+        let grip = min(8, rect.width / 3)
+        if point.x >= rect.maxX - grip { return .end }
+        if point.x <= rect.minX + grip { return .start }
+        return nil
+    }
+
     private func beginDrag(at point: CGPoint) {
         guard point.y >= 0 else { return }
         selectedTime = nil
@@ -2403,10 +2447,11 @@ struct MIDIEditorView: View {
         if let note = note(at: point) {
             if !selectedNotes.contains(note.id) { selectedNotes = [note.id] }
             let originals = composition.notes.filter { selectedNotes.contains($0.id) }
-            let rect = noteRect(note)
+            let modifiers = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags
+            let copying = modifiers.contains(.option) && !modifiers.contains(.shift)
             drag = NoteDrag(originals: Dictionary(uniqueKeysWithValues: originals.map { ($0.id, $0) }),
-                            resizing: point.x >= rect.maxX - min(8, rect.width / 3),
-                            copying: (NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags).contains(.option))
+                            anchor: note.id, edge: copying ? nil : noteEdge(at: point, in: note),
+                            toggleOnClick: modifiers.contains(.shift), copying: copying)
         } else {
             let row = max(lowestPitch, min(highestPitch, highestPitch - Int(point.y / rowHeight)))
             let pitch = quantization.snapNew && !composition.current.drums ? quantization.pitches.nearest(row) : row
@@ -2419,7 +2464,7 @@ struct MIDIEditorView: View {
             composition.notes.append(note)
             focusedRegionID = composition.current.regions.first { $0.ticks.contains(note.startTick) }?.id
             selectedNotes = [note.id]
-            drag = NoteDrag(originals: [note.id: note], resizing: true)
+            drag = NoteDrag(originals: [note.id: note], anchor: note.id, edge: .end)
         }
     }
 
@@ -2449,6 +2494,7 @@ struct MIDIEditorView: View {
             Button("Paste at Playhead    ⌘V") { editPhrase(.paste) }.disabled(clipboard == nil && regionClipboard == nil)
             Button(regionSelected ? "Repeat Regions    ⌘R" : "Repeat Notes    ⌘R") { editPhrase(.repeatNotes) }.disabled(empty)
             Divider()
+            Menu("Trim") { trimMenu }.disabled(!canQuantize)
             Menu("Quantize") {
                 Button("Apply Timing", action: quantizeSelected)
                 Button("Restore Original Timing") { applyCorrection(.time(nil)) }
@@ -2467,6 +2513,39 @@ struct MIDIEditorView: View {
             Button(regionSelected ? "Select All Regions    ⌘A" : "Select All Notes    ⌘A") { editPhrase(.selectAll) }.disabled(!regionSelected && composition.notes.isEmpty)
         }
         .disabled(take != nil || rendering)
+    }
+
+    @ViewBuilder
+    private var trimMenu: some View {
+        Button("Note Start to Playhead") { applyCorrection(.trim(.startAt(transport.tick(bpm: composition.bpm)))) }
+        Button("Note End to Playhead") { applyCorrection(.trim(.endAt(transport.tick(bpm: composition.bpm)))) }
+        Divider()
+        Section("Remove Overlaps · 8 Ticks Gap") {
+            Button("To Selected Notes") { applyCorrection(.trim(.removeOverlap(.selected))) }
+            Button("To Following Notes    \\") { applyCorrection(.trim(.removeOverlap(.following))) }
+            Button("To Repeated Notes") { applyCorrection(.trim(.removeOverlap(.repeated))) }
+        }
+        Section("Legato") {
+            Button("Force Legato    ⇧\\") { applyCorrection(.trim(.legato(.following, offset: 0))) }
+            Button("To Selected Notes (8 Ticks Gap)") { applyCorrection(.trim(.legato(.selected, offset: -8))) }
+            Button("To Selected Notes (4 Ticks Overlap)") { applyCorrection(.trim(.legato(.selected, offset: 4))) }
+            Button("To Following Notes (8 Ticks Gap)") { applyCorrection(.trim(.legato(.following, offset: -8))) }
+            Button("To Following Notes (4 Ticks Overlap)") { applyCorrection(.trim(.legato(.following, offset: 4))) }
+        }
+        Divider()
+        Button("Shorten by Snap Value") { applyCorrection(.trim(.nudge(-snapTicks))) }
+        Button("Lengthen by Snap Value") { applyCorrection(.trim(.nudge(snapTicks))) }
+        Menu("Set Length") {
+            ForEach([1920, 960, 480, 320, 240, 160, 120, 80, 60, 30], id: \.self) { ticks in
+                Button(divisionLabel(ticks)) { applyCorrection(.trim(.length(ticks))) }
+            }
+        }
+    }
+
+    private func divisionLabel(_ ticks: Int) -> String {
+        let triplet = [320, 160, 80].contains(ticks)
+        let unit = triplet ? ticks * 3 / 2 : ticks
+        return "1/\(MIDIComposition.ticksPerBar / unit)" + (triplet ? "T" : "")
     }
 
     private func invertSelection(up: Bool) {
@@ -2725,7 +2804,10 @@ private enum EditorTool: Hashable {
 
 private struct NoteDrag {
     let originals: [UUID: MIDINote]
-    let resizing: Bool
+    var anchor: UUID?
+    var edge: NoteEdge?
+    var toggleOnClick = false
+    var moved = false
     var copying = false
     var copySource: MIDITrack?
     var sourceIDs: Set<UUID> = []
