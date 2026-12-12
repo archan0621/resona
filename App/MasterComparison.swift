@@ -62,10 +62,15 @@ struct MasterComparison {
 
     /// Use a common attenuation-only reference across all musical presets.
     /// Instant switching then never changes the gain of a track already being monitored.
-    func level(original: Double, loudness: [FactoryPreset: Double]) -> Float {
-        guard matchLoudness || blind != nil, original.isFinite else { return 1 }
+    func level(original: Double, loudness: [FactoryPreset: Double], sourceTruePeak: Double = .nan) -> Float {
+        // Float bounces can exceed full scale. Leave 1 dB of headroom for
+        // those sources without changing the level of an unmatched master.
+        let dryTrim = sourceTruePeak.isFinite && sourceTruePeak > 0 ? -1 - sourceTruePeak : 0
+        guard matchLoudness || blind != nil, original.isFinite else {
+            return listening == .original ? Float(pow(10, dryTrim / 20)) : 1
+        }
         let target = FactoryPreset.masteringPresets.compactMap { loudness[$0] }
-            .filter(\.isFinite).reduce(original, min)
+            .filter(\.isFinite).reduce(original + dryTrim, min)
         let current: Double
         switch listening {
         case .original: current = original

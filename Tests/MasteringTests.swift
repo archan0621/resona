@@ -75,6 +75,46 @@ final class MasteringTests: XCTestCase {
 }
 
 extension MasteringTests {
+    func testHotFloatOriginalSetsCommonSafeLevelForMatchedAndBlindAuditions() {
+        let levels: [FactoryPreset: Double] = [.balance: -13, .warm: -11, .switchTest: -42]
+        for reverse in [false, true] {
+            var mix = MasterComparison()
+            mix.choose(.warm)
+            for blind in [false, true] {
+                if blind {
+                    mix.matchLoudness = false
+                    mix.startBlind(reverse: reverse)
+                }
+                for useB in [false, true] {
+                    mix.listenToB(useB)
+                    let dry = mix.listening == .original
+                    let gain = Double(mix.level(original: -17, loudness: levels, sourceTruePeak: 3))
+                    let trim = 20 * log10(gain)
+                    XCTAssertEqual((dry ? -17 : -11) + trim, -21, accuracy: 0.0001)
+                    if dry { XCTAssertEqual(3 + trim, -1, accuracy: 0.0001) }
+                }
+            }
+        }
+    }
+
+    func testUnmatchedPeakProtectionOnlyAffectsOverloadedOriginal() {
+        var mix = MasterComparison()
+        mix.matchLoudness = false
+        for peak in [-2.0, -0.1, 0, .nan] {
+            XCTAssertEqual(mix.level(original: -14, loudness: [:], sourceTruePeak: peak), 1)
+        }
+        let dry = Double(mix.level(original: -14, loudness: [:], sourceTruePeak: 4))
+        XCTAssertEqual(20 * log10(dry), -5, accuracy: 0.0001)
+        for preset in FactoryPreset.allCases {
+            mix.choose(preset)
+            XCTAssertEqual(mix.level(original: -14, loudness: [preset: -12], sourceTruePeak: 4), 1)
+        }
+        mix.matchLoudness = true
+        mix.original()
+        let quieter = Double(mix.level(original: -10, loudness: [.wide: -18], sourceTruePeak: 4))
+        XCTAssertEqual(20 * log10(quieter), -8, accuracy: 0.0001)
+    }
+
     func testBlindComparisonKeepsOutputUntilRevealAndMatchesBothOrders() {
         let levels: [FactoryPreset: Double] = [.warm: -10, .snap: -14, .balance: -16, .switchTest: -45]
         for reverse in [false, true] {
