@@ -108,11 +108,71 @@ final class MIDICompositionTests: XCTestCase {
     private func signatureFile(_ tracks: [[UInt8]]) -> Data {
         var data = Data([77, 84, 104, 100, 0, 0, 0, 6, 0, 1, 0, UInt8(tracks.count), 3, 192])
         for track in tracks {
-            data.append(contentsOf: [77, 84, 114, 107, 0, 0, 0, UInt8(track.count + 4)])
+            data.append(contentsOf: [77, 84, 114, 107])
+            for shift in [24, 16, 8, 0] {
+                data.append(UInt8(truncatingIfNeeded: (track.count + 4) >> shift))
+            }
             data.append(contentsOf: track)
             data.append(contentsOf: [0, 255, 47, 0])
         }
         return data
+    }
+
+    func testMarkerImportPrefersConductorAndKeepsDistributedUTF8Labels() throws {
+        var conductor: [UInt8] = [0, 255, 6, 1, 65, 0, 255, 6, 6]
+        conductor += "도입".utf8
+        conductor += [0x87, 0x40, 255, 6, 6]
+        conductor += "후렴".utf8
+        let track: [UInt8] = [
+            0, 255, 6, 1, 66, 0, 0x90, 60, 100,
+            0x83, 0x60, 255, 6, 4, 70, 105, 108, 108,
+            0x83, 0x60, 255, 6, 1, 67, 0, 0x80, 60, 0
+        ]
+        let expected = [MIDIMarker(tick: 0, name: "도입"), MIDIMarker(tick: 240, name: "Fill"),
+                        MIDIMarker(tick: 480, name: "후렴")]
+        let imported = try MIDIComposition.readMIDI(signatureFile([conductor, track]))
+        XCTAssertEqual(imported.markers, expected)
+        let data = imported.midiData()
+        var marker = Data([255, 6, 6])
+        marker.append(contentsOf: "후렴".utf8)
+        XCTAssertNotNil(data.range(of: marker))
+        XCTAssertEqual(try MIDIComposition.readMIDI(data).markers, expected)
+        XCTAssertEqual(try imported.midiData(endTick: 480).midiSignatures().markers, Array(expected.prefix(2)))
+    }
+
+    func testMarkerImportBoundsUTF8BeforeLegacyFallbackAndSkipsEmbeddedBytes() throws {
+        // A plus 90 three-byte syllables. The 255-byte limit lands inside a scalar.
+        var track: [UInt8] = [0, 255, 6, 0x82, 0x0f, 65]
+        track += String(repeating: "한", count: 90).utf8
+        track += [2, 255, 1, 4, 255, 6, 1, 88, 2, 255, 6, 4, 67, 97, 102, 0xe9,
+                  2, 255, 6, 6, 9, 65, 13, 66, 10, 0]
+        let markers = try signatureFile([track]).midiSignatures().markers
+        XCTAssertEqual(markers.map(\.tick), [0, 2, 3])
+        XCTAssertEqual(markers.first?.name, "A" + String(repeating: "한", count: 84))
+        XCTAssertEqual(markers.dropFirst().first?.name, "Café")
+        XCTAssertTrue(markers.allSatisfy { $0.name.utf8.count <= 255 &&
+            $0.name.rangeOfCharacter(from: .controlCharacters) == nil })
+        let empty = try signatureFile([[0, 255, 6, 0]]).midiSignatures().markers
+        XCTAssertEqual(empty, [MIDIMarker(tick: 0, name: "")])
+        XCTAssertThrowsError(try signatureFile([[0, 255, 6, 127, 65]]).midiSignatures())
+    }
+
+    func testMarkerExportUsesVariableLengthUTF8AndInterleavesWithSignatures() throws {
+        let label = String(repeating: "곡", count: 85)
+        let meter = MIDIMeter(4, 4, changes: [.init(tick: 480, meter: MIDIMeter(3, 4))])
+        var song = MIDIComposition(bars: 2, notes: [.init(pitch: 65, startTick: 0)], meter: meter)
+        song.tempoEvents = [.init(tick: 480, bpm: 90)]
+        song.setKey(.init(fifths: -2, minor: true), at: 480)
+        song.markers = [.init(tick: 480, name: label), .init(tick: 1920, name: "끝")]
+        let bytes = song.midiData()
+        var event = Data([255, 6, 0x81, 0x7f])
+        event.append(contentsOf: label.utf8)
+        XCTAssertNotNil(bytes.range(of: event))
+        let imported = try MIDIComposition.readMIDI(bytes)
+        XCTAssertEqual(imported.markers, song.markers)
+        XCTAssertEqual(imported.tempoEvents, song.tempoEvents)
+        XCTAssertEqual(imported.keyChanges, song.keyChanges)
+        XCTAssertEqual(imported.meter, song.meter)
     }
 
     func testTempoMetadataMergesTracksAndPreservesExactQuarterDurations() throws {

@@ -236,7 +236,8 @@ extension Data {
     func midiKeys() -> [KeyChange] { (try? midiSignatures().keys) ?? [] }
     func midiMeter() throws -> MIDIMeter { try midiSignatures().meter }
 
-    func midiSignatures() throws -> (meter: MIDIMeter, keys: [KeyChange], bpm: Int, tempos: [MIDITempoPoint]) {
+    func midiSignatures() throws -> (meter: MIDIMeter, keys: [KeyChange], bpm: Int,
+                                     tempos: [MIDITempoPoint], markers: [MIDIMarker]) {
         var input = self[...]
         func read(_ length: Int) -> Int? {
             guard input.count >= length else { return nil }
@@ -250,6 +251,7 @@ extension Data {
         }
         input = input.dropFirst(header - 6)
         var keys = [Int: KeyChange]()
+        var markers = [Int: MIDIMarker]()
         var tempos = [Int: MIDITempoPoint]()
         var meters = [Int: MIDIMeter]()
         for _ in 0..<count {
@@ -257,9 +259,10 @@ extension Data {
                 throw MIDIComposition.ImportError.unsupported
             }
             let events = try input.prefix(size).signatureEvents(division: division, meters: &meters, tempos: &tempos)
-            // Each track has already resolved ties to its last valid key.
+            // Each track has already resolved ties to its last valid event.
             // Prefer the conductor, then the earliest track containing that tick.
-            for event in events where keys[event.tick] == nil { keys[event.tick] = event }
+            for event in events.keys where keys[event.tick] == nil { keys[event.tick] = event }
+            for event in events.markers where markers[event.tick] == nil { markers[event.tick] = event }
             input = input.dropFirst(size)
         }
         let first = meters.removeValue(forKey: 0) ?? .common
@@ -276,11 +279,26 @@ extension Data {
         let opening = tempos[0] ?? MIDITempoPoint(tick: 0, bpm: 120)
         if opening.isCanonical { tempos.removeValue(forKey: 0) }
         return (resolved, keys.values.sorted { $0.tick < $1.tick },
-                opening.bpm, tempos.values.sorted { $0.tick < $1.tick })
+                opening.bpm, tempos.values.sorted { $0.tick < $1.tick },
+                markers.values.sorted { $0.tick < $1.tick })
+    }
+
+    private func markerName() -> String {
+        // Bound decoding work without splitting a UTF-8 scalar at the byte limit.
+        let limit = 255
+        var size = Swift.min(count, limit)
+        if count > size {
+            while size > limit - 3 && self[startIndex + size] & 0xc0 == 0x80 { size -= 1 }
+        }
+        let payload = prefix(size)
+        let name = String(data: payload, encoding: .utf8)
+            ?? String(data: payload, encoding: .isoLatin1)
+            ?? String(decoding: payload, as: UTF8.self)
+        return MIDIMarker.clean(name)
     }
 
     private func signatureEvents(division: Int, meters: inout [Int: MIDIMeter],
-                                 tempos: inout [Int: MIDITempoPoint]) throws -> [KeyChange] {
+                                 tempos: inout [Int: MIDITempoPoint]) throws -> (keys: [KeyChange], markers: [MIDIMarker]) {
         var bytes = self[...]
         func projectTick(_ position: Int) throws -> Int {
             guard position < division * 1024 * MIDIMeter.maxBarTicks / MIDIComposition.ticksPerBeat else {
@@ -298,6 +316,7 @@ extension Data {
             return nil
         }
         var keys = [KeyChange]()
+        var markers = [MIDIMarker]()
         var status: UInt8 = 0
         var position = 0
         while !bytes.isEmpty {
@@ -318,7 +337,12 @@ extension Data {
                     if type == 0x51 { throw MIDIComposition.ImportError.unsupportedTempo }
                     throw MIDIComposition.ImportError.unsupported
                 }
-                if type == 0x2F { return keys }
+                if type == 0x2F { return (keys, markers) }
+                if type == 0x06 {
+                    let tick = try projectTick(position)
+                    if markers.last?.tick == tick { markers.removeLast() }
+                    markers.append(MIDIMarker(tick: tick, name: bytes.prefix(length).markerName()))
+                }
                 if type == 0x51 {
                     guard length == 3 else { throw MIDIComposition.ImportError.unsupportedTempo }
                     let duration = bytes.prefix(3).reduce(0) { ($0 << 8) | Int($1) }
@@ -360,7 +384,7 @@ extension Data {
             default: throw MIDIComposition.ImportError.unsupported
             }
         }
-        return keys
+        return (keys, markers)
     }
 }
 
