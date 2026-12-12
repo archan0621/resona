@@ -438,6 +438,7 @@ final class MIDITransport: ObservableObject {
         sequencer?.stop()
         for player in players { player.node.stop() }
         players.removeAll()
+        levels.stopAnalysis()
         engine?.stop()
         sequencer = nil
         instruments.removeAll()
@@ -621,6 +622,7 @@ final class MIDILivePiano {
 
     func close() {
         silence()
+        levels.stopAnalysis()
         graph?.engine.stop()
         graph = nil
         levels = MixerLevels()

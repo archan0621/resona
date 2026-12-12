@@ -1,5 +1,9 @@
 import AVFoundation
 
+enum EQTarget: Hashable {
+    case track(UUID), output
+}
+
 struct ChannelEQ: Codable, Equatable, Sendable {
     struct Band: Codable, Equatable, Sendable {
         var frequency: Double

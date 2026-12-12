@@ -24,8 +24,11 @@ struct StereoPeak: Equatable, Sendable {
 private final class PeakReader: Sendable {
     private let pending = OSAllocatedUnfairLock(initialState: StereoPeak())
 
+    let spectrum = OSAllocatedUnfairLock<SpectrumCapture?>(initialState: nil)
+
     func attach(_ node: AVAudioNode) {
-        node.installTap(onBus: 0, bufferSize: 1024, format: nil) { [pending] buffer, _ in
+        node.installTap(onBus: 0, bufferSize: 1024, format: nil) { [pending, spectrum] buffer, _ in
+            _ = spectrum.withLockIfAvailableUnchecked { $0?.append(buffer) }
             let new = StereoPeak(buffer)
             _ = pending.withLockIfAvailable { $0.combine(new) }
         }
@@ -65,6 +68,41 @@ final class MixerLevels {
             readers[id] = reader
         }
         return bus.input
+    }
+
+    private var analysis: (target: EQTarget, position: SpectrumPosition, capture: SpectrumCapture)?
+    private var tappedNode: AVAudioNode?
+
+    func analyze(_ target: EQTarget, at position: SpectrumPosition) -> SpectrumCapture? {
+        guard !offline else { return nil }
+        if let analysis, analysis.target == target, analysis.position == position { return analysis.capture }
+        stopAnalysis()
+        let bus: EqualizerBus?
+        switch target {
+        case .track(let id): bus = buses[id]
+        case .output: bus = stereo
+        }
+        guard let bus else { return nil }
+        let capture = SpectrumCapture()
+        if case .track(let id) = target, position == .post, let reader = readers[id] {
+            // A node supports one tap, so use the existing channel meter for post-EQ samples.
+            reader.spectrum.withLock { $0 = capture }
+        } else {
+            let node: AVAudioNode = position == .pre ? bus.input : bus.unit
+            node.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in capture.append(buffer) }
+            tappedNode = node
+        }
+        analysis = (target, position, capture)
+        return capture
+    }
+
+    func stopAnalysis() {
+        if let analysis, case .track(let id) = analysis.target {
+            readers[id]?.spectrum.withLock { $0 = nil }
+        }
+        tappedNode?.removeTap(onBus: 0)
+        tappedNode = nil
+        analysis = nil
     }
 
     func apply(_ song: MIDIComposition) {

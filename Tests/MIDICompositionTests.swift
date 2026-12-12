@@ -1606,3 +1606,84 @@ extension MIDICompositionTests {
         XCTAssertEqual(stereo.wrappedValue.gain, -2)
     }
 }
+
+extension MIDICompositionTests {
+    func testAnalyzerUsesStereoPowerAndLatestWindowAtBothSampleRates() throws {
+        for rate in [44100.0, 48000.0] {
+            let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2))
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 10000))
+            let channels = try XCTUnwrap(buffer.floatChannelData)
+            let capture = SpectrumCapture()
+            for resolution in SpectrumResolution.allCases {
+                let fft = SpectrumFFT(resolution)
+                var frame = 0
+                for length in [73, 819, 492, 4096, 3840] {
+                    buffer.frameLength = UInt32(length)
+                    for i in 0..<length {
+                        channels[0][i] = Float(sin(2 * .pi * 997 * Double(frame + i) / rate)) * 0.5
+                        channels[1][i] = -channels[0][i]
+                    }
+                    frame += length
+                    capture.append(buffer)
+                }
+                let tone = try XCTUnwrap(fft.measure(capture))
+                XCTAssertEqual(tone.peakHz, 997, accuracy: 0.6)
+                XCTAssertEqual(tone.peakDB, -6.02, accuracy: 0.35)
+                XCTAssertNil(fft.measure(capture))
+                buffer.frameLength = 10000
+                for i in 0..<10000 {
+                    channels[0][i] = 0
+                    channels[1][i] = Float(sin(2 * .pi * 2400 * Double(i) / rate)) * 0.25
+                }
+                capture.append(buffer)
+                let right = try XCTUnwrap(fft.measure(capture))
+                XCTAssertEqual(right.peakHz, 2400, accuracy: 0.6)
+                XCTAssertEqual(right.peakDB, -12.04, accuracy: 0.35)
+                channels[1].update(repeating: 0, count: 10000)
+                capture.append(buffer)
+                XCTAssertEqual(fft.measure(capture), SpectrumFrame())
+            }
+        }
+    }
+
+    @MainActor
+    func testAnalyzerSwitchesLiveBetweenTrackAndOutputWithoutAffectingMeters() async throws {
+        let url = try writeStem(frequency: 500)
+        defer { try? FileManager.default.removeItem(at: url) }
+        var song = MIDIComposition(bars: 1)
+        try song.addStems([AudioStem.read(url, at: 0)])
+        var cut = ChannelEQ()
+        cut.bands[3].gain = -12
+        song.stems[0].equalizer = cut
+        var output = ChannelEQ()
+        output.gain = -6
+        song.outputEQ = output
+        let transport = MIDITransport()
+        try transport.play(song, cycle: 0..<480)
+        defer { transport.stop() }
+        let fft = SpectrumFFT(.medium)
+        let track = EQTarget.track(song.stems[0].id)
+        func read(_ target: EQTarget, _ position: SpectrumPosition) async throws -> Double {
+            let capture = try XCTUnwrap(transport.levels.analyze(target, at: position))
+            XCTAssertTrue(transport.levels.analyze(target, at: position) === capture)
+            try await Task.sleep(for: .milliseconds(420))
+            transport.update()
+            let frame = try XCTUnwrap(fft.measure(capture))
+            XCTAssertEqual(frame.peakHz, 500, accuracy: 1)
+            XCTAssertTrue(transport.isPlaying)
+            XCTAssertGreaterThan(transport.levels.tracks[song.stems[0].id]?.left ?? 0, 0.01)
+            return frame.peakDB
+        }
+        let dry = try await read(track, .pre)
+        let wet = try await read(track, .post)
+        let sum = try await read(.output, .pre)
+        let final = try await read(.output, .post)
+        XCTAssertEqual(wet - dry, -12, accuracy: 0.4)
+        XCTAssertEqual(sum, wet, accuracy: 0.4)
+        XCTAssertEqual(final - sum, -6, accuracy: 0.4)
+        transport.levels.stopAnalysis()
+        XCTAssertNil(transport.levels.analyze(.track(UUID()), at: .pre))
+        let again = try await read(track, .post)
+        XCTAssertEqual(again, wet, accuracy: 0.4)
+    }
+}

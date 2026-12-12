@@ -74,9 +74,7 @@ struct ChannelEQSlot: View {
     }
 }
 
-enum EQTarget: Hashable {
-    case track(UUID), output
-
+extension EQTarget {
     func title(in song: MIDIComposition) -> String? {
         switch self {
         case .output: return "Stereo Out"
