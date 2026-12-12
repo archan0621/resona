@@ -265,7 +265,6 @@ struct MIDIEditorView: View {
 
     private func importAudio(_ urls: [URL], replacing id: UUID? = nil) {
         guard !urls.isEmpty, !readingAudio, !rendering, take == nil else { return }
-        transport.pause()
         let tick = transport.tick(bpm: composition.bpm)
         errorMessage = nil
         readingAudio = true
@@ -277,8 +276,8 @@ struct MIDIEditorView: View {
                 }.value
                 try composition.addStems(audio, replacing: id)
                 isFocused = false
-                cycle = nil
-                if id == nil {
+                if !transport.isPlaying { cycle = nil }
+                if id == nil && !transport.isPlaying {
                     arrangementStart = 0
                     arrangementZoom = 0
                     zoomRecall = nil
@@ -292,12 +291,15 @@ struct MIDIEditorView: View {
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         do {
             let imported = try MIDIComposition.readMIDI(Data(contentsOf: url))
-            transport.stop()
-            cycle = nil
-            arrangementZoom = 0
-            arrangementStart = 0
-            zoomRecall = nil
-            if composition.chords.isEmpty && composition.stems.isEmpty && composition.tracks.count == 1 && composition.notes.isEmpty {
+            if !transport.isPlaying {
+                transport.stop()
+                cycle = nil
+                arrangementZoom = 0
+                arrangementStart = 0
+                zoomRecall = nil
+            }
+            if !transport.isPlaying && composition.chords.isEmpty && composition.stems.isEmpty &&
+                composition.tracks.count == 1 && composition.notes.isEmpty {
                 composition = imported
                 activate(0)
             } else {
