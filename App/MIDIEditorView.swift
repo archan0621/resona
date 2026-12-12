@@ -10,6 +10,7 @@ struct MIDIEditorView: View {
     private static let arrangementLaneHeight = 76.0
     @State private var lowestPitch = 48
     @State private var highestPitch = 84
+    @State private var importing = false
 
     @State private var composition: MIDIComposition = {
         guard let data = UserDefaults.standard.data(forKey: storageKey),
@@ -81,6 +82,25 @@ struct MIDIEditorView: View {
         highestPitch = max(84, composition.notes.map(\.pitch).max() ?? 84)
     }
 
+    private func importFile(_ url: URL) {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let imported = try MIDIComposition.readMIDI(Data(contentsOf: url))
+            if composition.tracks.count == 1 && composition.notes.isEmpty {
+                composition = imported
+                activate(0)
+            } else {
+                let first = composition.tracks.count
+                composition.bars = max(composition.bars, imported.bars)
+                composition.tracks += imported.tracks
+                activate(first)
+            }
+            isFocused = false
+            errorMessage = nil
+        } catch { errorMessage = error.localizedDescription }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             transportBar
@@ -108,6 +128,10 @@ struct MIDIEditorView: View {
         .foregroundStyle(.white)
         .frame(minWidth: 740, minHeight: 520)
         .onAppear { activate(composition.active) }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.midi]) { result in
+            do { importFile(try result.get()) }
+            catch { errorMessage = error.localizedDescription }
+        }
         .onChange(of: composition) { previous, value in
             if let data = try? JSONEncoder().encode(value) {
                 UserDefaults.standard.set(data, forKey: Self.storageKey)
@@ -151,6 +175,13 @@ struct MIDIEditorView: View {
 
     private var transportBar: some View {
         HStack(spacing: 12) {
+            Button { importing = true } label: {
+                Label("Import MIDI", systemImage: "square.and.arrow.down")
+            }
+            .keyboardShortcut("i", modifiers: .command)
+            .help("Import MIDI as new tracks (⌘I)")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(accent)
             Spacer(minLength: 4)
             HStack(spacing: 12) {
                 Button {

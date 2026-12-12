@@ -113,6 +113,34 @@ final class MIDICompositionTests: XCTestCase {
 }
 
 extension MIDICompositionTests {
+    func testMultitrackFileRoundTrip() throws {
+        var song = MIDIComposition(bpm: 93, bars: 5, notes: [
+            MIDINote(pitch: 36, startTick: 237, durationTicks: 478, velocity: 67)
+        ])
+        song.current.program = 33
+        song.tracks.append(MIDITrack(notes: [MIDINote(pitch: 89, startTick: 1920)], program: 24))
+        song.tracks.append(MIDITrack(notes: [MIDINote(pitch: 42, startTick: 60)], drums: true))
+        let imported = try MIDIComposition.readMIDI(song.midiData())
+        XCTAssertEqual(imported.bpm, 93)
+        XCTAssertEqual(imported.bars, 5)
+        XCTAssertEqual(imported.tracks.map(\.program), [33, 24, 0])
+        XCTAssertEqual(imported.tracks.map(\.drums), [false, false, true])
+        XCTAssertEqual(imported.tracks.flatMap(\.notes).map(\.pitch), [36, 89, 42])
+        XCTAssertEqual(imported.notes.first?.velocity, 67)
+        XCTAssertEqual(imported.notes.first?.startTick, 237)
+        XCTAssertEqual(imported.notes.first?.durationTicks, 478)
+    }
+
+    func testSingleTrackChannelSplitAndResolutionConversion() throws {
+        let body: [UInt8] = [0, 0x90, 60, 100, 0, 0x91, 67, 75, 96, 0x90, 60, 0,
+                             48, 0x81, 67, 0, 0, 255, 47, 0]
+        let data = Data([77,84,104,100, 0,0,0,6, 0,0,0,1,0,96, 77,84,114,107, 0,0,0,UInt8(body.count)] + body)
+        let song = try MIDIComposition.readMIDI(data)
+        XCTAssertEqual(song.tracks.flatMap(\.notes).map(\.durationTicks), [480, 720])
+        XCTAssertThrowsError(try MIDIComposition.readMIDI(Data()))
+        XCTAssertThrowsError(try MIDIComposition.readMIDI(MIDIComposition().midiData()))
+    }
+
     func testSoloMuteAndFocusedRegion() throws {
         var song = MIDIComposition(notes: [MIDINote(pitch: 60, startTick: 0)])
         song.tracks.append(MIDITrack(notes: [MIDINote(pitch: 48, startTick: 0)], program: 25, solo: true))

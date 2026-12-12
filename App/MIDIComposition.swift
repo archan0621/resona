@@ -364,3 +364,69 @@ private nonisolated func attachInstrument(_ part: MIDITrack, to engine: AVAudioE
     try sampler.loadSoundBankInstrument(at: soundBank, program: part.program, bankMSB: part.drums ? 0x78 : 0x79, bankLSB: 0)
     return sampler
 }
+
+extension MIDIComposition {
+    enum ImportError: LocalizedError {
+        case empty, unsupported, tooLong
+
+        var errorDescription: String? {
+            switch self {
+            case .empty: "No playable MIDI notes were found."
+            case .unsupported: "Choose a format 0 or 1 Standard MIDI file."
+            case .tooLong: "The file exceeds the 1024-bar editing limit."
+            }
+        }
+    }
+
+    static func readMIDI(_ data: Data) throws -> MIDIComposition {
+        guard data.count >= 14, data.starts(with: "MThd".utf8),
+              data.dropFirst(8).starts(with: [0, 0]) || data.dropFirst(8).starts(with: [0, 1])
+        else { throw ImportError.unsupported }
+        let sequence = AVAudioSequencer(audioEngine: AVAudioEngine())
+        try sequence.load(from: data, options: [])
+        let range = AVMakeBeatRange(0, .greatestFiniteMagnitude)
+        var tempo: Int?
+        sequence.tempoTrack.enumerateEvents(in: range) { event, _, _ in
+            if let value = (event as? AVExtendedTempoEvent)?.tempo, value.isFinite, tempo == nil {
+                tempo = Int(max(4, min(999, value.rounded())))
+            }
+        }
+        var parts = [MIDITrack]()
+        var bars = 1
+        let ppq = Double(ticksPerBeat)
+        for track in sequence.tracks {
+            var channels = [UInt32: MIDITrack]()
+            guard (0...4096).contains(track.lengthInBeats) else { throw ImportError.tooLong }
+            var invalid = false
+            track.enumerateEvents(in: range) { event, time, _ in
+                if let change = event as? AVMIDIProgramChangeEvent {
+                    if channels[change.channel]?.notes.isEmpty != false {
+                        channels[change.channel, default: MIDITrack()].program = UInt8(change.programNumber)
+                    }
+                }
+                guard let note = event as? AVMIDINoteEvent, note.velocity > 0 else { return }
+                let beat = time.pointee
+                guard (0...4096).contains(beat), (0...4096).contains(note.duration),
+                      beat + note.duration <= 4096 else { invalid = true; return }
+                let start = Int((beat * ppq).rounded())
+                let end = Int(((beat + note.duration) * ppq).rounded())
+                let value = MIDINote(pitch: Int(note.key), startTick: start,
+                                     durationTicks: max(1, end - start), velocity: Int(note.velocity))
+                channels[note.channel, default: MIDITrack()].notes.append(value)
+            }
+            if invalid { throw ImportError.tooLong }
+            for key in channels.keys.sorted() {
+                guard var part = channels[key], !part.notes.isEmpty else { continue }
+                part.drums = key == 9
+                if part.drums { part.program = 0 }
+                bars = max(bars, part.minimumBars, Int(ceil(track.lengthInBeats / 4)))
+                parts.append(part)
+            }
+        }
+        guard !parts.isEmpty else { throw ImportError.empty }
+        guard bars <= 1024 else { throw ImportError.tooLong }
+        var result = MIDIComposition(bpm: tempo ?? 120, bars: bars)
+        result.tracks = parts
+        return result
+    }
+}
