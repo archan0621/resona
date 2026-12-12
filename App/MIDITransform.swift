@@ -63,8 +63,11 @@ struct MIDITransformAudition: View {
         .onChange(of: preview) { _, _ in stop() }
         .onChange(of: inMix) { _, _ in stop() }
         .task(id: transport.isPlaying) {
+            // Only stem looping needs polling. Publishing the transport position
+            // here would recompute the entire transformation on every frame.
+            guard inMix, !original.stems.isEmpty else { return }
             while transport.isPlaying && !Task.isCancelled {
-                transport.update()
+                transport.refillStems()
                 try? await Task.sleep(for: .milliseconds(40))
             }
         }

@@ -717,10 +717,14 @@ final class MIDITransport: ObservableObject {
         isPlaying = true
     }
 
+    func refillStems() {
+        for player in players { player.refill() }
+    }
+
     func update() {
         guard isPlaying else { return }
         levels.update()
-        for player in players { player.refill() }
+        refillStems()
         position = playTime
         if loopDuration == nil && position >= duration { stop() }
     }
