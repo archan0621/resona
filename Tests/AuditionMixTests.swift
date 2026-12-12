@@ -821,6 +821,43 @@ extension ArrangementMeterTests {
 }
 
 extension AuditionMixTests {
+    func testOfflineStemsSkipMissingFilesOnlyWhenExcludedFromTheMix() throws {
+        let missing = try wav(sample: 0.125)
+        var song = MIDIComposition(bars: 1)
+        song.stems = try [AudioStem.read(missing, at: 0), AudioStem.read(wav(sample: 0.25), at: 0)]
+        try FileManager.default.removeItem(at: missing)
+
+        func offlineIDs() throws -> [UUID] {
+            try StemPlayer.attach(to: AVAudioEngine(), song: song, levels: MixerLevels(offline: true)).map(\.id)
+        }
+        XCTAssertThrowsError(try offlineIDs())
+        song.stems[0].muted = true
+        XCTAssertEqual(try offlineIDs(), [song.stems[1].id])
+        song.stems[0].muted = false
+        song.stems[1].solo = true
+        XCTAssertEqual(try offlineIDs(), [song.stems[1].id])
+        song.stems[1].solo = false
+        song.current.solo = true
+        XCTAssertTrue(try offlineIDs().isEmpty)
+        song.stems[0].solo = true
+        XCTAssertThrowsError(try offlineIDs())
+        song.stems[0].muted = true
+        XCTAssertTrue(try offlineIDs().isEmpty)
+    }
+
+    func testLiveMutedStemCanRejoinWithoutReopeningItsFile() throws {
+        var song = MIDIComposition(bars: 1)
+        song.stems = [try AudioStem.read(wav(sample: 0.125), at: 0)]
+        song.stems[0].muted = true
+        let engine = AVAudioEngine()
+        let players = try StemPlayer.attach(to: engine, song: song)
+        let player = try XCTUnwrap(players.first)
+        XCTAssertEqual(player.node.volume, 0)
+        song.stems[0].muted = false
+        StemPlayer.mix(players, song: song)
+        XCTAssertEqual(player.node.volume, 1)
+    }
+
     func testTempoMapStemEditsPreserveSourceFramesAcrossChange() throws {
         var song = MIDIComposition(bpm: 120, bars: 1)
         song.tempoEvents = [MIDITempoPoint(tick: 480, bpm: 60)]

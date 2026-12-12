@@ -47,7 +47,7 @@ private final class PeakReader: Sendable {
 final class MixerLevels {
     private var buses = [UUID: EqualizerBus]()
     private var stereo: EqualizerBus?
-    private let offline: Bool
+    let offline: Bool
 
     init(offline: Bool = false) { self.offline = offline }
     private var readers = [UUID: PeakReader]()

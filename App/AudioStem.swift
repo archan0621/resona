@@ -16,6 +16,10 @@ struct AudioStem: Codable, Equatable, Identifiable, Sendable {
     var muted = false
     var solo = false
 
+    fileprivate func includedInMix(soloing: Bool) -> Bool {
+        !muted && (!soloing || solo)
+    }
+
     enum Failure: LocalizedError {
         case unsupported(String), missing(String), tooLong
         var errorDescription: String? {
@@ -245,7 +249,8 @@ struct AudioRegion: Codable, Equatable, Identifiable, Sendable {
 extension MIDIComposition {
     var soloing: Bool { tracks.contains(where: \.solo) || stems.contains(where: \.solo) }
     var hasAudibleContent: Bool {
-        !audibleTracks.isEmpty || stems.contains { !$0.regions.isEmpty && !$0.muted && (!soloing || $0.solo) }
+        let soloing = self.soloing
+        return !audibleTracks.isEmpty || stems.contains { !$0.regions.isEmpty && $0.includedInMix(soloing: soloing) }
     }
 
     func requiredBars(at tempo: Int) -> Int {
@@ -419,7 +424,11 @@ final class StemPlayer {
     static func attach(to engine: AVAudioEngine, song: MIDIComposition, origin: Int = 0,
                        cycle: Range<Int>? = nil, levels: MixerLevels? = nil, elapsedTicks: Double = 0) throws -> [StemPlayer] {
         let map = song.tempoMap
-        let players = try song.stems.flatMap { stem in
+        // Live players must remain ready for mute and solo changes. A fixed bounce
+        // can skip excluded sources before resolving bookmarks or opening files.
+        let soloing = song.soloing
+        let stems = levels?.offline == true ? song.stems.filter { $0.includedInMix(soloing: soloing) } : song.stems
+        let players = try stems.flatMap { stem in
             try stem.playbackRegions(tempoMap: map).compactMap { region in
                 try StemPlayer(stem, region: region, in: engine, tempoMap: map, origin: cycle?.lowerBound ?? origin,
                                end: cycle?.upperBound ?? song.endTick, loop: cycle != nil, levels: levels, elapsedTicks: elapsedTicks)
@@ -433,7 +442,7 @@ final class StemPlayer {
         let soloing = song.soloing
         for player in players {
             guard let stem = song.stems.first(where: { $0.id == player.id }) else { continue }
-            player.node.volume = stem.muted || (soloing && !stem.solo) ? 0 : stem.volume
+            player.node.volume = stem.includedInMix(soloing: soloing) ? stem.volume : 0
             player.node.pan = stem.pan
         }
     }
