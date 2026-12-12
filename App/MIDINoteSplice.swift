@@ -7,9 +7,13 @@ enum NoteSplice {
 
     // The first repeated cut defines a duration, so quantize its distance
     // from the attack. A one-off cut still follows the absolute ruler.
-    static func cutTick(_ raw: Double, anchor: MIDINote, step: Int, repeating: Bool) -> Int {
+    static func cutTick(_ raw: Double, anchor: MIDINote, step: Int, repeating: Bool, meter: MIDIMeter = .common) -> Int {
         let origin = repeating ? anchor.startTick : 0
         guard step > 0 else { return origin }
+        if !repeating && raw >= 0 {
+            let cell = meter.cell(at: Int(raw), step: step)
+            return raw - Double(cell.lowerBound) < Double(cell.count) / 2 ? cell.lowerBound : cell.upperBound
+        }
         return origin + Int(((raw - Double(origin)) / Double(step)).rounded()) * step
     }
 
