@@ -456,7 +456,7 @@ struct PlaybackWindow {
                  previousWindow: PlaybackWindow? = nil) {
         let prior = previousWindow ?? self
         // Avoid expanding every looped note during a controller-only drag.
-        let timelineChanged = prior.range != range || before.loopedRegions != after.loopedRegions
+        let timelineChanged = prior.range != range || !before.hasSamePlaybackLayout(as: after)
         let notesChanged = timelineChanged || before.notes != after.notes
         let controlsChanged = timelineChanged || before.controls != after.controls
         let old = Dictionary(grouping: notesChanged ? before.clipped(to: prior.range) : [], by: \.startTick)
@@ -609,7 +609,7 @@ final class MIDITransport: ObservableObject {
                     try join(after, in: song, window: window, engine: engine, clock: sequencer)
                     continue
                 }
-                let timelineChanged = previousWindow.range != window.range || before.loopedRegions != after.loopedRegions
+                let timelineChanged = previousWindow.range != window.range || !before.hasSamePlaybackLayout(as: after)
                 let notesChanged = timelineChanged || before.notes != after.notes
                 let controlsChanged = timelineChanged || before.controls != after.controls
                 if notesChanged || controlsChanged {

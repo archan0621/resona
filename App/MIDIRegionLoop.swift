@@ -38,18 +38,51 @@ extension MIDITrack {
         }
     }
 
-    var playbackNotes: [MIDINote] {
-        let loops = loopedRegions
-        guard !loops.isEmpty else { return notes }
+    // Most edits share the same layout storage. Only loops and muted spans
+    // change the sounding timeline when a region layout is edited.
+    func hasSamePlaybackLayout(as other: MIDITrack) -> Bool {
+        guard regionLayout != other.regionLayout else { return true }
+        // An adjacent region can take ownership of a muted phrase's terminal reset.
+        if regionLayout?.contains(where: \.isMuted) == true || other.regionLayout?.contains(where: \.isMuted) == true {
+            return false
+        }
+        let a = (regionLayout ?? []).lazy.filter { $0.loopPeriod != nil }
+        let b = (other.regionLayout ?? []).lazy.filter { $0.loopPeriod != nil }
+        return a.elementsEqual(b) { left, right in
+            left.startTick == right.startTick && left.durationTicks == right.durationTicks &&
+                left.loopPeriod == right.loopPeriod
+        }
+    }
+
+    var expandedNotes: [MIDINote] { projectedNotes(includingMuted: true) }
+    var playbackNotes: [MIDINote] { projectedNotes(includingMuted: false) }
+
+    private func projectedNotes(includingMuted: Bool) -> [MIDINote] {
+        let blocks = regionLayout?.filter { $0.loopPeriod != nil || (!includingMuted && $0.isMuted) } ?? []
+        guard !blocks.isEmpty else {
+            if includingMuted || !notes.contains(where: \.isMuted) { return notes }
+            return notes.filter { !$0.isMuted }
+        }
         var events: [MIDINote] = []
-        for var note in notes {
-            if let block = loops.first(where: { $0.ticks.contains(note.startTick) }) {
+        events.reserveCapacity(notes.count)
+        // Notes need not be sorted. Region layouts are ordered and disjoint.
+        for var note in notes where includingMuted || !note.isMuted {
+            var lo = 0
+            var hi = blocks.count
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if blocks[mid].endTick <= note.startTick { lo = mid + 1 } else { hi = mid }
+            }
+            if lo < blocks.count, blocks[lo].ticks.contains(note.startTick) {
+                let block = blocks[lo]
+                if block.isMuted && !includingMuted { continue }
                 note.durationTicks = min(note.durationTicks, block.sourceEnd - note.startTick)
                 events += block.repeats(of: note)
             }
             events.append(note)
         }
-        return events.sorted { $0.startTick < $1.startTick }
+        if blocks.contains(where: { $0.loopPeriod != nil }) { events.sort { $0.startTick < $1.startTick } }
+        return events
     }
 
     mutating func setLoop(_ id: UUID, until requested: Int?, limit: Int) {
@@ -79,7 +112,7 @@ extension MIDITrack {
             output.append(note)
         }
         if !controls.isEmpty {
-            let repeats = playbackControls.filter { (block.sourceEnd..<block.endTick).contains($0.tick) }
+            let repeats = expandedControls.filter { (block.sourceEnd..<block.endTick).contains($0.tick) }
             controls += repeats
         }
         layout[index].loopPeriod = nil
@@ -101,22 +134,46 @@ extension MIDIComposition {
 }
 
 extension MIDITrack {
-    var playbackControls: [MIDIControlPoint] {
+    var expandedControls: [MIDIControlPoint] { projectedControls(includingMuted: true) }
+    var playbackControls: [MIDIControlPoint] { projectedControls(includingMuted: false) }
+
+    private func projectedControls(includingMuted: Bool) -> [MIDIControlPoint] {
         // Restore each pass's incoming state unless an event at offset zero sets it.
-        let loops = loopedRegions
         let points = controls
-        guard !points.isEmpty, !loops.isEmpty else { return points }
+        guard !points.isEmpty, let blocks = regionLayout else { return points }
+        guard blocks.contains(where: { $0.loopPeriod != nil || (!includingMuted && $0.isMuted) }) else { return points }
         var result = [MIDIControlPoint]()
         var state = [MIDIControlPoint.Kind: Int]()
         var cursor = 0
-        for block in loops {
-            guard let period = block.loopPeriod else { continue }
+        for (index, block) in blocks.enumerated() {
+            let mute = block.isMuted && !includingMuted
+            guard mute || block.loopPeriod != nil else { continue }
             while cursor < points.count && points[cursor].tick < block.startTick {
                 let point = points[cursor]
                 state[point.kind] = point.value
                 result.append(point)
                 cursor += 1
             }
+            if mute {
+                var suppressed = Set<MIDIControlPoint.Kind>()
+                while cursor < points.count && points[cursor].tick < block.endTick {
+                    suppressed.insert(points[cursor].kind)
+                    cursor += 1
+                }
+                // A trailing reset in a gap belongs to the muted phrase. At a
+                // shared boundary the following region owns its attack values.
+                if index + 1 == blocks.count || blocks[index + 1].startTick != block.endTick {
+                    while cursor < points.count && points[cursor].tick == block.endTick {
+                        let point = points[cursor]
+                        cursor += 1
+                        if suppressed.contains(point.kind), point.value == 0 || point.value == state[point.kind] { continue }
+                        state[point.kind] = point.value
+                        result.append(point)
+                    }
+                }
+                continue
+            }
+            guard let period = block.loopPeriod else { continue }
             let initial = state
             let first = cursor
             while cursor < points.count && points[cursor].tick < block.sourceEnd {

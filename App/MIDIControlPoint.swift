@@ -152,7 +152,7 @@ struct MIDIControlStroke {
             guard repeats.overlaps(lower..<(upper + 1)) else { continue }
             // A stroke starting in the source may already have changed it. Detach
             // from the original pass so earlier marks cannot bleed into later ones.
-            let points = source.playbackControls.filter { $0.kind == kind && repeats.contains($0.tick) }
+            let points = source.expandedControls.filter { $0.kind == kind && repeats.contains($0.tick) }
             if mode == .erase && !points.contains(where: { range.contains($0.tick) }) { continue }
             track.makeLoopEditable(block.id)
             track.controls = track.controls.filter { $0.kind != kind || !repeats.contains($0.tick) } + points

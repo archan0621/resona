@@ -224,3 +224,179 @@ extension AuditionMixTests {
         XCTAssertLessThan(levels.tracks[second]?.left ?? 1, other * 0.20)
     }
 }
+
+extension AuditionMixTests {
+    func testMutedLoopKeepsEditableNotesAndControllersWhenFlattened() {
+        var block = MIDIRegion(startTick: 480, durationTicks: 1440)
+        block.loopPeriod = 480
+        block.isMuted = true
+        var muted = MIDINote(pitch: 72, startTick: 660, durationTicks: 60)
+        muted.isMuted = true
+        var part = MIDITrack(notes: [
+            MIDINote(pitch: 60, startTick: 0, durationTicks: 240),
+            MIDINote(pitch: 69, startTick: 480, durationTicks: 120), muted,
+            MIDINote(pitch: 64, startTick: 2160, durationTicks: 120)
+        ])
+        part.regionLayout = [MIDIRegion(startTick: 0, durationTicks: 480), block,
+                             MIDIRegion(startTick: 2160, durationTicks: 480)]
+        part.controls = [.init(tick: 0, kind: .bend, value: 300),
+                         .init(tick: 600, kind: .bend, value: 2200),
+                         .init(tick: 720, kind: .modulation, value: 60),
+                         .init(tick: 1920, kind: .bend, value: 0),
+                         .init(tick: 2160, kind: .modulation, value: 45)]
+        let expanded = part.expandedControls
+        let audible = [part.controls[0], part.controls[4]]
+        XCTAssertEqual(part.playbackNotes.map(\.startTick), [0, 2160])
+        XCTAssertEqual(part.playbackControls, audible)
+        XCTAssertEqual(part.expandedNotes.count, 8)
+        XCTAssertEqual(expanded.filter { $0.value == 2200 }.map(\.tick), [600, 1080, 1560])
+        part.makeLoopEditable(block.id)
+        XCTAssertEqual(part.notes.filter(\.isMuted).map(\.startTick), [660, 1140, 1620])
+        XCTAssertEqual(part.controls, expanded)
+        XCTAssertEqual(part.playbackControls, audible)
+        part.regionLayout?[1].isMuted = false
+        XCTAssertEqual(part.playbackNotes.map(\.startTick), [0, 480, 960, 1440, 2160])
+        XCTAssertEqual(part.playbackControls, expanded)
+    }
+
+    func testMutedRegionSeekKeepsFollowingAttackAndRemovesChasedEvents() {
+        let engine = AVAudioEngine()
+        let sequence = AVAudioSequencer(audioEngine: engine)
+        let track = sequence.createAndAppendTrack()
+        let window = PlaybackWindow(end: 1920, start: 240, cycle: 240..<960, leadInBeats: 0)
+        var part = MIDITrack(notes: [MIDINote(pitch: 69, startTick: 0, durationTicks: 480),
+                                     MIDINote(pitch: 72, startTick: 480, durationTicks: 120)])
+        part.regionLayout = [MIDIRegion(startTick: 0, durationTicks: 480),
+                             MIDIRegion(startTick: 480, durationTicks: 480)]
+        part.controls = [.init(tick: 0, kind: .bend, value: 900),
+                         .init(tick: 480, kind: .bend, value: -256)]
+        let original = part
+        window.write(part, to: track)
+        let initial = events(track)
+        part.regionLayout?[0].isMuted = true
+        window.replace(original, with: part, on: track, previousWindow: window)
+        XCTAssertTrue(window.held(part, at: 300).isEmpty)
+        XCTAssertEqual(window.expression(part, at: 300), MIDIExpression())
+        XCTAssertEqual(events(track), ["0 bend 0 8192", "0 bend 1 8192", "240 bend 0 7936",
+                                       "240 bend 1 7936", "240 note 72 96"].sorted())
+        window.replace(part, with: original, on: track, previousWindow: window)
+        XCTAssertEqual(events(track), initial)
+    }
+
+    func testWAVSkipsMutedNotesAndRegionsButPlaysFollowingAttack() throws {
+        var song = MIDIComposition(bpm: 120, bars: 1, notes: [
+            MIDINote(pitch: 60, startTick: 0, durationTicks: 480),
+            MIDINote(pitch: 64, startTick: 480, durationTicks: 480),
+            MIDINote(pitch: 69, startTick: 960, durationTicks: 480)
+        ])
+        song.current.program = 80
+        song.notes[0].isMuted = true
+        song.current.regionLayout = (0..<3).map { MIDIRegion(startTick: $0 * 480, durationTicks: 480) }
+        song.current.regionLayout?[1].isMuted = true
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MIDITransport.renderWAV(song, to: url)
+        let file = try AVAudioFile(forReading: url)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 8192))
+        func peak(_ frame: AVAudioFramePosition) throws -> Float {
+            file.framePosition = frame
+            try file.read(into: buffer)
+            let samples = try XCTUnwrap(buffer.floatChannelData?[0])
+            return (0..<Int(buffer.frameLength)).reduce(Float.zero) { max($0, abs(samples[$1])) }
+        }
+        XCTAssertLessThan(try peak(5000), 0.0001)
+        XCTAssertLessThan(try peak(27050), 0.0001)
+        XCTAssertGreaterThan(try peak(49100), 0.001)
+    }
+
+    @MainActor
+    func testLiveNoteAndRegionMuteReleaseAndRestartHeldVoice() async throws {
+        var song = MIDIComposition(bars: 4, notes: [MIDINote(pitch: 69, startTick: 0, durationTicks: 5760)])
+        song.current.program = 80
+        song.current.regionLayout = [MIDIRegion(start: 0, bars: 3)]
+        song.current.controls = [.init(tick: 0, kind: .bend, value: 2048)]
+        song.outputVolume = 0
+        let id = song.current.id
+        let transport = MIDITransport()
+        try transport.play(song)
+        defer { transport.stop() }
+        let levels = transport.levels
+
+        func freshPeak() async throws -> Float {
+            try await Task.sleep(for: .milliseconds(320))
+            for _ in 0..<60 { levels.update() }
+            try await Task.sleep(for: .milliseconds(180))
+            transport.update()
+            XCTAssertTrue(transport.isPlaying)
+            XCTAssertTrue(transport.levels === levels)
+            return try XCTUnwrap(levels.tracks[id]?.left)
+        }
+
+        let initial = try await freshPeak()
+        XCTAssertGreaterThan(initial, 0.001)
+        for region in [false, true] {
+            for mute in [true, false] {
+                let before = song
+                if region { song.current.regionLayout?[0].isMuted = mute }
+                else { song.notes[0].isMuted = mute }
+                try transport.synchronize(from: before, to: song)
+                let peak = try await freshPeak()
+                if mute { XCTAssertLessThan(peak, initial * 0.1) }
+                else { XCTAssertGreaterThan(peak, 0.001) }
+            }
+        }
+    }
+}
+
+extension AuditionMixTests {
+    @MainActor
+    func testLiveRegionSoloFromSilentCycleRestoresInstrumentsAndStem() async throws {
+        var song = MIDIComposition(bpm: 120, bars: 2)
+        song.tracks = [60, 67].map { pitch in
+            var part = MIDITrack(notes: [MIDINote(pitch: pitch, startTick: 0, durationTicks: 480)])
+            part.program = 80
+            part.regionLayout = [MIDIRegion(startTick: 0, durationTicks: 480)]
+            return part
+        }
+        let url = try wav(sample: 0.25)
+        try song.addStems([AudioStem.read(url, at: 0)])
+        song.outputVolume = 0
+        let ids = song.tracks.map(\.id) + [song.stems[0].id]
+        var silent = song
+        silent.tracks[0].regionLayout?[0].isMuted = true
+        silent.tracks[1].notes[0].isMuted = true
+        silent.stems[0].muted = true
+        let transport = MIDITransport()
+        try transport.play(silent, cycle: 0..<480, metronome: true)
+        defer { transport.stop() }
+        let levels = transport.levels
+
+        func checkMix(_ audible: Set<UUID>) async throws {
+            try await Task.sleep(for: .milliseconds(180))
+            for _ in 0..<60 { levels.update() }
+            try await Task.sleep(for: .milliseconds(220))
+            transport.update()
+            XCTAssertTrue(transport.isPlaying)
+            XCTAssertTrue(transport.levels === levels)
+            for id in ids {
+                let peak = try XCTUnwrap(levels.tracks[id]?.left)
+                if audible.contains(id) { XCTAssertGreaterThan(peak, 0.001, "Expected sound on \(id)") }
+                else { XCTAssertLessThan(peak, 0.0001, "Expected silence on \(id)") }
+            }
+        }
+
+        try await checkMix([])
+        var first = song
+        first.tracks[1].muted = true
+        first.stems[0].muted = true
+        try transport.synchronize(from: silent, to: first)
+        try await checkMix([ids[0]])
+        var second = song
+        second.tracks[0].regionLayout?[0].isMuted = true
+        second.stems[0].muted = true
+        try transport.synchronize(from: first, to: second)
+        try await checkMix([ids[1]])
+        try transport.synchronize(from: second, to: song)
+        try await checkMix(Set(ids))
+    }
+}
