@@ -66,9 +66,9 @@ struct ChordBlock: Identifiable, Codable, Equatable, Sendable {
         return true
     }
 
-    static func progression(_ text: String, startingAt start: Int, length: Int) -> [Self]? {
+    static func progression(_ text: String, startingAt start: Int, length: Int, meter: MIDIMeter = .common) -> [Self]? {
         let symbols = text.split { $0.isWhitespace || $0 == "," || $0 == "|" }
-        let limit = 1024 * MIDIComposition.ticksPerBar
+        let limit = 1024 * meter.barTicks
         guard !symbols.isEmpty, (0..<limit).contains(start), length > 0,
               symbols.count <= (limit - start) / length else { return nil }
         var blocks = [Self]()
@@ -118,7 +118,7 @@ extension MIDIComposition {
     /// Replace only the written spans. Preserve rests and both sides of partially covered chords.
     @discardableResult
     mutating func writeChords(_ incoming: [ChordBlock], replacing id: UUID? = nil) -> Bool {
-        let unit = Self.ticksPerBar
+        let unit = meter.barTicks
         guard let last = incoming.last, ChordBlock.valid(incoming, limit: 1024 * unit) else { return false }
         var kept = [ChordBlock]()
         var index = 0
@@ -160,6 +160,7 @@ extension MIDIComposition {
 
     func chordInstrument(_ blocks: [ChordBlock], offset: Int = 0) -> MIDITrack {
         var track = MIDITrack(notes: blocks.flatMap { $0.notes(offset: offset) }, name: "Chords")
+        track.meter = meter
         if !current.drums {
             track.program = current.program
             track.variation = current.variation
@@ -189,13 +190,14 @@ struct PlayingStyle: Codable, Equatable, Sendable {
 
     func append(_ chord: MIDIChord, in span: Range<Int>, to events: inout [MIDINote]) {
         let tones = chord.pitches
-        let beat = MIDIComposition.ticksPerBeat
+        // Pattern lengths are note values. Changing the bar grid preserves their timing.
+        let quarter = MIDIComposition.ticksPerBeat
         let step: Int
         switch pattern {
-        case .sustained: step = complexity == .busy ? beat * 2 : span.count
-        case .pulse: step = beat
-        case .broken: step = beat / 2
-        case .bass: step = beat * 2
+        case .sustained: step = complexity == .busy ? quarter * 2 : span.count
+        case .pulse: step = quarter
+        case .broken: step = quarter / 2
+        case .bass: step = quarter * 2
         }
         let spacing = pattern == .sustained ? step :
             (complexity == .simple ? step * 2 : complexity == .busy ? step / 2 : step)
@@ -214,7 +216,7 @@ struct PlayingStyle: Codable, Equatable, Sendable {
                 pitches = [complexity == .busy && i % 2 == 1 ? bass + 12 : bass]
             }
             let gate = pattern == .sustained ? spacing : spacing * 7 / 8
-            let accent = i == 0 ? 96 : (tick % beat == 0 ? 86 : 74)
+            let accent = i == 0 ? 96 : (tick % quarter == 0 ? 86 : 74)
             let velocity = min(127, max(1, accent + intensity - 50))
             for pitch in pitches {
                 events.append(MIDINote(pitch: pitch, startTick: tick,
@@ -321,7 +323,7 @@ extension MIDITrack {
     }
 
     mutating func perform(_ map: PerformanceMap, over blocks: [ChordBlock]) {
-        guard !drums, map.valid(limit: 1024 * MIDIComposition.ticksPerBar) else { return }
+        guard !drums, map.valid(limit: 1024 * meter.barTicks) else { return }
         let regionID = regionLayout?.first?.id ?? UUID()
         let mutedRegion = regionLayout?.first?.isMuted == true
         // Generated notes receive new identities. Keep mutes on unchanged
@@ -368,6 +370,7 @@ extension MIDITrack {
 extension MIDIComposition {
     mutating func addAccompaniment(_ pattern: Accompaniment) {
         var part = MIDITrack(name: pattern.rawValue)
+        part.meter = meter
         if pattern == .bass {
             part.program = 33
         } else if !current.drums {

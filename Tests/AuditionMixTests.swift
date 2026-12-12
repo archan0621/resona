@@ -423,3 +423,61 @@ extension AuditionMixTests {
         XCTAssertTrue(loop.retriggeredPitches(part).isEmpty)
     }
 }
+
+final class ArrangementMeterTests: XCTestCase {
+    func testBeatSnappingZoomAndPartialDivisions() {
+        let meter = MIDIMeter(6, 8)
+        let view = ArrangementViewport(bars: 2, width: 720, meter: meter)
+        XCTAssertEqual(view.beatTick(at: 300), 1200)
+        XCTAssertEqual(view.beatTick(at: 720), 2640)
+        XCTAssertEqual(view.xForTick(1440), 360)
+        XCTAssertEqual(view.tickWidth(240), 60)
+        XCTAssertEqual(view.zoomed(to: 1, at: 300).span, 1.0 / 6, accuracy: 1e-8)
+        XCTAssertEqual(view.fitting(1440..<2880).visible, 1..<2)
+        XCTAssertEqual(view.fitting(1440..<2880).meter, meter)
+        XCTAssertEqual(ArrangementSnap.beat.step(barWidth: 120, division: 120, meter: meter), 240)
+        XCTAssertEqual(ArrangementSnap.smart.step(barWidth: 120, division: 120, meter: meter), 240)
+        XCTAssertEqual(ArrangementSnap.bar.step(barWidth: 120, division: 120, meter: meter), 1440)
+
+        let odd = ArrangementViewport(bars: 2, width: 600, meter: MIDIMeter(5, 8))
+        XCTAssertEqual(odd.selection(from: 270, to: 297, step: 480), 960..<1200)
+        XCTAssertEqual(odd.snappedTick(at: 301, step: 480), 1200)
+        XCTAssertEqual(odd.selection(from: 600, to: 600, step: 480), 2160..<2400)
+    }
+
+    func testStemBoundsFollowMeterWithoutChangingSourceSpeed() throws {
+        let meter = MIDIMeter(3, 4)
+        var song = MIDIComposition(bpm: 120, bars: 1, meter: meter)
+        let part = AudioRegion(startTick: 0, firstFrame: 0, endFrame: 72_000)
+        let stem = AudioStem(name: "Test", bookmark: Data([1]), scoped: false, rate: 48_000,
+                             frames: 72_000, peaks: Data([0]), regions: [part])
+        let scale = stem.framesPerTick(song.bpm)
+        XCTAssertEqual(part.duration(scale), 1440)
+        XCTAssertTrue(stem.isValid(bpm: song.bpm, bars: 1, meter: meter))
+        XCTAssertFalse(stem.isValid(bpm: song.bpm, bars: 1, meter: MIDIMeter(5, 8)))
+        XCTAssertEqual(part.edited(.move, by: 480, scale: scale, frames: stem.frames, bars: 1,
+                                   minimum: 120, meter: meter), part)
+        try song.addStems([stem])
+        XCTAssertEqual(song.requiredBars(at: 120), 1)
+        XCTAssertEqual(song.requiredBars(at: 121), 2)
+        try song.editAudio(part.id, .duplicate)
+        XCTAssertEqual(song.bars, 2)
+        XCTAssertEqual(song.stems[0].regions.last?.startTick, 1440)
+    }
+
+    func testChordPlacementAndFollowerUseProjectBarLength() throws {
+        let meter = MIDIMeter(5, 4)
+        var song = MIDIComposition(bars: 1, meter: meter)
+        let blocks = try XCTUnwrap(ChordBlock.progression("C G", startingAt: 0, length: meter.barTicks, meter: meter))
+        XCTAssertTrue(song.writeChords(blocks))
+        XCTAssertEqual(song.bars, 2)
+        XCTAssertEqual(song.chordInstrument(blocks).meter, meter)
+        song.addAccompaniment(.pulse)
+        XCTAssertEqual(song.current.meter, meter)
+        XCTAssertEqual(song.requiredBars(at: song.bpm), 2)
+        XCTAssertEqual(Set(song.current.notes.map(\.startTick)).count, 10)
+        let last = 1023 * meter.barTicks
+        XCTAssertNotNil(ChordBlock.progression("F", startingAt: last, length: meter.barTicks, meter: meter))
+        XCTAssertNil(ChordBlock.progression("F G", startingAt: last, length: meter.barTicks, meter: meter))
+    }
+}

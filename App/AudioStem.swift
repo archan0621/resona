@@ -84,14 +84,14 @@ struct AudioStem: Codable, Equatable, Identifiable, Sendable {
         rate * 60 / Double(bpm * MIDIComposition.ticksPerBeat)
     }
 
-    func isValid(bpm: Int, bars: Int) -> Bool {
+    func isValid(bpm: Int, bars: Int, meter: MIDIMeter = .common) -> Bool {
         guard (1...Int64(UInt32.max)).contains(frames), (1...768000).contains(rate),
               !bookmark.isEmpty, (1...4096).contains(peaks.count),
               equalizer?.valid != false, (0...1).contains(volume), (-1...1).contains(pan),
               Set(regions.map(\.id)).count == regions.count else { return false }
         return regions.allSatisfy {
             $0.firstFrame >= 0 && $0.endFrame <= frames && $0.firstFrame < $0.endFrame &&
-            $0.startTick >= 0 && $0.startTick <= bars * MIDIComposition.ticksPerBar - $0.duration(framesPerTick(bpm))
+            $0.startTick >= 0 && $0.startTick <= bars * meter.barTicks - $0.duration(framesPerTick(bpm))
         }
     }
 
@@ -151,7 +151,7 @@ struct AudioRegion: Codable, Equatable, Identifiable, Sendable {
 
     func duration(_ scale: Double) -> Int {
         let length = max(1, Int(ceil((Double(visibleFrames) - 0.5) / scale)))
-        guard startTick >= 0, startTick <= 1024 * MIDIComposition.ticksPerBar else { return length }
+        guard startTick >= 0, startTick <= 1024 * MIDIMeter.maxBarTicks else { return length }
         if length > 1, frame(at: startTick + length - 1, scale: scale) >= endFrame { return length - 1 }
         return frame(at: startTick + length, scale: scale) < endFrame ? length + 1 : length
     }
@@ -162,9 +162,10 @@ struct AudioRegion: Codable, Equatable, Identifiable, Sendable {
 
     enum Edit { case move, left, right }
 
-    func edited(_ edit: Edit, by delta: Int, scale: Double, frames: Int64, bars: Int, minimum: Int) -> Self {
+    func edited(_ edit: Edit, by delta: Int, scale: Double, frames: Int64, bars: Int, minimum: Int,
+                meter: MIDIMeter = .common) -> Self {
         var result = self
-        let limit = bars * MIDIComposition.ticksPerBar
+        let limit = bars * meter.barTicks
         let duration = duration(scale)
         let keep = min(duration, max(1, minimum))
         switch edit {
@@ -192,7 +193,7 @@ extension MIDIComposition {
     }
 
     func requiredBars(at tempo: Int) -> Int {
-        let unit = Self.ticksPerBar
+        let unit = meter.barTicks
         let audioEnd = stems.compactMap { stem in
             stem.regions.map { $0.startTick + $0.duration(stem.framesPerTick(tempo)) }.max()
         }.max() ?? 0
@@ -239,7 +240,7 @@ extension MIDIComposition {
             stem.regions.remove(at: index)
             selection = nil
         }
-        guard stem.isValid(bpm: bpm, bars: 1024) else { throw AudioStem.Failure.tooLong }
+        guard stem.isValid(bpm: bpm, bars: 1024, meter: meter) else { throw AudioStem.Failure.tooLong }
         stems[lane] = stem
         bars = max(bars, requiredBars(at: bpm))
         return selection
@@ -270,7 +271,7 @@ extension MIDIComposition {
         } else {
             song.stems += incoming
         }
-        guard song.stems.allSatisfy({ $0.isValid(bpm: bpm, bars: 1024) }) else { throw AudioStem.Failure.tooLong }
+        guard song.stems.allSatisfy({ $0.isValid(bpm: bpm, bars: 1024, meter: meter) }) else { throw AudioStem.Failure.tooLong }
         song.bars = max(bars, song.requiredBars(at: bpm))
         self = song
     }
@@ -356,7 +357,7 @@ final class StemPlayer {
         let players = try song.stems.flatMap { stem in
             try stem.playbackRegions(bpm: song.bpm).compactMap { region in
                 try StemPlayer(stem, region: region, in: engine, bpm: song.bpm, origin: cycle?.lowerBound ?? origin,
-                               end: cycle?.upperBound ?? song.bars * MIDIComposition.ticksPerBar, loop: cycle != nil, levels: levels, elapsedTicks: elapsedTicks)
+                               end: cycle?.upperBound ?? song.endTick, loop: cycle != nil, levels: levels, elapsedTicks: elapsedTicks)
             }
         }
         mix(players, song: song)

@@ -25,10 +25,8 @@ struct AudioStemRow: View {
     private var scale: Double { stem.framesPerTick(bpm) }
 
     private func position(_ part: AudioRegion) -> String {
-        let beat = part.startTick / MIDIComposition.ticksPerBeat
-        let tick = part.startTick % MIDIComposition.ticksPerBeat
         let length = String(format: "%.3f s", Double(part.visibleFrames) / stem.rate)
-        return "\(beat / 4 + 1).\(beat % 4 + 1)" + (tick == 0 ? "" : " +\(tick)t") + " · " + length
+        return view.meter.position(part.startTick) + " · " + length
     }
 
     var body: some View {
@@ -114,7 +112,7 @@ struct AudioStemRow: View {
                 }
                 let delta = view.tickDelta(value.translation.width, step: step)
                 stem.regions[index] = start.edited(edit, by: delta, scale: scale, frames: stem.frames,
-                                                   bars: view.bars, minimum: step)
+                                                   bars: view.bars, minimum: step, meter: view.meter)
             }
             .onEnded { _ in
                 guard let original = dragStart else { return }
@@ -195,7 +193,7 @@ struct AudioStemRow: View {
         if stem.regions.isEmpty {
             Button("Restore Full Audio") {
                 stem.regions = [AudioRegion(startTick: 0, firstFrame: 0, endFrame: stem.frames)]
-            }.disabled(Double(stem.frames) / scale > Double(view.bars * MIDIComposition.ticksPerBar))
+            }.disabled(Double(stem.frames) / scale > Double(view.bars * view.meter.barTicks))
         }
         Button("Center Pan") { stem.pan = 0 }
         Button("Relink Audio File…", action: relink)

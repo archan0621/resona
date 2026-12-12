@@ -27,7 +27,7 @@ struct ChordTrackView: View {
     @State private var resizing = false
     @State private var candidate: ChordBlock?
     private let tint = Color(red: 0.69, green: 0.56, blue: 1)
-    private let bar = MIDIComposition.ticksPerBar
+    private var bar: Int { song.meter.barTicks }
     private var limit: Int { view.bars * bar }
 
     var body: some View {
@@ -108,7 +108,7 @@ struct ChordTrackView: View {
         .font(.caption)
         .overlay(alignment: .bottom) { Divider() }
         .sheet(item: $draft) { entry in
-            ChordEntryView(draft: entry, existing: song.chords) { blocks in
+            ChordEntryView(draft: entry, existing: song.chords, meter: song.meter) { blocks in
                 if song.writeChords(blocks, replacing: entry.original?.id) { select(blocks.first) }
                 draft = nil
             }
@@ -182,22 +182,37 @@ struct ChordTrackView: View {
 private struct ChordEntryView: View {
     let draft: ChordDraft
     let existing: [ChordBlock]
+    let meter: MIDIMeter
     let save: ([ChordBlock]) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var text: String
     @State private var length: Int
     @FocusState private var focused: Bool
 
-    init(draft: ChordDraft, existing: [ChordBlock], save: @escaping ([ChordBlock]) -> Void) {
+    init(draft: ChordDraft, existing: [ChordBlock], meter: MIDIMeter, save: @escaping ([ChordBlock]) -> Void) {
         self.draft = draft
         self.existing = existing
+        self.meter = meter
         self.save = save
         _text = State(initialValue: draft.text)
         _length = State(initialValue: draft.length)
     }
 
     private var progression: [ChordBlock]? {
-        ChordBlock.progression(text, startingAt: draft.tick, length: length)
+        ChordBlock.progression(text, startingAt: draft.tick, length: length, meter: meter)
+    }
+
+    private var lengths: [Int] {
+        let beat = meter.beatTicks
+        let bar = meter.barTicks
+        return Set([bar * 2, bar, bar / 2, beat * 2, beat, beat / 2, beat / 4, draft.length]).sorted(by: >)
+    }
+
+    private func lengthLabel(_ ticks: Int) -> String {
+        if ticks == meter.barTicks { return "1 Bar" }
+        if ticks == meter.barTicks * 2 { return "2 Bars" }
+        if ticks == meter.beatTicks { return "1 Beat" }
+        return String(format: "%g beats", Double(ticks) / Double(meter.beatTicks))
     }
 
     var body: some View {
@@ -210,12 +225,11 @@ private struct ChordEntryView: View {
             TextField("Cmaj7  Am7  Dm7  G7", text: $text)
                 .focused($focused).font(.title3).accessibilityLabel("Chord Symbols")
             HStack {
-                Text("Bar \(draft.tick / 1920 + 1) · Beat \(draft.tick % 1920 / 480 + 1)")
+                Text("Bar \(draft.tick / meter.barTicks + 1) · Beat \(draft.tick % meter.barTicks / meter.beatTicks + 1)")
                 Spacer()
                 Picker("Each", selection: $length) {
-                    ForEach(Array(Set([3840, 1920, 960, 480, 240, 120, draft.length])).sorted(by: >), id: \.self) { ticks in
-                        Text(ticks == 1920 ? "1 Bar" : ticks == 3840 ? "2 Bars" :
-                            String(format: "%g beats", Double(ticks) / 480)).tag(ticks)
+                    ForEach(lengths, id: \.self) { ticks in
+                        Text(lengthLabel(ticks)).tag(ticks)
                     }
                 }.frame(width: 148)
             }

@@ -5,6 +5,7 @@ struct AudioHarmonyRequest: Identifiable, Sendable {
     let stem: AudioStem
     let region: AudioRegion
     let bpm: Int
+    var meter: MIDIMeter = .common
 }
 
 struct AudioHarmonyEditor: View {
@@ -100,10 +101,10 @@ struct AudioHarmonyEditor: View {
                                 if value { excluded.remove(chord.id) } else { excluded.insert(chord.id) }
                             })) {
                                 HStack {
-                                    Text(position(chord.startTick)).monospacedDigit().frame(width: 92, alignment: .leading)
+                                    Text(request.meter.position(chord.startTick)).monospacedDigit().frame(width: 92, alignment: .leading)
                                     Text(chord.chord.name).bold().foregroundStyle(.cyan)
                                     Spacer()
-                                    Text(String(format: "%.2f beats", Double(chord.durationTicks) / Double(MIDIComposition.ticksPerBeat)))
+                                    Text(String(format: "%.2f beats", Double(chord.durationTicks) / Double(request.meter.beatTicks)))
                                         .foregroundStyle(.secondary)
                                 }
                             }
@@ -131,11 +132,5 @@ struct AudioHarmonyEditor: View {
                 .disabled(blocks.isEmpty && !writeKey)
             }
         }
-    }
-
-    private func position(_ tick: Int) -> String {
-        let beat = tick / MIDIComposition.ticksPerBeat
-        let remainder = tick % MIDIComposition.ticksPerBeat
-        return "\(beat / 4 + 1).\(beat % 4 + 1)" + (remainder == 0 ? "" : " +\(remainder)t")
     }
 }

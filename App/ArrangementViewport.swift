@@ -6,17 +6,19 @@ struct ArrangementViewport: Equatable {
     let width: Double
     let zoom: Double
     let start: Double
+    let meter: MIDIMeter
 
-    init(bars: Int, width: Double, zoom: Double = 0, start: Double = 0) {
+    init(bars: Int, width: Double, zoom: Double = 0, start: Double = 0, meter: MIDIMeter = .common) {
+        self.meter = meter
         self.bars = max(1, bars)
         self.width = max(1, width)
         self.zoom = min(1, max(0, zoom))
         let count = Double(self.bars)
-        let span = count / pow(count * 4, self.zoom)
+        let span = count / pow(count * Double(meter.numerator), self.zoom)
         self.start = min(count - span, max(0, start))
     }
 
-    var span: Double { Double(bars) / pow(Double(bars) * 4, zoom) }
+    var span: Double { Double(bars) / pow(Double(bars * meter.numerator), zoom) }
     var barWidth: Double { width / span }
     var end: Double { start + span }
     var visible: Range<Int> {
@@ -29,26 +31,27 @@ struct ArrangementViewport: Equatable {
     func position(_ x: Double) -> Double { start + x / barWidth }
     func bar(at x: Double) -> Int { max(0, min(bars - 1, Int(floor(position(x))))) }
     func beatTick(at x: Double) -> Int {
-        max(0, min(bars * 4 - 1, Int(floor(position(x) * 4)))) * MIDIComposition.ticksPerBeat
+        snappedTick(at: x, step: meter.beatTicks)
     }
 
     func zoomed(to value: Double, at x: Double) -> Self {
-        let target = Self(bars: bars, width: width, zoom: value)
+        let target = Self(bars: bars, width: width, zoom: value, meter: meter)
         let anchor = min(width, max(0, x))
         return target.scrolled(to: position(anchor) - anchor / target.barWidth)
     }
 
     func fitting(_ ticks: Range<Int>) -> Self {
-        let unit = Double(MIDIComposition.ticksPerBar)
+        guard bars * meter.numerator > 1 else { return self }
+        let unit = Double(meter.barTicks)
         let requested = Double(ticks.count) / unit
-        let span = max(0.25, requested)
-        let level = log(Double(bars) / span) / log(Double(bars) * 4)
+        let span = max(1 / Double(meter.numerator), requested)
+        let level = log(Double(bars) / span) / log(Double(bars * meter.numerator))
         let origin = Double(ticks.lowerBound) / unit - (span - requested) / 2
-        return Self(bars: bars, width: width, zoom: level, start: origin)
+        return Self(bars: bars, width: width, zoom: level, start: origin, meter: meter)
     }
 
     func scrolled(to bar: Double) -> Self {
-        Self(bars: bars, width: width, zoom: zoom, start: bar)
+        Self(bars: bars, width: width, zoom: zoom, start: bar, meter: meter)
     }
 
     func following(_ bar: Double) -> Self {
@@ -129,26 +132,28 @@ enum ArrangementSnap: String, CaseIterable {
     case division = "Division"
     case tick = "Tick"
 
-    func step(barWidth: Double, division: Int) -> Int {
+    func step(barWidth: Double, division: Int, meter: MIDIMeter = .common) -> Int {
         switch self {
-        case .bar: return MIDIComposition.ticksPerBar
-        case .beat: return MIDIComposition.ticksPerBeat
-        case .division: return division
+        case .bar: return meter.barTicks
+        case .beat: return meter.beatTicks
+        case .division: return min(meter.barTicks, max(1, division))
         case .tick: return 1
         case .smart:
-            let unit = MIDIComposition.ticksPerBar
-            return [30, 60, 120, 240, 480].first { barWidth * Double($0) / Double(unit) >= 18 } ?? unit
+            let unit = meter.barTicks
+            var step = meter.beatTicks
+            while step >= 60 && barWidth * Double(step / 2) / Double(unit) >= 18 { step /= 2 }
+            return barWidth * Double(step) / Double(unit) >= 18 ? step : unit
         }
     }
 }
 
 extension ArrangementViewport {
     func xForTick(_ tick: Int) -> Double {
-        x(Double(tick) / Double(MIDIComposition.ticksPerBar))
+        x(Double(tick) / Double(meter.barTicks))
     }
 
     func tickWidth(_ duration: Int) -> Double {
-        Double(duration) / Double(MIDIComposition.ticksPerBar) * barWidth
+        Double(duration) / Double(meter.barTicks) * barWidth
     }
 
     func tickDelta(_ distance: Double, step: Int) -> Int {
@@ -158,13 +163,15 @@ extension ArrangementViewport {
     func selection(from a: Double, to b: Double, step: Int) -> Range<Int> {
         let first = snappedTick(at: min(a, b), step: step)
         let last = snappedTick(at: max(a, b), step: step)
-        return first..<(last + step)
+        let nextBar = (last / meter.barTicks + 1) * meter.barTicks
+        return first..<min(last + step, nextBar)
     }
 
     func snappedTick(at x: Double, step: Int) -> Int {
-        let unit = MIDIComposition.ticksPerBar
-        let tick = Int(floor(position(x) * Double(unit) / Double(step))) * step
-        return min(bars * unit - step, max(0, tick))
+        let unit = meter.barTicks
+        let tick = min(bars * unit - 1, max(0, Int(floor(position(x) * Double(unit) + 1e-8))))
+        // A division can leave a partial cell at the end of an odd-length bar.
+        return tick - (tick % unit) % step
     }
 }
 
