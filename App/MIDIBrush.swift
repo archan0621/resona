@@ -1,5 +1,34 @@
 import Foundation
 
+/// Give a partial final division one index so brush strokes and pattern rests
+/// can cross the bar line in either direction without skipping a downbeat.
+private struct BrushGrid {
+    let meter: MIDIMeter
+    let step: Int
+    private var cellsPerBar: Int { (meter.barTicks - 1) / step + 1 }
+
+    func index(at tick: Int) -> Int {
+        (tick / meter.barTicks) * cellsPerBar + (tick % meter.barTicks) / step
+    }
+
+    func cell(_ index: Int) -> Range<Int> {
+        let start = index / cellsPerBar * meter.barTicks + index % cellsPerBar * step
+        return meter.cell(at: start, step: step)
+    }
+
+    // Keep gates as fractions of cells, including the short cell on either grid.
+    func patternTick(_ tick: Int) -> Int {
+        let range = meter.cell(at: tick, step: step)
+        return index(at: tick) * step + ((tick - range.lowerBound) * step + range.count / 2) / range.count
+    }
+
+    func duration(from index: Int, length: Int) -> Int {
+        let end = cell(index + length / step)
+        let fraction = (length % step * end.count + step / 2) / step
+        return max(1, end.lowerBound + fraction - cell(index).lowerBound)
+    }
+}
+
 /// A pattern stores relative pitch, attack and gate in units of the defining grid.
 struct MIDIBrushPattern {
     struct Tone {
@@ -12,17 +41,21 @@ struct MIDIBrushPattern {
     let count: Int
     let cells: [Int: [Tone]]
 
-    init?(_ notes: [MIDINote], step: Int) {
-        guard step > 0, let first = notes.map(\.startTick).min(),
+    init?(_ notes: [MIDINote], step: Int, meter: MIDIMeter = .common) {
+        guard step > 0, let first = notes.map(\.startTick).min(), first >= 0,
               let root = notes.filter({ $0.startTick == first }).map(\.pitch).min() else { return nil }
         self.step = step
+        let grid = BrushGrid(meter: meter, step: step)
+        let origin = grid.patternTick(first)
         var groups = [Int: [Tone]]()
         var span = 1
         for note in notes {
-            let cell = (note.startTick - first + step / 2) / step
-            groups[cell, default: []].append(Tone(offset: note.pitch - root, length: note.durationTicks,
+            let start = grid.patternTick(note.startTick)
+            let cell = (start - origin + step / 2) / step
+            let length = grid.patternTick(note.startTick + note.durationTicks) - start
+            groups[cell, default: []].append(Tone(offset: note.pitch - root, length: length,
                                                   velocity: note.velocity))
-            span = max(span, cell + (note.durationTicks + step - 1) / step)
+            span = max(span, cell + (length + step - 1) / step)
         }
         count = span
         cells = groups
@@ -30,6 +63,7 @@ struct MIDIBrushPattern {
 }
 
 struct MIDIBrush {
+    private let grid: BrushGrid
     private let track: UUID
     private let bounds: Range<Int>
     private let timing: TimeQuantizer
@@ -59,15 +93,18 @@ struct MIDIBrush {
         self.timing = timing
         self.pattern = pattern
         self.scale = part.drums ? nil : scale
-        origin = tick / timing.step
+        grid = BrushGrid(meter: song.meter, step: timing.step)
+        origin = grid.index(at: tick)
         last = origin
         root = pitch
         lastPitch = pitch
     }
 
     private func gridTick(_ index: Int) -> Int {
-        let tick = index * timing.step
-        return timing.nearest(tick, within: 0...(tick + timing.step))
+        let cell = grid.cell(index)
+        // A swing offset can exceed the final division. Keep that attack in its own bar.
+        let earliest = max(0, cell.lowerBound - timing.step + 1)
+        return timing.nearest(cell.lowerBound, within: earliest...(cell.upperBound - 1), meter: grid.meter)
     }
 
     // Fill every crossed division even when pointer events arrive several beats apart.
@@ -76,7 +113,7 @@ struct MIDIBrush {
         guard song.current.id == track else { return [] }
         locked = locked || shift
         let step = timing.step
-        let cell = min(bounds.upperBound - 1, max(bounds.lowerBound, tick)) / step
+        let cell = grid.index(at: min(bounds.upperBound - 1, max(bounds.lowerBound, tick)))
         let distance = abs(cell - last)
         let target = locked ? root : pitch
         defer { last = cell; lastPitch = target }
@@ -110,7 +147,9 @@ struct MIDIBrush {
                     if occupied.contains(source * 128 + key) { continue }
                 }
                 guard occupied.insert(start * 128 + key).inserted else { continue }
-                let length = pattern.map { max(1, (tone.length * step + $0.step / 2) / $0.step) } ?? tone.length
+                let length = pattern.map {
+                    grid.duration(from: index, length: (tone.length * step + $0.step / 2) / $0.step)
+                } ?? tone.length
                 let note = MIDINote(pitch: key, startTick: start, durationTicks: min(limit - start, length),
                                     velocity: tone.velocity)
                 added.append(note)

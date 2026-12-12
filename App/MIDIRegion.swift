@@ -314,13 +314,25 @@ extension MIDITrack {
 
 extension MIDITrack {
     func snappedSelection(from start: Double, to end: Double, step: Int) -> (id: UUID, ticks: Range<Int>)? {
-        guard step > 0, start != end else { return nil }
-        let first = Int(start.rounded()) * step
-        let last = Int(end.rounded()) * step
+        guard step > 0, start != end, max(start, end) > 0 else { return nil }
+        func snapped(_ position: Double) -> Int {
+            let tick = max(0, position * Double(step))
+            let cell = meter.cell(at: Int(floor(tick + 1e-8)), step: step)
+            let middle = Double(cell.lowerBound) + Double(cell.count) / 2
+            return tick < middle ? cell.lowerBound : cell.upperBound
+        }
+        let first = snapped(start)
+        let last = snapped(end)
         // At a shared edge the drag direction determines which region owns the selection.
-        let anchor = first == last ? Int(floor(start)) * step : (end < start ? first - 1 : first)
+        let rawStart = start * Double(step)
+        let anchor: Int
+        if first == last {
+            anchor = end < start ? Int(ceil(rawStart - 1e-8)) - 1 : Int(floor(rawStart + 1e-8))
+        } else {
+            anchor = end < start ? first - 1 : first
+        }
         guard let region = regions.first(where: { $0.ticks.contains(anchor) }) else { return nil }
-        let range = first == last ? anchor..<(anchor + step) : min(first, last)..<max(first, last)
+        let range = first == last ? meter.cell(at: anchor, step: step) : min(first, last)..<max(first, last)
         let clipped = range.clamped(to: region.ticks)
         return clipped.isEmpty ? nil : (region.id, clipped)
     }

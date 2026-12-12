@@ -1,5 +1,15 @@
 import SwiftUI
 
+extension MIDIMeter {
+    /// Each downbeat starts a division, even if the preceding bar ends with a shorter one.
+    func cell(at tick: Int, step: Int) -> Range<Int> {
+        precondition(tick >= 0 && step > 0)
+        let offset = tick % barTicks
+        let start = tick - offset % step
+        return start..<(start + min(step, barTicks - start % barTicks))
+    }
+}
+
 /// Project positions are measured in bars. Only drawing and gestures use points.
 struct ArrangementViewport: Equatable {
     let bars: Int
@@ -161,17 +171,19 @@ extension ArrangementViewport {
     }
 
     func selection(from a: Double, to b: Double, step: Int) -> Range<Int> {
-        let first = snappedTick(at: min(a, b), step: step)
-        let last = snappedTick(at: max(a, b), step: step)
-        let nextBar = (last / meter.barTicks + 1) * meter.barTicks
-        return first..<min(last + step, nextBar)
+        let first = cell(at: min(a, b), step: step)
+        let last = cell(at: max(a, b), step: step)
+        return first.lowerBound..<last.upperBound
     }
 
     func snappedTick(at x: Double, step: Int) -> Int {
+        cell(at: x, step: step).lowerBound
+    }
+
+    private func cell(at x: Double, step: Int) -> Range<Int> {
         let unit = meter.barTicks
         let tick = min(bars * unit - 1, max(0, Int(floor(position(x) * Double(unit) + 1e-8))))
-        // A division can leave a partial cell at the end of an odd-length bar.
-        return tick - (tick % unit) % step
+        return meter.cell(at: tick, step: step)
     }
 }
 

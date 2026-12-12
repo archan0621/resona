@@ -645,3 +645,74 @@ extension MIDITimeTransformTests {
                                                    .init(tick: 2279, kind: .modulation, value: 40)])
     }
 }
+
+extension MIDITimeTransformTests {
+    func testOddMeterArrangementAndRulerSharePartialDivisions() {
+        let meter = MIDIMeter(7, 8)
+        let view = ArrangementViewport(bars: 2, width: 3360, meter: meter)
+        var part = MIDITrack()
+        part.meter = meter
+        part.regionLayout = [MIDIRegion(start: 0, bars: 1, meter: meter),
+                             MIDIRegion(start: 1, bars: 1, meter: meter)]
+        for step in [320, 480] {
+            let start = step == 320 ? 1600 : 1440
+            let boundary = 1680.0 / Double(step)
+            XCTAssertEqual(meter.cell(at: 1679, step: step), start..<1680)
+            XCTAssertEqual(meter.cell(at: 1680, step: step), 1680..<(1680 + step))
+            XCTAssertEqual(view.snappedTick(at: 1680, step: step), 1680)
+            XCTAssertEqual(view.selection(from: 1679, to: 1681, step: step), start..<(1680 + step))
+            XCTAssertEqual(view.selection(from: 3360, to: 3359, step: step), (start + 1680)..<3360)
+            XCTAssertEqual(part.snappedSelection(from: boundary, to: Double(start) / Double(step), step: step)?.ticks,
+                           start..<1680)
+            XCTAssertEqual(part.snappedSelection(from: boundary, to: boundary + 1, step: step)?.ticks,
+                           1680..<(1680 + step))
+            XCTAssertEqual(part.snappedSelection(from: boundary, to: boundary - 0.01, step: step)?.ticks,
+                           start..<1680)
+            XCTAssertEqual(part.snappedSelection(from: 1660 / Double(step), to: 1679 / Double(step), step: step)?.ticks,
+                           start..<1680)
+        }
+        XCTAssertEqual(MIDIMeter(1, 16).cell(at: 130, step: 480), 120..<240)
+    }
+
+    func testBrushInSevenEighthsVisitsEveryCellOnceInEitherDirection() throws {
+        for step in [320, 480] {
+            let starts = step == 320 ? [0, 320, 640, 960, 1280, 1600] : [0, 480, 960, 1440]
+            let positions = starts + starts.map { $0 + 1680 }
+            let edges = positions + [3360]
+            let lengths = positions.indices.map { edges[$0 + 1] - edges[$0] }
+            for reverse in [false, true] {
+                var song = MIDIComposition(bars: 2, meter: MIDIMeter(7, 8))
+                let from = reverse ? 3359 : 0
+                var brush = try XCTUnwrap(MIDIBrush(song, scope: .track, tick: from, pitch: 60,
+                                                    timing: .init(step: step), scale: nil, pattern: nil))
+                brush.paint(&song, tick: reverse ? 0 : 3359, pitch: 60, shift: false)
+                XCTAssertTrue(brush.paint(&song, tick: from, pitch: 60, shift: false).isEmpty)
+                let notes = song.notes.sorted { $0.startTick < $1.startTick }
+                XCTAssertEqual(notes.map(\.startTick), positions)
+                XCTAssertEqual(notes.map(\.durationTicks), lengths)
+            }
+        }
+    }
+
+    func testShortDivisionPreservesBrushPatternPhaseAndSwingDownbeat() throws {
+        let meter = MIDIMeter(7, 8)
+        let pattern = try XCTUnwrap(MIDIBrushPattern([
+            MIDINote(pitch: 60, startTick: 1600, durationTicks: 80),
+            MIDINote(pitch: 64, startTick: 1680, durationTicks: 160)
+        ], step: 320, meter: meter))
+        XCTAssertEqual(pattern.count, 2)
+        var song = MIDIComposition(bars: 2, meter: meter)
+        var brush = try XCTUnwrap(MIDIBrush(song, scope: .track, tick: 1600, pitch: 60,
+                                            timing: .init(step: 320), scale: nil, pattern: pattern))
+        brush.paint(&song, tick: 2320, pitch: 60, shift: false)
+        XCTAssertEqual(song.notes.map(\.pitch), [60, 64, 60, 64])
+        XCTAssertEqual(song.notes.map(\.startTick), [1600, 1680, 2000, 2320])
+        XCTAssertEqual(song.notes.map(\.durationTicks), [80, 160, 320, 160])
+
+        var swing = try XCTUnwrap(MIDIBrush(song, scope: .track, tick: 1280, pitch: 72,
+                                            timing: .init(step: 320, swing: 65), scale: nil, pattern: nil))
+        let added = swing.paint(&song, tick: 2000, pitch: 72, shift: false)
+        XCTAssertEqual(added.map(\.startTick), [1280, 1600, 1680, 2096])
+        XCTAssertEqual(added.map(\.durationTicks), [320, 80, 416, 224])
+    }
+}
