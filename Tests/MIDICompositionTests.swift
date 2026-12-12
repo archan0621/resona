@@ -2253,4 +2253,119 @@ extension MIDICompositionTests {
         let shifted = try await sample(12)
         XCTAssertGreaterThan(shifted, 0.1)
     }
+
+    @MainActor
+    func testJoinAndRemoveLiveInstrumentsDuringCycle() async throws {
+        var song = MIDIComposition(bpm: 120, bars: 4, notes: [
+            MIDINote(pitch: 60, startTick: 960, durationTicks: 180)
+        ])
+        let original = song.current.id
+        let transport = MIDITransport()
+        let cycle = 960..<1440
+        try transport.play(song, cycle: cycle)
+        defer { transport.stop() }
+        let levels = transport.levels
+        func check(_ ids: [UUID]) async throws {
+            var heard = Set<UUID>()
+            for _ in 0..<17 {
+                try await Task.sleep(for: .milliseconds(50))
+                transport.update()
+                XCTAssertTrue(transport.isPlaying)
+                XCTAssertTrue(transport.levels === levels)
+                XCTAssertTrue((960...1440).contains(transport.tick(bpm: song.bpm)))
+                for id in ids where levels.tracks[id, default: StereoPeak()].left > 0.001 { heard.insert(id) }
+            }
+            XCTAssertEqual(heard, Set(ids))
+            XCTAssertEqual(Set(levels.tracks.keys), Set(ids))
+        }
+        try await check([original])
+        var before = song
+        song.duplicateTrack(0)
+        let duplicate = song.current.id
+        song.notes[0].startTick = 1200
+        song.notes[0].pitch = 72
+        try transport.synchronize(from: before, to: song)
+        try await check([original, duplicate])
+        before = song
+        song.deleteTrack(0)
+        song.bpm = 160
+        try transport.synchronize(from: before, to: song)
+        try await check([duplicate])
+        before = song
+        song.chords = try XCTUnwrap(ChordBlock.progression("C Am", startingAt: 960, length: 240))
+        song.addAccompaniment(.broken)
+        let follower = song.current.id
+        try transport.synchronize(from: before, to: song)
+        try await check([duplicate, follower])
+        before = song
+        song.deleteTrack(0)
+        try transport.synchronize(from: before, to: song)
+        try await check([follower])
+    }
+
+    @MainActor
+    func testJoinAndRemoveLiveAudioKeepsSourceAndMixer() async throws {
+        let url = try writeStem(rate: 48000)
+        defer { try? FileManager.default.removeItem(at: url) }
+        var song = MIDIComposition(notes: [MIDINote(pitch: 67, startTick: 0)])
+        let transport = MIDITransport()
+        try transport.play(song, cycle: 0..<480)
+        defer { transport.stop() }
+        let levels = transport.levels
+        let empty = song
+        try song.addStems([AudioStem.read(url, at: 0)])
+        let id = song.stems[0].id
+        for _ in 0..<2 {
+            try transport.synchronize(from: empty, to: song)
+            try await Task.sleep(for: .milliseconds(400))
+            transport.update()
+            XCTAssertGreaterThan(levels.tracks[id]?.left ?? 0, 0.1)
+            XCTAssertNotNil(levels.analyze(.track(id), at: .post))
+            try transport.synchronize(from: song, to: empty)
+            try await Task.sleep(for: .milliseconds(350))
+            transport.update()
+            XCTAssertTrue(transport.levels === levels)
+            XCTAssertTrue(transport.isPlaying)
+            XCTAssertNil(levels.tracks[id])
+            XCTAssertGreaterThan(levels.tracks[song.current.id]?.left ?? 0, 0.001)
+        }
+    }
+
+    @MainActor
+    func testLiveDuplicateAttacksOnOriginalBeatAndCanReplaceLastPart() async throws {
+        var song = MIDIComposition(bpm: 120, bars: 3, notes: [
+            MIDINote(pitch: 60, startTick: 2640, durationTicks: 120)
+        ])
+        let original = song
+        let transport = MIDITransport()
+        try transport.play(song, cycle: 1920..<2880)
+        defer { transport.stop() }
+        let levels = transport.levels
+        try await Task.sleep(for: .milliseconds(310))
+        song.duplicateTrack(0)
+        try transport.synchronize(from: original, to: song)
+        var attacks = [UUID: Int]()
+        for _ in 0..<66 {
+            try await Task.sleep(for: .milliseconds(12))
+            transport.update()
+            for (id, meter) in levels.tracks where meter.left > 0.001 && attacks[id] == nil {
+                attacks[id] = transport.tick(bpm: 120)
+            }
+        }
+        let first = try XCTUnwrap(attacks[original.current.id])
+        let second = try XCTUnwrap(attacks[song.current.id])
+        XCTAssertEqual(first, 2640, accuracy: 120)
+        XCTAssertEqual(first, second, accuracy: 45)
+        try transport.synchronize(from: song, to: original)
+        var blank = original
+        blank.deleteTrack(0)
+        try transport.synchronize(from: original, to: blank)
+        XCTAssertTrue(transport.isPlaying)
+        XCTAssertTrue(levels.tracks.isEmpty)
+        try transport.synchronize(from: blank, to: original)
+        try await Task.sleep(for: .milliseconds(1100))
+        transport.update()
+        XCTAssertTrue(transport.isPlaying)
+        XCTAssertGreaterThan(levels.tracks[original.current.id]?.left ?? 0, 0.001)
+    }
 }

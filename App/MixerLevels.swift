@@ -105,6 +105,15 @@ final class MixerLevels {
         analysis = nil
     }
 
+    func remove(_ id: UUID, from engine: AVAudioEngine) {
+        guard let bus = buses.removeValue(forKey: id) else { return }
+        if analysis?.target == .track(id) { stopAnalysis() }
+        if readers.removeValue(forKey: id) != nil { bus.unit.removeTap(onBus: 0) }
+        tracks[id] = nil
+        engine.detach(bus.input)
+        engine.detach(bus.unit)
+    }
+
     func apply(_ song: MIDIComposition) {
         stereo?.update(song.outputEQ)
         for track in song.tracks { buses[track.id]?.update(track.equalizer) }

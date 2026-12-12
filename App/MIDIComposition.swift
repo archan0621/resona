@@ -385,6 +385,7 @@ final class MIDITransport: ObservableObject {
     private var players: [StemPlayer] = []
     private var window: PlaybackWindow?
     private var musicTracks: [UUID: AVMusicTrack] = [:]
+    private var addedSequences: [UUID: AVAudioSequencer] = [:]
     private var releases = [UUID: [Int: Task<Void, Never>]]()
     private(set) var levels = MixerLevels()
 
@@ -395,14 +396,7 @@ final class MIDITransport: ObservableObject {
             if retime || resize { seek(to: tick(bpm: old.bpm), in: song) }
             return
         }
-        guard old.stems.count == song.stems.count,
-              zip(old.stems, song.stems).allSatisfy({ $0.id == $1.id && $0.bookmark == $1.bookmark }),
-              var window, let sequencer, let engine, song.tracks.count == musicTracks.count,
-              song.tracks.allSatisfy({ musicTracks[$0.id] != nil }) else {
-            let current = tick(bpm: old.bpm)
-            seek(to: current, in: song)
-            return
-        }
+        guard var window, let sequencer, let engine else { return }
         let end = song.bars * MIDIComposition.ticksPerBar
         if resize {
             let current = tick(bpm: old.bpm)
@@ -422,7 +416,10 @@ final class MIDITransport: ObservableObject {
         }
         if retime || resize {
             // The sequencer stays on its original beat grid. Its rate changes wall-clock speed.
-            if retime { sequencer.rate = Float(song.bpm) / Float(initialTempo) }
+            if retime {
+                sequencer.rate = Float(song.bpm) / Float(initialTempo)
+                for sequence in addedSequences.values { sequence.rate = sequencer.rate }
+            }
             setClock(song)
             position = playTime
             if retime {
@@ -444,15 +441,24 @@ final class MIDITransport: ObservableObject {
         }
         let previous = Dictionary(uniqueKeysWithValues: old.tracks.map { ($0.id, $0) })
         do {
-            let affected = Set(zip(old.stems, song.stems).compactMap { before, after in
-                retime || !before.matchesTimeline(after) ? after.id : nil
+            let stems = Dictionary(uniqueKeysWithValues: old.stems.map { ($0.id, $0) })
+            let removed = Set(stems.keys).subtracting(song.stems.map(\.id))
+            let affected = removed.union(song.stems.compactMap { stem in
+                retime || stems[stem.id]?.matchesTimeline(stem) != true ? stem.id : nil
             })
             if !affected.isEmpty {
                 try refreshAudio(affected, song: song, window: window, sequencer: sequencer, engine: engine)
+                for id in removed { levels.remove(id, from: engine) }
+            }
+            for id in Set(musicTracks.keys).subtracting(song.tracks.map(\.id)) {
+                removeInstrument(id, from: engine, clock: sequencer)
             }
             for after in song.tracks {
                 guard let before = previous[after.id], let sampler = instruments[after.id],
-                      let track = musicTracks[after.id] else { pause(); return }
+                      let track = musicTracks[after.id] else {
+                    try join(after, in: song, window: window, engine: engine, clock: sequencer)
+                    continue
+                }
                 if before.program != after.program || before.drums != after.drums || before.variation != after.variation {
                     sampler.sendController(120, withValue: 0, onChannel: 0)
                     try loadVoice(after, into: sampler)
@@ -470,6 +476,46 @@ final class MIDITransport: ObservableObject {
         engine.mainMixerNode.outputVolume = song.outputVolume
         Self.mix(song, instruments: instruments)
         StemPlayer.mix(players, song: song)
+    }
+
+    // Destinations are fixed while a sequence plays. Bind new parts before starting
+    // their sequence on the same engine and use the original sequence as the clock.
+    private func join(_ part: MIDITrack, in song: MIDIComposition, window: PlaybackWindow,
+                      engine: AVAudioEngine, clock: AVAudioSequencer) throws {
+        let sampler = try attachInstrument(part, to: engine, levels: levels)
+        sampler.volume = part.muted || (song.soloing && !part.solo) ? 0 : part.volume
+        sampler.pan = part.pan
+        let sequence = AVAudioSequencer(audioEngine: engine)
+        sequence.tempoTrack.addEvent(AVExtendedTempoEvent(tempo: Double(initialTempo)), at: 0)
+        let track = sequence.createAndAppendTrack()
+        track.destinationAudioUnit = sampler
+        window.write(part, to: track)
+        sequence.rate = clock.rate
+        sequence.prepareToPlay()
+        let beat = max(0, clock.currentPositionInBeats)
+        sequence.currentPositionInBeats = window.looping
+            ? beat.truncatingRemainder(dividingBy: track.loopRange.length) : beat
+        try sequence.start()
+        addedSequences[part.id] = sequence
+        instruments[part.id] = sampler
+        musicTracks[part.id] = track
+        chase(MIDITrack(), part, sampler: sampler, window: window, bpm: song.bpm)
+    }
+
+    private func removeInstrument(_ id: UUID, from engine: AVAudioEngine, clock: AVAudioSequencer) {
+        if let tasks = releases.removeValue(forKey: id) {
+            for task in tasks.values { task.cancel() }
+        }
+        if let track = musicTracks.removeValue(forKey: id) {
+            track.isMuted = true
+            if let sequence = addedSequences.removeValue(forKey: id) { sequence.stop() }
+            else { _ = clock.removeTrack(track) }
+        }
+        if let sampler = instruments.removeValue(forKey: id) {
+            sampler.volume = 0
+            engine.detach(sampler)
+        }
+        levels.remove(id, from: engine)
     }
 
     private func refreshAudio(_ ids: Set<UUID>, song: MIDIComposition, window: PlaybackWindow,
@@ -656,6 +702,8 @@ final class MIDITransport: ObservableObject {
         window = nil
         for tasks in releases.values { for task in tasks.values { task.cancel() } }
         releases.removeAll()
+        for sequence in addedSequences.values { sequence.stop() }
+        addedSequences.removeAll()
         musicTracks.removeAll()
         sequencer?.stop()
         for player in players { player.node.stop() }
