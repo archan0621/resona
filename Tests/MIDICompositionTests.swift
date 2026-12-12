@@ -5,6 +5,93 @@ import XCTest
 @testable import Resona
 
 final class MIDICompositionTests: XCTestCase {
+    func testTempoMapConvertsAcrossChangesAndNegativeCountIn() {
+        let map = MIDITempoMap(bpm: 120, events: [
+            .init(tick: 480, bpm: 60), .init(tick: 960, microseconds: 333_337)
+        ])
+        XCTAssertEqual(map.bpm(at: 479), 120)
+        XCTAssertEqual(map.bpm(at: 480), 60)
+        XCTAssertEqual(map.bpm(at: 960), 180)
+        XCTAssertEqual(map.microseconds(at: 960), 333_337)
+        XCTAssertEqual(map.seconds(at: -960), -1)
+        XCTAssertEqual(map.seconds(at: 720), 1)
+        XCTAssertEqual(map.seconds(at: 1440), 1.833337, accuracy: 1e-12)
+        for tick in [-960.0, -0.25, 0, 479.9, 480, 480.1, 959.75, 960, 1000.25, 20_000] {
+            XCTAssertEqual(map.tick(at: map.seconds(at: tick)), tick, accuracy: 1e-8)
+        }
+        let canonical = MIDITempoMap(bpm: 90, events: [.init(tick: 480, bpm: 123)])
+        XCTAssertEqual(canonical.seconds(at: 960), 60.0 / 90 + 60.0 / 123, accuracy: 1e-12)
+        XCTAssertEqual(canonical.microseconds(at: 0), 666_667)
+    }
+
+    private func signatureFile(_ tracks: [[UInt8]]) -> Data {
+        var data = Data([77, 84, 104, 100, 0, 0, 0, 6, 0, 1, 0, UInt8(tracks.count), 3, 192])
+        for track in tracks {
+            data.append(contentsOf: [77, 84, 114, 107, 0, 0, 0, UInt8(track.count + 4)])
+            data.append(contentsOf: track)
+            data.append(contentsOf: [0, 255, 47, 0])
+        }
+        return data
+    }
+
+    func testTempoMetadataMergesTracksAndPreservesExactQuarterDurations() throws {
+        let opening: [UInt8] = [0, 0xff, 0x51, 3, 7, 0xa1, 0x21]
+        let later: [UInt8] = [0x87, 0x40, 0xff, 0x51, 3, 0x0f, 0x42, 0x40]
+        let replacement: [UInt8] = [0x87, 0x40, 0xff, 0x51, 3, 7, 0xa1, 0x20]
+        let parsed = try signatureFile([opening + later + later, replacement]).midiSignatures()
+        XCTAssertEqual(parsed.bpm, 120)
+        XCTAssertEqual(parsed.tempos, [.init(tick: 0, microseconds: 500_001),
+                                       .init(tick: 480, bpm: 120), .init(tick: 960, bpm: 60)])
+        let delayed = try signatureFile([later]).midiSignatures()
+        XCTAssertEqual(delayed.bpm, 120)
+        XCTAssertEqual(delayed.tempos, [.init(tick: 480, bpm: 60)])
+        let canonical: [UInt8] = [0, 255, 81, 3, 10, 44, 43]
+        let constant = try signatureFile([opening + canonical]).midiSignatures()
+        XCTAssertEqual(constant.bpm, 90)
+        XCTAssertTrue(constant.tempos.isEmpty)
+        XCTAssertThrowsError(try signatureFile([[0, 255, 81, 3, 0, 0, 0]]).midiSignatures())
+        XCTAssertThrowsError(try signatureFile([[0, 255, 81, 2, 1, 2]]).midiSignatures())
+    }
+
+    func testTempoCopyChasesExactOpeningAndExcludesRightBoundary() {
+        var song = MIDIComposition()
+        song.tempoEvents = [.init(tick: 240, microseconds: 500_001), .init(tick: 480, bpm: 75),
+                            .init(tick: 960, bpm: 90)]
+        var excerpt = MIDIComposition(bpm: 100)
+        excerpt.copyTempo(from: song, in: 360..<960)
+        XCTAssertEqual(excerpt.bpm, 120)
+        XCTAssertEqual(excerpt.tempoEvents, [.init(tick: 0, microseconds: 500_001), .init(tick: 120, bpm: 75)])
+        XCTAssertEqual(excerpt.tempoMap.seconds(at: 600),
+                       song.tempoMap.seconds(at: 960) - song.tempoMap.seconds(at: 360), accuracy: 1e-12)
+        excerpt.copyTempo(from: song, in: 480..<960)
+        XCTAssertEqual(excerpt.bpm, 75)
+        XCTAssertTrue(excerpt.tempoEvents.isEmpty)
+    }
+
+    func testTempoProjectVersionRoundTripAndBounds() throws {
+        var song = MIDIComposition(bars: 1, notes: [.init(pitch: 60, startTick: 0)], meter: MIDIMeter(7, 8))
+        song.tempoEvents = [.init(tick: 0, microseconds: 500_001), .init(tick: 1679, bpm: 75)]
+        let data = try MIDIProject(song).data()
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(object["version"] as? Int, 11)
+        XCTAssertEqual(try MIDIProject.read(data).composition, song)
+        object["version"] = 10
+        XCTAssertThrowsError(try MIDIProject.read(JSONSerialization.data(withJSONObject: object)))
+        let imported = try MIDIComposition.readMIDI(song.midiData())
+        XCTAssertEqual(imported.tempoEvents, song.tempoEvents)
+        let invalid: [[MIDITempoPoint]] = [
+            [.init(tick: 0, bpm: 120)], [.init(tick: 0, microseconds: 600_001)],
+            [.init(tick: -1, bpm: 60)], [.init(tick: 1680, bpm: 60)],
+            [.init(tick: 1, bpm: 60), .init(tick: 1, bpm: 75)],
+            [.init(tick: 2, bpm: 60), .init(tick: 1, bpm: 75)],
+            [.init(tick: 10, bpm: 3)], [.init(tick: 10, bpm: 1000)]
+        ]
+        for points in invalid {
+            song.tempoEvents = points
+            XCTAssertThrowsError(try MIDIProject(song).data())
+        }
+    }
+
     func testRollGridUsesQuarterZoomAndMeterBeats() {
         for meter in [MIDIMeter(2, 2), .common, MIDIMeter(7, 8), MIDIMeter(1, 16)] {
             let song = MIDIComposition(bars: 3, meter: meter)
@@ -48,29 +135,20 @@ final class MIDICompositionTests: XCTestCase {
     }
 
     func testMeterMetadataScansTracksAndRunningStatus() throws {
-        func file(_ tracks: [[UInt8]]) -> Data {
-            var data = Data([77, 84, 104, 100, 0, 0, 0, 6, 0, 1, 0, UInt8(tracks.count), 1, 224])
-            for track in tracks {
-                data.append(contentsOf: [77, 84, 114, 107, 0, 0, 0, UInt8(track.count + 4)])
-                data.append(contentsOf: track)
-                data.append(contentsOf: [0, 255, 47, 0])
-            }
-            return data
-        }
         let events: [UInt8] = [0, 0x90, 60, 88, 0, 62, 82, 0, 0xC0, 4, 0, 5,
                                0, 0xFF, 1, 7, 0xFF, 0x58, 4, 5, 2, 24, 8,
                                0, 0xF0, 5, 0xFF, 0x58, 4, 3, 0xF7]
         let seven: [UInt8] = [0, 0xFF, 0x58, 4, 7, 3, 12, 8]
         let later: [UInt8] = [0x81, 0x70] + Array(seven.dropFirst())
         let four: [UInt8] = [0, 0xFF, 0x58, 4, 4, 2, 24, 8]
-        XCTAssertEqual(try file([events]).midiMeter(), .common)
-        XCTAssertEqual(try file([events, events + seven + later]).midiMeter(), MIDIMeter(7, 8))
+        XCTAssertEqual(try signatureFile([events]).midiMeter(), .common)
+        XCTAssertEqual(try signatureFile([events, events + seven + later]).midiMeter(), MIDIMeter(7, 8))
         let invalid: [[[UInt8]]] = [
             [seven, four], [four + later], [later], [[0, 255, 88, 4, 0, 2, 24, 8]],
             [[0, 255, 88, 4, 4, 255, 24, 8]], [[0, 255, 88, 2, 4, 2]]
         ]
         for tracks in invalid {
-            XCTAssertThrowsError(try file(tracks).midiMeter()) { error in
+            XCTAssertThrowsError(try signatureFile(tracks).midiMeter()) { error in
                 guard case MIDIComposition.ImportError.unsupportedMeter = error else {
                     return XCTFail("Unexpected error: \(error)")
                 }

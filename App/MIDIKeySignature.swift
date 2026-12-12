@@ -1,5 +1,102 @@
 import Foundation
 
+/// Store the exact MIDI duration of a quarter note. BPM is the rounded editor value.
+struct MIDITempoPoint: Codable, Hashable, Sendable {
+    var tick: Int
+    var microseconds: Int
+
+    init(tick: Int, microseconds: Int) {
+        self.tick = tick
+        self.microseconds = microseconds
+    }
+
+    init(tick: Int, bpm: Int) {
+        self.init(tick: tick, microseconds: bpm > 0 ? (60_000_000 + bpm / 2) / bpm : 0)
+    }
+
+    var bpm: Int { microseconds > 0 ? (60_000_000 + microseconds / 2) / microseconds : 0 }
+    fileprivate var isSupported: Bool { (60_060...15_000_000).contains(microseconds) }
+    fileprivate var isCanonical: Bool { self == Self(tick: tick, bpm: bpm) }
+    fileprivate var secondsPerTick: Double {
+        let quarter = isCanonical ? 60 / Double(bpm) : Double(microseconds) / 1_000_000
+        return quarter / Double(MIDIComposition.ticksPerBeat)
+    }
+
+    static func valid(_ events: [Self], bpm: Int, limit: Int) -> Bool {
+        guard (4...999).contains(bpm) else { return false }
+        var previous = -1
+        for point in events {
+            guard point.tick > previous, point.tick < limit, point.isSupported else { return false }
+            if point.tick == 0 && (point.bpm != bpm || point.isCanonical) { return false }
+            previous = point.tick
+        }
+        return true
+    }
+}
+
+struct MIDITempoMap: Hashable, Sendable {
+    private struct Segment: Hashable, Sendable {
+        let point: MIDITempoPoint
+        let seconds: Double
+        let secondsPerTick: Double
+    }
+    private let segments: [Segment]
+
+    init(bpm: Int, events: [MIDITempoPoint]) {
+        var opening = MIDITempoPoint(tick: 0, bpm: bpm)
+        if let first = events.first, first.tick == 0 { opening = first }
+        var previous = Segment(point: opening, seconds: 0, secondsPerTick: opening.secondsPerTick)
+        var result = [previous]
+        result.reserveCapacity(events.count + 1)
+        for point in events where point.tick > 0 {
+            let duration = Double(point.tick - previous.point.tick) * previous.secondsPerTick
+            previous = Segment(point: point, seconds: previous.seconds + duration, secondsPerTick: point.secondsPerTick)
+            result.append(previous)
+        }
+        segments = result
+    }
+
+    // Segment zero extends backwards through the count-in.
+    private func segment(where started: (Segment) -> Bool) -> Segment {
+        var low = 0
+        var high = segments.count
+        while high - low > 1 {
+            let mid = (low + high) / 2
+            if started(segments[mid]) { low = mid } else { high = mid }
+        }
+        return segments[low]
+    }
+
+    func bpm(at tick: Int) -> Int { segment { $0.point.tick <= tick }.point.bpm }
+    func microseconds(at tick: Int) -> Int { segment { $0.point.tick <= tick }.point.microseconds }
+
+    func seconds(at tick: Double) -> Double {
+        let start = segment { Double($0.point.tick) <= tick }
+        let delta = tick - Double(start.point.tick)
+        return start.seconds + delta * start.secondsPerTick
+    }
+
+    func tick(at seconds: Double) -> Double {
+        let start = segment { $0.seconds <= seconds }
+        let delta = seconds - start.seconds
+        return Double(start.point.tick) + delta / start.secondsPerTick
+    }
+}
+
+extension MIDIComposition {
+    var tempoMap: MIDITempoMap { MIDITempoMap(bpm: bpm, events: tempoEvents) }
+
+    mutating func copyTempo(from song: MIDIComposition, in range: Range<Int>) {
+        let opening = MIDITempoPoint(tick: 0, microseconds: song.tempoMap.microseconds(at: range.lowerBound))
+        bpm = opening.bpm
+        var events = opening.isCanonical ? [] : [opening]
+        for point in song.tempoEvents where point.tick > range.lowerBound && point.tick < range.upperBound {
+            events.append(MIDITempoPoint(tick: point.tick - range.lowerBound, microseconds: point.microseconds))
+        }
+        tempoEvents = events
+    }
+}
+
 struct MIDIMeter: Codable, Hashable, Sendable {
     let numerator: Int
     let denominator: Int
@@ -105,7 +202,7 @@ extension Data {
     func midiKeys() -> [KeyChange] { (try? midiSignatures().keys) ?? [] }
     func midiMeter() throws -> MIDIMeter { try midiSignatures().meter }
 
-    func midiSignatures() throws -> (meter: MIDIMeter, keys: [KeyChange]) {
+    func midiSignatures() throws -> (meter: MIDIMeter, keys: [KeyChange], bpm: Int, tempos: [MIDITempoPoint]) {
         var input = self[...]
         func read(_ length: Int) -> Int? {
             guard input.count >= length else { return nil }
@@ -119,24 +216,35 @@ extension Data {
         }
         input = input.dropFirst(header - 6)
         var keys = [KeyChange]()
+        var tempos = [Int: MIDITempoPoint]()
         var meter: MIDIMeter?
         var atStart = false
         for _ in 0..<count {
             guard read(4) == 0x4D54726B, let size = read(4), size <= input.count else {
                 throw MIDIComposition.ImportError.unsupported
             }
-            let events = try input.prefix(size).signatureEvents(division: division, meter: &meter, atStart: &atStart)
+            let events = try input.prefix(size).signatureEvents(division: division, meter: &meter,
+                                                               atStart: &atStart, tempos: &tempos)
             if keys.isEmpty { keys = events }
             input = input.dropFirst(size)
         }
         // A later first change would replace the implicit opening 4/4.
         let resolved = meter ?? .common
         guard atStart || resolved == .common else { throw MIDIComposition.ImportError.unsupportedMeter }
-        return (resolved, keys)
+        let opening = tempos[0] ?? MIDITempoPoint(tick: 0, bpm: 120)
+        if opening.isCanonical { tempos.removeValue(forKey: 0) }
+        return (resolved, keys, opening.bpm, tempos.values.sorted { $0.tick < $1.tick })
     }
 
-    private func signatureEvents(division: Int, meter: inout MIDIMeter?, atStart: inout Bool) throws -> [KeyChange] {
+    private func signatureEvents(division: Int, meter: inout MIDIMeter?, atStart: inout Bool,
+                                 tempos: inout [Int: MIDITempoPoint]) throws -> [KeyChange] {
         var bytes = self[...]
+        func projectTick(_ position: Int) throws -> Int {
+            guard position < division * 1024 * MIDIMeter.maxBarTicks / MIDIComposition.ticksPerBeat else {
+                throw MIDIComposition.ImportError.tooLong
+            }
+            return (position * MIDIComposition.ticksPerBeat + division / 2) / division
+        }
         func variable() -> Int? {
             var result = 0
             for _ in 0..<4 {
@@ -164,9 +272,18 @@ extension Data {
                 guard let type = bytes.popFirst() else { throw MIDIComposition.ImportError.unsupported }
                 guard let length = variable(), length <= bytes.count else {
                     if type == 0x58 { throw MIDIComposition.ImportError.unsupportedMeter }
+                    if type == 0x51 { throw MIDIComposition.ImportError.unsupportedTempo }
                     throw MIDIComposition.ImportError.unsupported
                 }
                 if type == 0x2F { return keys }
+                if type == 0x51 {
+                    guard length == 3 else { throw MIDIComposition.ImportError.unsupportedTempo }
+                    let duration = bytes.prefix(3).reduce(0) { ($0 << 8) | Int($1) }
+                    let point = MIDITempoPoint(tick: try projectTick(position), microseconds: duration)
+                    guard point.isSupported else { throw MIDIComposition.ImportError.unsupportedTempo }
+                    // Track order, then event order, breaks ties at the same project tick.
+                    tempos[point.tick] = point
+                }
                 if type == 0x58 {
                     guard length == 4 else { throw MIDIComposition.ImportError.unsupportedMeter }
                     let numerator = Int(bytes[bytes.startIndex])
@@ -183,10 +300,7 @@ extension Data {
                     let fifths = Int(Int8(bitPattern: bytes[bytes.startIndex]))
                     let mode = bytes[bytes.startIndex + 1]
                     if (-7...7).contains(fifths), mode <= 1 {
-                        guard position < division * 1024 * MIDIMeter.maxBarTicks / MIDIComposition.ticksPerBeat else {
-                            throw MIDIComposition.ImportError.tooLong
-                        }
-                        let tick = (position * MIDIComposition.ticksPerBeat + division / 2) / division
+                        let tick = try projectTick(position)
                         if keys.last?.tick == tick { keys.removeLast() }
                         keys.append(KeyChange(tick: tick, key: MIDIKeySignature(fifths: fifths, minor: mode == 1)))
                     }
