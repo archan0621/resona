@@ -167,3 +167,34 @@ extension ArrangementViewport {
         return min(bars * unit - step, max(0, tick))
     }
 }
+
+struct RegionMarquee {
+    let box: CGRect
+    let selection: Set<RegionKey>
+    let initial: Set<RegionKey>
+
+    init(from start: CGPoint, to end: CGPoint, track: Int, height: Double,
+         view: ArrangementViewport, song: MIDIComposition, initial: Set<RegionKey>) {
+        self.initial = initial
+        let box = CGRect(x: min(start.x, end.x), y: Double(track) * height + min(start.y, end.y),
+                         width: max(1, abs(end.x - start.x)), height: max(1, abs(end.y - start.y)))
+        self.box = box
+        var hits = initial
+        let first = max(0, Int(floor(box.minY / height)))
+        let last = min(song.tracks.count - 1, Int(floor(box.maxY / height)))
+        if first <= last {
+            for index in first...last {
+                let part = song.tracks[index]
+                guard !part.isPlaceholder else { continue }
+                for block in part.regions {
+                    let rect = CGRect(x: view.xForTick(block.startTick), y: Double(index) * height + 8,
+                                      width: view.tickWidth(block.durationTicks), height: height - 16)
+                    if box.intersects(rect) {
+                        hits.insert(RegionKey(track: part.id, region: block.id))
+                    }
+                }
+            }
+        }
+        selection = hits
+    }
+}

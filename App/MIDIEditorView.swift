@@ -43,8 +43,10 @@ struct MIDIEditorView: View {
     @State private var selectedTime: Range<Int>?
     @State private var selectedRegions: Set<RegionKey> = []
     @State private var regionClipboard: MIDIRegionGroup?
+    @State private var copiedFromTrack: UUID?
     @State private var draggingRegions: MIDIRegionGroup?
     @State private var togglingRegion = false
+    @State private var marquee: RegionMarquee?
     private var regionSelected: Bool { !selectedRegions.isEmpty }
     private var regionGroup: MIDIRegionGroup? { MIDIRegionGroup(composition, selection: selectedRegions) }
     @State private var focusedRegionID: UUID?
@@ -650,7 +652,7 @@ struct MIDIEditorView: View {
                 arrangementControls(view)
             }
             .onChange(of: playheadBar) { _, bar in
-                if followsPlayhead && placement == nil && resizingRegionFrom == nil {
+                if followsPlayhead && placement == nil && resizingRegionFrom == nil && marquee == nil {
                     let next = view.following(bar)
                     if next.start != view.start { navigate(next) }
                 }
@@ -769,15 +771,33 @@ struct MIDIEditorView: View {
 
     private func arrangementGesture(_ view: ArrangementViewport, track: Int?) -> some Gesture {
         DragGesture(minimumDistance: 0).onChanged { value in
-            if let track, composition.active != track { activate(track) }
-            if track == nil && abs(value.translation.width) < 3 { return }
+            if let track {
+                let shift = (NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags).contains(.shift)
+                let initial = marquee?.initial ?? (shift ? selectedRegions : [])
+                let box = RegionMarquee(from: value.startLocation, to: value.location, track: track,
+                                        height: laneHeight, view: view, song: composition, initial: initial)
+                marquee = box
+                selectedRegions = box.selection
+                selectedTime = nil
+                selectedNotes.removeAll()
+                return
+            }
+            if abs(value.translation.width) < 3 { return }
             let step = arrangementSnap.step(barWidth: view.barWidth, division: snapTicks)
             selectedRegions.removeAll()
             selectedTime = view.selection(from: value.startLocation.x, to: value.location.x, step: step)
             selectedNotes.removeAll()
         }.onEnded { value in
-            if track == nil && abs(value.translation.width) < 3 {
-                let step = arrangementSnap.step(barWidth: view.barWidth, division: snapTicks)
+            let step = arrangementSnap.step(barWidth: view.barWidth, division: snapTicks)
+            if let track, let box = marquee {
+                marquee = nil
+                if box.selection.isEmpty {
+                    activate(track)
+                    selectedTime = view.selection(from: value.startLocation.x, to: value.location.x, step: step)
+                } else {
+                    selectRegions(box.selection, track: track)
+                }
+            } else if track == nil && abs(value.translation.width) < 3 {
                 seek(to: view.snappedTick(at: value.location.x, step: min(step, MIDIComposition.ticksPerBeat)))
             }
         }
@@ -884,9 +904,18 @@ struct MIDIEditorView: View {
                 .contentShape(Rectangle())
                 .gesture(arrangementGesture(view, track: index))
                 .contextMenu { timeActions(index) }
+                .help("Drag across regions to select · Shift-drag to add · Drag the ruler to select time")
                 .accessibilityLabel("Arrangement overview, \(composition.bars) bars")
                 ForEach(part.regions.filter { view.visible.overlaps($0.range) }) { region in
                     regionControl(region, track: index, view: view)
+                }
+                if let marquee {
+                    Rectangle()
+                        .fill(accent.opacity(0.12))
+                        .overlay { Rectangle().stroke(accent, lineWidth: 1) }
+                        .frame(width: marquee.box.width, height: marquee.box.height)
+                        .offset(x: marquee.box.minX, y: marquee.box.minY - Double(index) * laneHeight)
+                        .allowsHitTesting(false)
                 }
                 if let placement, let lane = placement.group.lanes.first(where: { $0.index + placement.rows == index }) {
                     ForEach(lane.regions) { block in
@@ -1949,13 +1978,15 @@ struct MIDIEditorView: View {
     private func editPhrase(_ action: PhraseAction) {
         guard take == nil, !rendering, drag == nil, !editingVelocity else { return }
         if action == .paste, let group = regionClipboard {
+            let rows = composition.current.id == copiedFromTrack ? 0 : composition.active - group.firstTrack
             placeRegions(group, delta: transport.tick(bpm: composition.bpm) - group.ticks.lowerBound,
-                         rows: composition.active - group.firstTrack, copy: true)
+                         rows: rows, copy: true)
             return
         }
         if let group = regionGroup {
             switch action {
             case .cut, .copy:
+                copiedFromTrack = composition.current.id
                 regionClipboard = group
                 clipboard = nil
                 if action == .cut { deleteSelected() }

@@ -1079,3 +1079,21 @@ extension MIDICompositionTests {
         _ = try MIDIProject(song).data()
     }
 }
+
+extension MIDICompositionTests {
+    func testRegionMarqueeUsesScrolledTimeAndLaneBoundsInEitherDirection() {
+        var song = MIDIComposition(bars: 16)
+        song.tracks = (0..<3).map { _ in
+            MIDITrack(regionLayout: [MIDIRegion(start: 2, bars: 1), MIDIRegion(start: 3, bars: 1)])
+        }
+        let view = ArrangementViewport(bars: 16, width: 800, zoom: 0.5, start: 2)
+        let expected = Set(song.tracks.prefix(2).map { RegionKey(track: $0.id, region: $0.regions[0].id) })
+        let down = RegionMarquee(from: CGPoint(x: 10, y: 3), to: CGPoint(x: 399, y: 157),
+                                 track: 0, height: 76, view: view, song: song, initial: [])
+        XCTAssertEqual(down.selection, expected)
+        let extra = RegionKey(track: song.tracks[2].id, region: song.tracks[2].regions[1].id)
+        let up = RegionMarquee(from: CGPoint(x: 399, y: 5), to: CGPoint(x: 10, y: -149),
+                               track: 2, height: 76, view: view, song: song, initial: [extra])
+        XCTAssertEqual(up.selection, expected.union([extra]))
+    }
+}
