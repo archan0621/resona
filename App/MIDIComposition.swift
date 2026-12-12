@@ -181,6 +181,8 @@ struct MIDIComposition: Codable, Equatable, Sendable {
         result.current.program = current.program
         result.current.drums = current.drums
         result.current.variation = current.variation
+        result.current.sourceChannel = current.sourceChannel
+        result.current.controls = current.clippedControls(to: start..<end)
         return result
     }
 
@@ -207,12 +209,26 @@ struct MIDIComposition: Codable, Equatable, Sendable {
             last = change.tick
         }
         if conductor { data.appendTrack(metadata + Data([0, 255, 47, 0])) }
-        var channel: UInt8 = 0
+        // Reserve imported channels before assigning new and duplicated instrument tracks.
+        let melodic = (UInt8(0)...15).filter { $0 != 9 }
+        let reserved = Set(output.filter { !$0.drums }.compactMap(\.sourceChannel))
+        var used = Set<UInt8>()
+        var fallback = 0
         for part in output {
-            let body = Self.trackData(part, channel: part.drums ? 9 : channel,
-                                      end: end)
+            let channel: UInt8
+            if part.drums {
+                channel = 9
+            } else if let preferred = part.sourceChannel, melodic.contains(preferred), !used.contains(preferred) {
+                channel = preferred
+            } else if let available = melodic.first(where: { !used.contains($0) && !reserved.contains($0) }) {
+                channel = available
+            } else {
+                channel = melodic.first(where: { !used.contains($0) }) ?? melodic[fallback % melodic.count]
+                fallback += 1
+            }
+            used.insert(channel)
+            let body = Self.trackData(part, channel: channel, end: end)
             data.appendTrack(conductor ? body : metadata + body)
-            if !part.drums { channel = channel == 8 ? 10 : (channel + 1) % 16 }
         }
         return data
     }
@@ -228,8 +244,20 @@ struct MIDIComposition: Codable, Equatable, Sendable {
         if let bank = part.variation {
             events.append(Event(tick: 0, order: -1, bytes: [0xB0 | channel, 0, bank]))
         }
+        // End the old voice, restore controller state, then attack the new note.
+        for point in part.playbackControls where point.tick >= 0 && point.tick <= end {
+            guard point.kind.range.contains(point.value) else { continue }
+            switch point.kind {
+            case .bend:
+                let value = point.value + 8192
+                events.append(Event(tick: point.tick, order: 2,
+                                    bytes: [0xE0 | channel, UInt8(value & 127), UInt8(value >> 7)]))
+            case .modulation:
+                events.append(Event(tick: point.tick, order: 3, bytes: [0xB0 | channel, 1, UInt8(point.value)]))
+            }
+        }
         for note in part.playbackNotes {
-            events.append(Event(tick: note.startTick, order: 2,
+            events.append(Event(tick: note.startTick, order: 4,
                                 bytes: [0x90 | channel, UInt8(note.pitch), UInt8(note.velocity)]))
             events.append(Event(tick: note.startTick + note.durationTicks, order: 1,
                                 bytes: [0x80 | channel, UInt8(note.pitch), 0]))
@@ -1011,14 +1039,32 @@ extension MIDIComposition {
         var bars = 1
         let ppq = Double(ticksPerBeat)
         let titles = data.trackTitles(count: sequence.tracks.count)
+        var separateControls = [UInt32: [MIDIControlPoint]]()
         for (index, track) in sequence.tracks.enumerated() {
             var channels = [UInt32: MIDITrack]()
+            var controls = [UInt32: [MIDIControlPoint]]()
             guard (0...4096).contains(track.lengthInBeats) else { throw ImportError.tooLong }
             var invalid = false
             track.enumerateEvents(in: range) { event, time, _ in
-                if let bank = event as? AVMIDIControlChangeEvent, bank.messageType.rawValue == 0,
-                   bank.value < 128, channels[bank.channel]?.notes.isEmpty != false {
-                    channels[bank.channel, default: MIDITrack()].variation = UInt8(bank.value)
+                let beat = time.pointee
+                guard (0...4096).contains(beat) else { invalid = true; return }
+                let start = Int((beat * ppq).rounded())
+                if let bend = event as? AVMIDIPitchBendEvent, bend.value < 16384 {
+                    controls[bend.channel, default: []].append(
+                        MIDIControlPoint(tick: start, kind: .bend, value: Int(bend.value) - 8192))
+                }
+                if let control = event as? AVMIDIControlChangeEvent, control.value < 128 {
+                    switch control.messageType.rawValue {
+                    case 0 where channels[control.channel]?.notes.isEmpty != false:
+                        channels[control.channel, default: MIDITrack()].variation = UInt8(control.value)
+                    case 1:
+                        controls[control.channel, default: []].append(
+                            MIDIControlPoint(tick: start, kind: .modulation, value: Int(control.value)))
+                    case 121:
+                        controls[control.channel, default: []].append(MIDIControlPoint(tick: start, kind: .bend, value: 0))
+                        controls[control.channel, default: []].append(MIDIControlPoint(tick: start, kind: .modulation, value: 0))
+                    default: break
+                    }
                 }
                 if let change = event as? AVMIDIProgramChangeEvent {
                     if channels[change.channel]?.notes.isEmpty != false {
@@ -1026,10 +1072,8 @@ extension MIDIComposition {
                     }
                 }
                 guard let note = event as? AVMIDINoteEvent, note.velocity > 0 else { return }
-                let beat = time.pointee
-                guard (0...4096).contains(beat), (0...4096).contains(note.duration),
+                guard (0...4096).contains(note.duration),
                       beat + note.duration <= 4096 else { invalid = true; return }
-                let start = Int((beat * ppq).rounded())
                 let end = Int(((beat + note.duration) * ppq).rounded())
                 let value = MIDINote(pitch: Int(note.key), startTick: start,
                                      durationTicks: max(1, end - start), velocity: Int(note.velocity))
@@ -1040,13 +1084,22 @@ extension MIDIComposition {
                 guard var part = channels[key], !part.notes.isEmpty else { continue }
                 if let title = titles[index] { part.rename(title) }
                 part.drums = key == 9
+                part.sourceChannel = UInt8(key)
+                part.controls = controls.removeValue(forKey: key) ?? []
                 if part.variation == 0 || part.voice == nil { part.variation = nil }
                 if part.drums && part.voice == nil { part.program = 0 }
                 bars = max(bars, part.minimumBars, Int(ceil(track.lengthInBeats / 4)))
                 parts.append(part)
             }
+            for (key, points) in controls { separateControls[key, default: []] += points }
         }
         guard !parts.isEmpty else { throw ImportError.empty }
+        // Format 1 can place automation on a dedicated track, addressed by channel.
+        for i in parts.indices {
+            guard let channel = parts[i].sourceChannel, let points = separateControls[UInt32(channel)] else { continue }
+            parts[i].controls = points + parts[i].controls
+            if let tick = points.map(\.tick).max() { bars = max(bars, (tick + ticksPerBar - 1) / ticksPerBar) }
+        }
         guard bars <= 1024 else { throw ImportError.tooLong }
         let keys = data.midiKeys()
         if let last = keys.last { bars = max(bars, last.tick / ticksPerBar + 1) }

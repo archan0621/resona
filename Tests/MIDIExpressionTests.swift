@@ -111,3 +111,80 @@ extension MIDIExpressionTests {
         XCTAssertEqual(held.route(.note(64, 0), from: a), [.lift(64)])
     }
 }
+
+extension MIDIExpressionTests {
+    private func file(_ tracks: [[UInt8]]) -> Data {
+        var data = Data([77, 84, 104, 100, 0, 0, 0, 6, 0, tracks.count == 1 ? 0 : 1, 0, UInt8(tracks.count), 0, 96])
+        for track in tracks {
+            data.append(contentsOf: [77, 84, 114, 107, 0, 0, 0, UInt8(track.count + 4)])
+            data.append(contentsOf: track)
+            data.append(contentsOf: [0, 255, 47, 0])
+        }
+        return data
+    }
+
+    func testMIDIFileExpressionChannelSplitResolutionAndControllerReset() throws {
+        let data = file([[
+            0, 0xE6, 37, 65, 0, 0xB6, 1, 77, 0, 0x96, 60, 100,
+            0, 0xBC, 1, 82, 0, 0x9C, 69, 85, 48, 0xE6, 127, 127,
+            48, 0xB6, 121, 0, 0, 0x86, 60, 0, 0, 0x8C, 69, 0
+        ]])
+        let song = try MIDIComposition.readMIDI(data)
+        XCTAssertEqual(song.tracks.compactMap(\.sourceChannel), [6, 12])
+        let first = try XCTUnwrap(song.tracks.first)
+        XCTAssertEqual(first.controls.filter { $0.kind == .bend }.map(\.value), [165, 8191, 0])
+        XCTAssertEqual(first.controls.filter { $0.kind == .bend }.map(\.tick), [0, 240, 480])
+        XCTAssertEqual(first.controls.filter { $0.kind == .modulation }.map(\.value), [77, 0])
+        XCTAssertEqual(song.tracks.last?.controls, [MIDIControlPoint(tick: 0, kind: .modulation, value: 82)])
+        let imported = try MIDIComposition.readMIDI(song.midiData())
+        XCTAssertEqual(imported.tracks.map(\.sourceChannel), song.tracks.map(\.sourceChannel))
+        XCTAssertEqual(imported.tracks.map(\.controls), song.tracks.map(\.controls))
+    }
+
+    func testMIDIFileExpressionDedicatedTrackAndDuplicatedChannelReservation() throws {
+        let data = file([
+            [0, 0xFF, 0x51, 3, 7, 161, 32],
+            [0, 0xB7, 1, 91, 48, 0xE7, 0, 0],
+            [0, 0x97, 72, 96, 96, 0x87, 72, 0]
+        ])
+        var song = try MIDIComposition.readMIDI(data)
+        XCTAssertEqual(song.current.controls, [
+            MIDIControlPoint(tick: 0, kind: .modulation, value: 91),
+            MIDIControlPoint(tick: 240, kind: .bend, value: -8192)
+        ])
+        var copy = song.current
+        copy.id = UUID()
+        copy.controls = [MIDIControlPoint(tick: 30, kind: .modulation, value: 5)]
+        song.tracks.append(copy)
+        var reserved = MIDITrack(notes: [MIDINote(pitch: 62, startTick: 0)])
+        reserved.sourceChannel = 0
+        song.tracks.append(reserved)
+        let imported = try MIDIComposition.readMIDI(song.midiData())
+        XCTAssertEqual(imported.tracks.compactMap(\.sourceChannel), [7, 1, 0])
+        XCTAssertEqual(imported.tracks.map(\.controls), song.tracks.map(\.controls))
+    }
+
+    func testMIDIFileExpressionOrderAndExcerptChase() throws {
+        let a = MIDINote(pitch: 60, startTick: 0)
+        let b = MIDINote(pitch: 60, startTick: 480, velocity: 101)
+        var song = MIDIComposition(notes: [a, b])
+        song.current.sourceChannel = 5
+        song.current.controls = [
+            MIDIControlPoint(tick: 60, kind: .modulation, value: 72),
+            MIDIControlPoint(tick: 90, kind: .bend, value: -128),
+            MIDIControlPoint(tick: 480, kind: .bend, value: 165),
+            MIDIControlPoint(tick: 480, kind: .modulation, value: 127),
+            MIDIControlPoint(tick: 960, kind: .modulation, value: 0)
+        ]
+        let excerpt = try XCTUnwrap(song.excerpt(in: 240..<720))
+        XCTAssertEqual(excerpt.current.sourceChannel, 5)
+        let chased = excerpt.current.controls.filter { $0.tick == 0 }
+        XCTAssertTrue(chased.contains(MIDIControlPoint(tick: 0, kind: .modulation, value: 72)))
+        XCTAssertTrue(chased.contains(MIDIControlPoint(tick: 0, kind: .bend, value: -128)))
+        let bytes = excerpt.midiData(endTick: 480)
+        XCTAssertNotNil(bytes.range(of: Data([0x85, 60, 0, 0, 0xE5, 37, 65, 0, 0xB5, 1, 127, 0, 0x95, 60, 101])))
+        let imported = try MIDIComposition.readMIDI(bytes)
+        XCTAssertEqual(imported.current.controls, excerpt.current.controls)
+        XCTAssertEqual(imported.notes.map(\.durationTicks), [240, 240])
+    }
+}
