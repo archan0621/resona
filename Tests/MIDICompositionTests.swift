@@ -3134,3 +3134,102 @@ extension MIDICompositionTests {
         XCTAssertEqual(song, original)
     }
 }
+
+extension MIDICompositionTests {
+    func testFlashbackChasesExpressionAndRebasesTimedAndStackedNotes() throws {
+        var buffer = MIDIFlashback()
+        func send(_ event: MIDITake.Event, _ now: Double) {
+            buffer.receive(event, now: now, bpm: 120, tick: nil, cycle: nil)
+        }
+        send(.control(.bend, -2048), 0)
+        send(.control(.modulation, 51), 0.5)
+        XCTAssertFalse(buffer.available)
+        send(.press(60, 100), 1)
+        send(.control(.bend, 128), 1.125)
+        send(.control(.bend, 512), 1.125)
+        send(.press(64, 72), 1.25)
+        send(.control(.modulation, 0), 1.375)
+        send(.lift(60), 1.5)
+        send(.lift(64), 1.5)
+        let timed = buffer.passes(now: 2, tick: nil, playhead: 180, timed: true)
+        let controls = buffer.controlPasses(for: timed)
+        XCTAssertEqual(controls, [[
+            MIDIControlPoint(tick: 180, kind: .bend, value: -2048),
+            MIDIControlPoint(tick: 180, kind: .modulation, value: 51),
+            MIDIControlPoint(tick: 300, kind: .bend, value: 512),
+            MIDIControlPoint(tick: 540, kind: .modulation, value: 0)
+        ]])
+        let stack = buffer.passes(now: 2, tick: nil, playhead: 720, timed: false)
+        XCTAssertEqual(buffer.controlPasses(for: stack), [[
+            MIDIControlPoint(tick: 720, kind: .bend, value: -2048),
+            MIDIControlPoint(tick: 720, kind: .modulation, value: 51)
+        ]])
+        var song = MIDIComposition()
+        XCTAssertNotNil(song.insertFlashback(timed, controls: controls))
+        XCTAssertEqual(song.current.controls.last, MIDIControlPoint(tick: 660, kind: .bend, value: 0))
+        XCTAssertEqual(try MIDIComposition.readMIDI(song.midiData()).current.controls, song.current.controls)
+        send(.control(.bend, -400), 23)
+        send(.press(70, 95), 24)
+        let later = buffer.passes(now: 24.5, tick: nil, playhead: 1000, timed: true)
+        XCTAssertEqual(later.flatMap { $0 }.map(\.pitch), [70])
+        XCTAssertEqual(buffer.controlPasses(for: later), [[MIDIControlPoint(tick: 1000, kind: .bend, value: -400)]])
+    }
+
+    func testFlashbackExpressionSkipsEmptyCyclesAndIsolatesAlternateTracks() throws {
+        var buffer = MIDIFlashback()
+        func send(_ event: MIDITake.Event, _ tick: Int) {
+            buffer.receive(event, now: 0, bpm: 120, tick: tick + 480 * 6000, cycle: 480..<960)
+        }
+        send(.control(.modulation, 50), 499)
+        send(.press(65, 96), 520)
+        send(.control(.bend, 128), 552)
+        send(.lift(65), 600)
+        send(.control(.modulation, 75), 1000)
+        send(.press(67, 94), 1480)
+        send(.control(.bend, 0), 1500)
+        send(.lift(67), 1560)
+        buffer.finishPlayback(at: 1600 + 480 * 6000)
+        let passes = buffer.passes(now: 0, tick: nil, playhead: 0, timed: true)
+        let lanes = buffer.controlPasses(for: passes)
+        XCTAssertEqual(lanes, [
+            [MIDIControlPoint(tick: 520, kind: .modulation, value: 50),
+             MIDIControlPoint(tick: 552, kind: .bend, value: 128)],
+            [MIDIControlPoint(tick: 520, kind: .bend, value: 128),
+             MIDIControlPoint(tick: 520, kind: .modulation, value: 75),
+             MIDIControlPoint(tick: 540, kind: .bend, value: 0)]
+        ])
+        XCTAssertEqual(buffer.controlPasses(for: Array(passes.reversed())), Array(lanes.reversed()))
+        var song = MIDIComposition(notes: [MIDINote(pitch: 45, startTick: 0)])
+        song.current.sourceChannel = 7
+        song.current.controls = [MIDIControlPoint(tick: 100, kind: .bend, value: 777)]
+        let source = song.current
+        XCTAssertNil(song.insertFlashback(passes, controls: Array(lanes.prefix(1))))
+        XCTAssertEqual(song.current, source)
+        XCTAssertNotNil(song.insertFlashback(passes, controls: lanes))
+        XCTAssertEqual(song.tracks[0], source)
+        XCTAssertEqual(song.tracks.count, 3)
+        for (index, part) in song.tracks.dropFirst().enumerated() {
+            XCTAssertNil(part.sourceChannel)
+            XCTAssertEqual(part.controls.filter { $0.tick < 600 }, lanes[index])
+            XCTAssertTrue(part.controls.filter { $0.tick == 600 }.allSatisfy { $0.value == 0 })
+            XCTAssertEqual(part.muted, index == 0)
+        }
+        XCTAssertEqual(try MIDIProject.read(MIDIProject(song).data()).composition, song)
+    }
+
+    func testFlashbackInsertedIntoGapRestoresChannelStateAtEnd() {
+        var song = MIDIComposition(notes: [MIDINote(pitch: 48, startTick: 0, durationTicks: 120)])
+        song.current.regionLayout = [MIDIRegion(startTick: 0, durationTicks: 120)]
+        song.current.controls = [MIDIControlPoint(tick: 60, kind: .modulation, value: 90)]
+        let note = MIDINote(pitch: 60, startTick: 300, durationTicks: 120)
+        let control = MIDIControlPoint(tick: 300, kind: .bend, value: 8191)
+        XCTAssertNotNil(song.insertFlashback([[note]], controls: [[control]]))
+        XCTAssertEqual(song.tracks.count, 1)
+        XCTAssertEqual(song.current.controls, [
+            MIDIControlPoint(tick: 60, kind: .modulation, value: 90), control,
+            MIDIControlPoint(tick: 300, kind: .modulation, value: 0),
+            MIDIControlPoint(tick: 420, kind: .bend, value: 0),
+            MIDIControlPoint(tick: 420, kind: .modulation, value: 90)
+        ])
+    }
+}

@@ -10,6 +10,7 @@ struct MIDIFlashback {
     private var cycleOffset = 0
     private var finished: Int?
     private var pedal = false
+    private var expression = [MIDIControlPoint.Kind: Int]()
 
     var available: Bool { !take.notes.isEmpty }
 
@@ -25,6 +26,16 @@ struct MIDIFlashback {
             pedal = down
         }
         let idle = tick == nil
+        if case let .control(kind, value) = event {
+            let amount = min(kind.range.upperBound, max(kind.range.lowerBound, value))
+            guard expression[kind, default: 0] != amount else { return }
+            expression[kind] = amount
+            // Wheel motion before the first key or between phrases sets the next initial state.
+            guard available, finished == nil, idle == (origin != nil), self.cycle == cycle,
+                  !idle || now - (lastEvent ?? now) < 20 else { return }
+            take.receive(.control(kind, amount), at: tick.map { $0 - cycleOffset } ?? elapsed(now))
+            return
+        }
         if case .press = event {
             if !available || finished != nil || idle != (origin != nil) ||
                 (idle && now - (lastEvent ?? now) >= 20) || self.cycle != cycle {
@@ -38,6 +49,9 @@ struct MIDIFlashback {
                 }
                 finished = nil
                 if pedal { take.receive(.pedal(true), at: 0) }
+                for (kind, value) in expression where value != 0 {
+                    take.receive(.control(kind, value), at: tick.map { $0 - cycleOffset } ?? 0)
+                }
             }
         }
         guard finished == nil, idle == (origin != nil) else { return }
@@ -47,6 +61,22 @@ struct MIDIFlashback {
 
     mutating func finishPlayback(at tick: Int) {
         if origin == nil, finished == nil { finished = tick - cycleOffset }
+    }
+
+    // A note ID survives rebasing and unambiguously identifies its unwrapped cycle,
+    // even when empty passes between two performances have been discarded.
+    func controlPasses(for passes: [[MIDINote]]) -> [[MIDIControlPoint]] {
+        let starts = Dictionary(uniqueKeysWithValues: take.notes.map { ($0.id, $0.startTick) })
+        let points = MIDIControlPoint.ordered(take.controls)
+        return passes.map { notes in
+            guard let first = notes.compactMap({ starts[$0.id] }).min(),
+                  let start = notes.map(\.startTick).min(),
+                  let end = notes.map({ $0.startTick + $0.durationTicks }).max(), end > start else { return [] }
+            let span = first..<(first + (end - start))
+            return MIDIControlPoint.clip(points, to: span).map {
+                MIDIControlPoint(tick: start + $0.tick, kind: $0.kind, value: $0.value)
+            }
+        }
     }
 
     func passes(now: TimeInterval, tick: Int?, playhead: Int, timed: Bool) -> [[MIDINote]] {
@@ -76,8 +106,9 @@ struct MIDIFlashback {
 
 extension MIDIComposition {
     // Keep existing regions intact. Earlier loop passes are muted alternate tracks.
-    mutating func insertFlashback(_ passes: [[MIDINote]]) -> UUID? {
-        guard !passes.isEmpty, tracks.count + passes.count < 65535 else { return nil }
+    mutating func insertFlashback(_ passes: [[MIDINote]], controls: [[MIDIControlPoint]] = []) -> UUID? {
+        guard !passes.isEmpty, tracks.count + passes.count < 65535,
+              controls.isEmpty || controls.count == passes.count else { return nil }
         let unit = Self.ticksPerBar
         let source = current
         var additions = [MIDITrack]()
@@ -90,6 +121,8 @@ extension MIDIComposition {
             var part = source
             if !reuse {
                 part.id = UUID()
+                part.controls = []
+                part.sourceChannel = nil
                 part.accompaniment = nil
                 part.performance = nil
                 part.regionLayout = []
@@ -100,6 +133,10 @@ extension MIDIComposition {
                 if part.muted { part.solo = false }
             }
             guard let id = part.createRegion(ticks: span, limit: 1024) else { return nil }
+            let points = controls.isEmpty ? [] : controls[index]
+            guard points.allSatisfy({ span.contains($0.tick) && $0.kind.range.contains($0.value) }) else { return nil }
+            let block = MIDIRegion(id: id, startTick: start, durationTicks: span.count)
+            part.placeControls([MIDIRegionControls(block, playback: MIDIControlPoint.ordered(points))], delta: 0)
             part.notes += notes
             latest = id
             additions.append(part)
