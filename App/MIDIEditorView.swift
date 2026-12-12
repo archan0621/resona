@@ -11,6 +11,7 @@ struct MIDIEditorView: View {
     @State private var arrangementZoom = 0.0
     @State private var arrangementStart = 0.0
     @State private var followsPlayhead = false
+    @State private var zoomRecall: (range: Range<Int>, previous: ArrangementViewport)?
     private let lowestPitch = 0
     private let highestPitch = 127
     @AppStorage("resona.midi.metronome") private var metronome = false
@@ -163,6 +164,7 @@ struct MIDIEditorView: View {
         showsLivePiano = false
         arrangementZoom = 0
         arrangementStart = 0
+        zoomRecall = nil
         workspace.replaceProject(song)
         activate(song.active)
         isFocused = false
@@ -240,6 +242,7 @@ struct MIDIEditorView: View {
             cycle = nil
             arrangementZoom = 0
             arrangementStart = 0
+            zoomRecall = nil
             if composition.tracks.count == 1 && composition.notes.isEmpty {
                 composition = imported
                 activate(0)
@@ -570,8 +573,45 @@ struct MIDIEditorView: View {
     }
 
     private func navigate(_ view: ArrangementViewport) {
+        zoomRecall = nil
         arrangementZoom = view.zoom
         arrangementStart = view.start
+    }
+
+    private func zoomSelection(_ view: ArrangementViewport) {
+        let range = selectedRegionRange ?? selectedBarTicks ?? (regionSelected ? regionTicks : nil)
+            ?? selectedPhrase?.range ?? 0..<(composition.bars * MIDIComposition.ticksPerBar)
+        if let recall = zoomRecall, recall.range == range, recall.previous.bars == composition.bars {
+            navigate(recall.previous)
+        } else {
+            navigate(view.fitting(range))
+            zoomRecall = (range, view)
+        }
+    }
+
+    private func zoomTracks(_ view: ArrangementViewport, to value: Double) {
+        let head = view.x(playheadBar)
+        navigate(view.zoomed(to: value, at: (0...view.width).contains(head) ? head : view.width / 2))
+    }
+
+    private func arrangementShortcut(_ event: NSEvent, view: ArrangementViewport) -> Bool {
+        guard event.type == .keyDown, !(event.window?.firstResponder is NSTextView),
+              placement == nil, resizingRegionFrom == nil, drag == nil else { return false }
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        if modifiers.isEmpty, event.keyCode == 6, !showsLivePiano {
+            if !event.isARepeat { zoomSelection(view) }
+            return true
+        }
+        guard modifiers == .command else { return false }
+        switch event.keyCode {
+        case 123, 124:
+            let step = 1 / log2(Double(view.bars) * 4)
+            zoomTracks(view, to: view.zoom + (event.keyCode == 124 ? step : -step))
+        case 125: laneHeight = min(140, laneHeight + 12)
+        case 126: laneHeight = max(60, laneHeight - 12)
+        default: return false
+        }
+        return true
     }
 
     private var trackArea: some View {
@@ -588,6 +628,19 @@ struct MIDIEditorView: View {
                             }
                         }
                     }
+                    .background {
+                        Canvas { context, size in
+                            drawArrangementGrid(in: &context, size: size, view: view, ruler: false)
+                        }
+                        .padding(.leading, 185)
+                    }
+                    .overlay {
+                        Canvas { context, size in
+                            drawPlayhead(in: &context, x: view.x(playheadBar), height: size.height, ruler: 0)
+                        }
+                        .padding(.leading, 185)
+                        .allowsHitTesting(false)
+                    }
                     .onChange(of: composition.active) { _, _ in rows.scrollTo(composition.current.id) }
                     .onChange(of: composition.current.id) { _, id in rows.scrollTo(id) }
                     .onAppear { rows.scrollTo(composition.current.id) }
@@ -600,6 +653,7 @@ struct MIDIEditorView: View {
                     if next.start != view.start { navigate(next) }
                 }
             }
+            .background(MIDIKeyInput { event in arrangementShortcut(event, view: view) })
             .background(ArrangementInput { event, x in
                 guard x >= 185, placement == nil, resizingRegionFrom == nil else { return false }
                 let pointer = x - 185
@@ -644,9 +698,7 @@ struct MIDIEditorView: View {
             HStack(spacing: 5) {
                 Image(systemName: "arrow.left.and.right")
                 Slider(value: Binding(get: { view.zoom }, set: { value in
-                    let head = view.x(playheadBar)
-                    let anchor = (0...view.width).contains(head) ? head : view.width / 2
-                    navigate(view.zoomed(to: value, at: anchor))
+                    zoomTracks(view, to: value)
                 }), in: 0...1)
                 .accessibilityLabel("Arrangement zoom")
                 .help("Horizontal zoom · Pinch or Option-scroll over the tracks")
@@ -671,6 +723,11 @@ struct MIDIEditorView: View {
                 .accessibilityLabel("Add Instrument Track")
                 Text("Tracks").font(.caption.bold())
                 Spacer()
+                Button { zoomSelection(view) } label: {
+                    Image(systemName: "magnifyingglass").foregroundStyle(zoomRecall == nil ? Color.secondary : accent)
+                }
+                .accessibilityLabel("Zoom to selection")
+                .help("Fit selection or all bars · Press Z again to return")
                 Button {
                     followsPlayhead.toggle()
                     if followsPlayhead { navigate(view.following(playheadBar)) }
@@ -810,7 +867,6 @@ struct MIDIEditorView: View {
             Rectangle().fill(.white.opacity(0.09)).frame(width: 1)
             ZStack(alignment: .topLeading) {
                 Canvas { context, size in
-                    drawArrangementGrid(in: &context, size: size, view: view, ruler: false)
                     drawArrangement(in: &context, size: size, view: view, part: part, active: active)
                     drawArrangementOverlay(in: &context, size: size, view: view, active: active, ruler: false)
                 }
@@ -837,7 +893,6 @@ struct MIDIEditorView: View {
             .contentShape(Rectangle())
         }
         .frame(height: laneHeight)
-        .background(surface)
     }
 
     private func focusRegion(_ id: UUID?, track: Int) {
@@ -1060,8 +1115,9 @@ struct MIDIEditorView: View {
             context.fill(Path(CGRect(x: x, y: 0, width: width, height: ruler ? size.height : 3)),
                          with: .color(.yellow.opacity(0.35)))
         }
-        drawPlayhead(in: &context, x: view.x(playheadBar),
-                     height: size.height, ruler: ruler ? size.height : 0)
+        if ruler {
+            drawPlayhead(in: &context, x: view.x(playheadBar), height: size.height, ruler: size.height)
+        }
     }
 
     private func drawPlayhead(in context: inout GraphicsContext, x: Double, height: Double, ruler: Double) {

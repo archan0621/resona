@@ -19,7 +19,10 @@ struct ArrangementViewport: Equatable {
     var span: Double { Double(bars) / pow(Double(bars) * 4, zoom) }
     var barWidth: Double { width / span }
     var end: Double { start + span }
-    var visible: Range<Int> { Int(floor(start))..<min(bars, Int(ceil(end))) }
+    var visible: Range<Int> {
+        // Suppress phantom bars at exact boundaries after logarithmic zoom conversion.
+        Int(floor(start + 1e-9))..<min(bars, Int(ceil(end - 1e-9)))
+    }
     var labelInterval: Int { 1 << max(0, Int(ceil(log2(34 / barWidth)))) }
 
     func x(_ bar: Double) -> Double { (bar - start) * barWidth }
@@ -33,6 +36,15 @@ struct ArrangementViewport: Equatable {
         let target = Self(bars: bars, width: width, zoom: value)
         let anchor = min(width, max(0, x))
         return target.scrolled(to: position(anchor) - anchor / target.barWidth)
+    }
+
+    func fitting(_ ticks: Range<Int>) -> Self {
+        let unit = Double(MIDIComposition.ticksPerBar)
+        let requested = Double(ticks.count) / unit
+        let span = max(0.25, requested)
+        let level = log(Double(bars) / span) / log(Double(bars) * 4)
+        let origin = Double(ticks.lowerBound) / unit - (span - requested) / 2
+        return Self(bars: bars, width: width, zoom: level, start: origin)
     }
 
     func scrolled(to bar: Double) -> Self {

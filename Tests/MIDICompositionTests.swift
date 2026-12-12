@@ -813,3 +813,18 @@ extension MIDICompositionTests {
         }
     }
 }
+
+extension MIDICompositionTests {
+    func testArrangementFitHandlesUnevenLengthsAndShortSelections() {
+        let view = ArrangementViewport(bars: 77, width: 832)
+        let bars = view.fitting((21 * 1920)..<(28 * 1920))
+        XCTAssertEqual(bars.visible, 21..<28)
+        XCTAssertEqual(bars.x(21), 0, accuracy: 0.000001)
+        XCTAssertEqual(bars.x(28), 832, accuracy: 0.000001)
+        let short = view.fitting(1900..<1940)
+        XCTAssertEqual(short.span, 0.25, accuracy: 0.000001)
+        XCTAssertEqual(short.x(1), 416, accuracy: 0.000001)
+        XCTAssertEqual(view.fitting(0..<1).start, 0)
+        XCTAssertEqual(view.fitting(0..<(77 * 1920)), view)
+    }
+}
