@@ -8,7 +8,7 @@ struct MIDIProject: Codable, Equatable {
     let composition: MIDIComposition
 
     init(_ song: MIDIComposition) {
-        version = song.chords.isEmpty ? (song.stems.isEmpty ? 1 : 3) : 4
+        version = song.tracks.contains { $0.accompaniment != nil } ? 5 : song.chords.isEmpty ? (song.stems.isEmpty ? 1 : 3) : 4
         composition = song
     }
 
@@ -37,7 +37,8 @@ struct MIDIProject: Codable, Equatable {
 
     fileprivate func validate() throws {
         let legacy = composition.stems.isEmpty ? version == 1 : (2...3).contains(version)
-        guard composition.chords.isEmpty ? legacy : version == 4 else { throw Failure.unsupported }
+        let linked = composition.tracks.contains { $0.accompaniment != nil }
+        guard linked ? version == 5 : (composition.chords.isEmpty ? legacy : version == 4) else { throw Failure.unsupported }
         let song = composition
         guard song.outputEQ?.valid != false, (0...1).contains(song.outputVolume), (4...999).contains(song.bpm), (1...1024).contains(song.bars),
               Set(song.stems.map(\.id) + song.tracks.map(\.id)).count == song.stems.count + song.tracks.count,
@@ -49,7 +50,7 @@ struct MIDIProject: Codable, Equatable {
         let audioIDs = song.stems.flatMap { $0.regions.map(\.id) }
         guard Set(audioIDs).count == audioIDs.count else { throw Failure.invalid }
         for track in song.tracks {
-            guard track.equalizer?.valid != false, track.program < 128, (track.variation ?? 0) < 128, (0...1).contains(track.volume), (-1...1).contains(track.pan),
+            guard track.matchesAccompaniment(song.chords), track.equalizer?.valid != false, track.program < 128, (track.variation ?? 0) < 128, (0...1).contains(track.volume), (-1...1).contains(track.pan),
                   Set(track.notes.map(\.id)).count == track.notes.count else { throw Failure.invalid }
             for note in track.notes {
                 guard (0...127).contains(note.pitch), (1...127).contains(note.velocity),

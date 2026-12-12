@@ -17,7 +17,10 @@ struct MIDINote: Codable, Equatable, Identifiable, Sendable {
 struct MIDITrack: Codable, Equatable, Identifiable, Sendable {
     var id = UUID()
     var notes: [MIDINote] = [] {
-        didSet { reconcileRegions() }
+        didSet {
+            if accompaniment != nil && notes != oldValue { accompaniment = nil }
+            reconcileRegions()
+        }
     }
     var name: String?
     var title: String { name ?? instrument }
@@ -28,9 +31,14 @@ struct MIDITrack: Codable, Equatable, Identifiable, Sendable {
     }
 
     var regionBars: Int?
-    var regionLayout: [MIDIRegion]?
+    var regionLayout: [MIDIRegion]? {
+        didSet { if accompaniment != nil && regionLayout != oldValue { accompaniment = nil } }
+    }
+    var accompaniment: Accompaniment?
     var program: UInt8 = 0
-    var drums = false
+    var drums = false {
+        didSet { if drums { accompaniment = nil } }
+    }
     var variation: UInt8?
     var muted = false
     var solo = false
@@ -79,7 +87,16 @@ struct MIDIComposition: Codable, Equatable, Sendable {
     var bars: Int
     var tracks: [MIDITrack]
     var stems: [AudioStem] = []
-    var chords: [ChordBlock] = []
+    var chords: [ChordBlock] = [] {
+        didSet {
+            guard chords != oldValue, ChordBlock.valid(chords, limit: 1024 * Self.ticksPerBar) else { return }
+            for index in tracks.indices {
+                if let pattern = tracks[index].accompaniment {
+                    tracks[index].follow(chords, using: pattern)
+                }
+            }
+        }
+    }
     var outputVolume: Float = 1
     var outputEQ: ChannelEQ?
     var active = 0
@@ -852,6 +869,7 @@ extension MIDIComposition {
             duplicate.id = UUID()
             return duplicate
         }
+        copy.accompaniment = tracks[index].accompaniment
         tracks.insert(copy, at: index + 1)
         active = index + 1
     }

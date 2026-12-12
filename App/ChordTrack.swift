@@ -171,3 +171,83 @@ extension MIDIComposition {
         return track
     }
 }
+
+enum Accompaniment: String, Codable, CaseIterable, Sendable {
+    case sustained = "Sustained"
+    case pulse = "Quarter Notes"
+    case broken = "Arpeggio"
+    case bass = "Bass"
+
+    func events(for blocks: [ChordBlock]) -> [MIDINote] {
+        var result = [MIDINote]()
+        for block in blocks {
+            let tones = block.chord.pitches
+            let beat = MIDIComposition.ticksPerBeat
+            let step = switch self {
+            case .sustained: block.durationTicks
+            case .pulse: beat
+            case .broken: beat / 2
+            case .bass: beat * 2
+            }
+            for (i, tick) in stride(from: block.startTick, to: block.endTick, by: step).enumerated() {
+                let pitches = switch self {
+                case .sustained, .pulse: tones
+                case .broken: [tones[i % tones.count]]
+                case .bass: [36 + block.chord.bass]
+                }
+                let gate = self == .sustained ? step : step * 7 / 8
+                let velocity = i == 0 ? 96 : (tick % beat == 0 ? 86 : 74)
+                for pitch in pitches {
+                    result.append(MIDINote(pitch: pitch, startTick: tick,
+                                           durationTicks: min(gate, block.endTick - tick), velocity: velocity))
+                }
+            }
+        }
+        return result
+    }
+}
+
+extension MIDITrack {
+    mutating func follow(_ blocks: [ChordBlock], using pattern: Accompaniment) {
+        guard !drums else { return }
+        let regionID = regionLayout?.first?.id ?? UUID()
+        regionLayout = nil
+        regionBars = nil
+        notes = pattern.events(for: blocks)
+        if let first = blocks.first, let last = blocks.last {
+            regionLayout = [MIDIRegion(id: regionID, startTick: first.startTick,
+                                       durationTicks: last.endTick - first.startTick)]
+        } else {
+            regionLayout = []
+        }
+        accompaniment = pattern
+    }
+
+    func matchesAccompaniment(_ blocks: [ChordBlock]) -> Bool {
+        guard let accompaniment else { return true }
+        guard !drums else { return false }
+        var expected = self
+        expected.follow(blocks, using: accompaniment)
+        return regionLayout == expected.regionLayout && notes.count == expected.notes.count &&
+            zip(notes, expected.notes).allSatisfy {
+                $0.pitch == $1.pitch && $0.startTick == $1.startTick &&
+                $0.durationTicks == $1.durationTicks && $0.velocity == $1.velocity
+            }
+    }
+}
+
+extension MIDIComposition {
+    mutating func addAccompaniment(_ pattern: Accompaniment) {
+        var part = MIDITrack(name: pattern.rawValue)
+        if pattern == .bass {
+            part.program = 33
+        } else if !current.drums {
+            part.program = current.program
+            part.variation = current.variation
+        }
+        part.solo = soloing
+        part.follow(chords, using: pattern)
+        tracks.append(part)
+        active = tracks.count - 1
+    }
+}

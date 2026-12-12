@@ -1922,4 +1922,67 @@ extension MIDICompositionTests {
         XCTAssertNil(imported.current.chord(at: 960))
         XCTAssertEqual(imported.current.chord(at: 3839)?.name, "G7")
     }
+
+    func testAccompanimentPatternsRespectGapsBassAndShortEndings() throws {
+        var song = MIDIComposition()
+        var blocks = try XCTUnwrap(ChordBlock.progression("C/E F G7", startingAt: 120, length: 1000))
+        blocks.remove(at: 1)
+        song.chords = blocks
+        for pattern in Accompaniment.allCases {
+            song.addAccompaniment(pattern)
+            XCTAssertEqual(song.current.accompaniment, pattern)
+            XCTAssertTrue(song.notes.allSatisfy { note in
+                blocks.contains { $0.ticks.contains(note.startTick) && note.startTick + note.durationTicks <= $0.endTick }
+            })
+            XCTAssertEqual(song.notes.count, [Accompaniment.sustained: 7, .pulse: 21, .broken: 10, .bass: 4][pattern])
+            if pattern == .broken { XCTAssertEqual(song.notes.prefix(5).map(\.pitch), [40, 48, 55, 40, 48]) }
+            if pattern == .bass { XCTAssertEqual(song.notes.map(\.pitch), [40, 40, 43, 43]) }
+        }
+        let loaded = try MIDIProject.read(MIDIProject(song).data()).composition
+        XCTAssertEqual(loaded, song)
+        let midi = try MIDIComposition.readMIDI(song.midiData())
+        XCTAssertEqual(midi.tracks.flatMap(\.notes).count, 42)
+        XCTAssertTrue(midi.tracks.allSatisfy { $0.accompaniment == nil })
+    }
+
+    @MainActor
+    func testAccompanimentFollowsUntilEditedAndUndoesAsOneChange() throws {
+        var song = MIDIComposition()
+        song.chords = try XCTUnwrap(ChordBlock.progression("C Dm", startingAt: 0, length: 960))
+        song.addAccompaniment(.sustained)
+        song.current.volume = 0.4
+        song.current.program = 24
+        song.duplicateTrack(song.active)
+        XCTAssertEqual(song.current.accompaniment, .sustained)
+        song.notes[0].velocity = 60
+        XCTAssertNil(song.current.accompaniment)
+        let detached = song.current
+        let workspace = MIDIWorkspace(song)
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        workspace.undoManager = undo
+        undo.beginUndoGrouping()
+        workspace.composition.chords[0].chord = try XCTUnwrap(MIDIChord(symbol: "Fmaj7"))
+        undo.endUndoGrouping()
+        let changed = workspace.composition
+        let linked = changed.tracks[1]
+        XCTAssertEqual(linked.chord(at: 0)?.name, "Fmaj7")
+        XCTAssertEqual(linked.volume, 0.4)
+        XCTAssertEqual(linked.program, 24)
+        XCTAssertEqual(linked.regions.first?.id, song.tracks[1].regions.first?.id)
+        XCTAssertEqual(changed.current, detached)
+        undo.undo()
+        XCTAssertEqual(workspace.composition, song)
+        undo.redo()
+        XCTAssertEqual(workspace.composition, changed)
+        song.chords.removeAll()
+        XCTAssertTrue(song.tracks[1].notes.isEmpty)
+        XCTAssertEqual(try MIDIProject.read(MIDIProject(song).data()).composition, song)
+        song.chords = changed.chords
+        XCTAssertEqual(song.tracks[1].notes.count, 7)
+        song.tracks[1].regionLayout?[0].durationTicks += 120
+        XCTAssertNil(song.tracks[1].accompaniment)
+        song.tracks[1].accompaniment = .sustained
+        XCTAssertThrowsError(try MIDIProject(song).data())
+    }
 }
