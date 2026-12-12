@@ -27,8 +27,11 @@ struct MIDIEditorView: View {
     @State private var flashbacks = [UUID: MIDIFlashback]()
     @AppStorage("resona.midi.timedFlashback") private var timedFlashback = true
     @State private var importing = false
+    @State private var tempoImportNotice: UUID?
     @State private var readingAudio = false
     @State private var editingTempo = false
+    @State private var tempoDrag: (tick: Int, value: Int)?
+    @State private var showsTempo = false
     @State private var editingStem = false
     @State private var renamingTrack = false
     @State private var trackTitle = ""
@@ -300,6 +303,7 @@ struct MIDIEditorView: View {
         arrangementStart = 0
         zoomRecall = nil
         showsChords = !song.chords.isEmpty
+        showsTempo = !song.tempoEvents.isEmpty
         flashbacks.removeAll()
         workspace.replaceProject(song)
         activate(song.active)
@@ -407,6 +411,7 @@ struct MIDIEditorView: View {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         do {
+            tempoImportNotice = nil
             let imported = try MIDIComposition.readMIDI(Data(contentsOf: url))
             if !transport.isPlaying {
                 transport.stop()
@@ -415,15 +420,19 @@ struct MIDIEditorView: View {
                 arrangementStart = 0
                 zoomRecall = nil
             }
-            if !transport.isPlaying && composition.keyChanges.isEmpty && composition.chords.isEmpty && composition.stems.isEmpty &&
+            if !transport.isPlaying && composition.tempoEvents.isEmpty && composition.keyChanges.isEmpty && composition.chords.isEmpty && composition.stems.isEmpty &&
                 composition.tracks.count == 1 && composition.notes.isEmpty && composition.current.controls.isEmpty {
                 flashbacks.removeAll()
                 regionSolo.reset()
                 composition = imported
+                showsTempo = !imported.tempoEvents.isEmpty
                 activate(0)
             } else {
                 let first = composition.tracks.count
                 try composition.appendMIDI(imported)
+                if imported.tempoEvents != composition.tempoEvents || imported.bpm != composition.bpm {
+                    tempoImportNotice = UUID()
+                }
                 activate(first)
             }
             isFocused = false
@@ -446,8 +455,7 @@ struct MIDIEditorView: View {
                     lowerPane.disabled(take != nil)
                 } else {
                     VSplitView {
-                        trackArea.frame(minHeight: showsLivePiano && pianoDocked ? 100 : 130,
-                                        idealHeight: 180, maxHeight: .infinity)
+                        trackArea.frame(minHeight: trackAreaMinimum, idealHeight: max(180, trackAreaMinimum), maxHeight: .infinity)
                         lowerPane.frame(minHeight: showsMixer ? (showsLivePiano && pianoDocked ? 240 : 330) : (showsLivePiano && pianoDocked ? 146 : 260))
                     }
                     .disabled(take != nil)
@@ -458,6 +466,15 @@ struct MIDIEditorView: View {
                           mix: monitorState.previewMix, input: $inputNotes,
                           canStep: !transport.isPlaying && take == nil && !rendering,
                           insert: insertStep, tie: tieStep, receive: capture, dismiss: closeKeyboard)
+            if let notice = tempoImportNotice {
+                Label("MIDI tracks added using the current project tempo.", systemImage: "info.circle")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+                    .task(id: notice) {
+                        try? await Task.sleep(for: .seconds(5))
+                        if !Task.isCancelled && notice == tempoImportNotice { tempoImportNotice = nil }
+                    }
+            }
             if let errorMessage {
                 Label(errorMessage, systemImage: "exclamationmark.circle")
                     .foregroundStyle(.red)
@@ -489,6 +506,7 @@ struct MIDIEditorView: View {
             restoreDraft()
             midiInput.start()
             showsChords = !composition.chords.isEmpty
+            showsTempo = !composition.tempoEvents.isEmpty
             activate(composition.active)
         }
         .onChange(of: workspace.restoration) { _, _ in
@@ -647,13 +665,13 @@ struct MIDIEditorView: View {
                 if showsVelocity, let kind = laneParameter.controller {
                     MIDIControllerLane(song: $workspace.composition, parameter: $laneParameter, kind: kind,
                                        beatWidth: beatWidth, scrollX: scrollX,
-                                       playhead: transport.position / composition.duration * gridWidth,
+                                       playhead: playheadFraction * gridWidth,
                                        recording: take?.controls ?? [], editing: editVelocity)
                         .id(kind)
                 } else if showsVelocity {
                     MIDIVelocityLane(song: $workspace.composition, parameter: $laneParameter, scope: rollScope, selected: selectedNotes,
                                      beatWidth: beatWidth, scrollX: scrollX,
-                                     playhead: transport.position / composition.duration * gridWidth,
+                                     playhead: playheadFraction * gridWidth,
                                      trackColor: rollColor, editing: editVelocity)
                 }
                 statusBar
@@ -1032,20 +1050,8 @@ struct MIDIEditorView: View {
             .frame(width: 82, alignment: .leading)
             .foregroundStyle(take == nil ? accent : Color.red)
             Divider().frame(height: 28)
-            TempoControl(bpm: Binding(get: { composition.bpm }, set: { tempo in
-                guard tempo != composition.bpm else { return }
-                let required = composition.requiredBars(at: tempo)
-                guard required <= 1024 else { errorMessage = AudioStem.Failure.tooLong.localizedDescription; return }
-                var song = composition
-                song.bpm = tempo
-                song.bars = max(song.bars, required)
-                composition = song
-            })) { started in
-                editingTempo = started
-                workspace.editing(started)
-                if !started { checkpoint() }
-            }
-            .disabled(take != nil || rendering)
+            tempoControl
+                .disabled(take != nil || rendering)
             Divider().frame(height: 28)
             meterMenu
             Divider().frame(height: 28)
@@ -1076,8 +1082,53 @@ struct MIDIEditorView: View {
         return String(format: "%03d . %d", beat / meter.numerator + 1, beat % meter.numerator + 1)
     }
 
+    private var tempoControl: some View {
+        let cursor = min(composition.endTick - 1, transport.tick(bpm: composition.bpm))
+        let point = composition.tempoEvents.last { $0.tick <= cursor }
+        let tick = point?.tick ?? 0
+        let value = point?.bpm ?? composition.bpm
+        return TempoControl(bpm: Binding(get: { tempoDrag?.value ?? value }, set: { next in
+            if tempoDrag != nil { tempoDrag?.value = next }
+            else { changeTempo(next, at: tick) }
+        })) { started in
+            if started && !composition.tempoEvents.isEmpty { tempoDrag = (tick, value) }
+            if !started, let drag = tempoDrag {
+                tempoDrag = nil
+                changeTempo(drag.value, at: drag.tick)
+            }
+            editTempo(started)
+        }
+        .contextMenu {
+            Button(showsTempo ? "Hide Tempo Track" : "Show Tempo Track") { showsTempo.toggle() }
+            Button("Add Tempo Point at Playhead") {
+                showsTempo = true
+                composition.copyTempoPoint(from: tick, to: cursor)
+            }.disabled(cursor <= tick)
+            Button("Delete Current Tempo Point") { changeTempo(nil, at: tick) }.disabled(tick == 0)
+        }
+    }
+
+    private func editTempo(_ started: Bool) {
+        editingTempo = started
+        workspace.editing(started)
+        if !started { checkpoint() }
+    }
+
+    private func changeTempo(_ value: Int?, at tick: Int) {
+        var song = composition
+        guard song.setTempo(value, at: tick) else {
+            errorMessage = AudioStem.Failure.tooLong.localizedDescription
+            return
+        }
+        composition = song
+    }
+
+    private var playheadFraction: Double {
+        Double(transport.tick(bpm: composition.bpm)) / Double(composition.endTick)
+    }
+
     private var playheadBar: Double {
-        transport.position / composition.duration * Double(composition.bars)
+        playheadFraction * Double(composition.bars)
     }
 
     private func navigate(_ view: ArrangementViewport) {
@@ -1129,12 +1180,23 @@ struct MIDIEditorView: View {
         return true
     }
 
+    private var trackAreaMinimum: CGFloat {
+        let base: CGFloat = showsLivePiano && pianoDocked ? 100 : 130
+        return base + (showsTempo ? 78 : 0) + (showsChords ? 42 : 0)
+    }
+
     private var trackArea: some View {
         GeometryReader { proxy in
             let view = ArrangementViewport(bars: composition.bars, width: proxy.size.width - 185,
                                            zoom: arrangementZoom, start: arrangementStart, meter: composition.meter)
             VStack(spacing: 0) {
                 arrangementRuler(view)
+                if showsTempo {
+                    TempoTrackView(song: $workspace.composition, view: view,
+                                   step: arrangementSnap.step(barWidth: view.barWidth, division: snapTicks, meter: view.meter),
+                                   playhead: transport.tick(bpm: composition.bpm), editing: editTempo)
+                        .disabled(take != nil || rendering)
+                }
                 if showsChords {
                     chordLane(view)
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { chordFrame = $0 }
@@ -1385,7 +1447,12 @@ struct MIDIEditorView: View {
                 .accessibilityLabel("Chord Track")
                 .accessibilityValue(showsChords ? "On" : "Off")
                 .help("Show Chord Track (G when the keyboard is closed)")
-                Text("Tracks").font(.caption.bold()).fixedSize()
+                Button { showsTempo.toggle() } label: { Image(systemName: "metronome") }
+                    .keyboardShortcut("t", modifiers: [.option, .command])
+                    .tint(showsTempo ? .cyan : nil)
+                    .accessibilityLabel("Tempo Track")
+                    .accessibilityValue(showsTempo ? "On" : "Off")
+                    .help("Show Tempo Track (⌥⌘T)")
                 Spacer(minLength: 0)
                 Button { zoomSelection(view) } label: {
                     Image(systemName: "magnifyingglass").foregroundStyle(zoomRecall == nil ? Color.secondary : accent)
@@ -2468,7 +2535,7 @@ struct MIDIEditorView: View {
                                   width: xPosition(for: range.count), height: size.height)
                 context.fill(Path(band), with: .color((cycle == nil ? accent : .yellow).opacity(0.35)))
             }
-            drawPlayhead(in: &context, x: transport.position / composition.duration * gridWidth - scrollX,
+            drawPlayhead(in: &context, x: playheadFraction * gridWidth - scrollX,
                          height: size.height, ruler: size.height)
         }
         .contentShape(Rectangle())
@@ -2852,7 +2919,7 @@ struct MIDIEditorView: View {
             context.stroke(outline, with: .color(accent),
                            style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
         }
-        drawPlayhead(in: &context, x: transport.position / composition.duration * gridWidth,
+        drawPlayhead(in: &context, x: playheadFraction * gridWidth,
                      height: gridHeight, ruler: 0)
     }
 
@@ -3686,11 +3753,12 @@ struct MIDIEditorView: View {
     private func recallPerformance() {
         let source = composition.current.id
         guard canRecall, let buffer = flashbacks[source] else { return }
-        let passes = buffer.passes(now: ProcessInfo.processInfo.systemUptime,
-                                   tick: transport.performanceTick(bpm: composition.bpm),
-                                   playhead: transport.tick(bpm: composition.bpm), timed: timedFlashback)
+        let (passes, controls) = buffer.recall(now: ProcessInfo.processInfo.systemUptime,
+                                               tick: transport.performanceTick(bpm: composition.bpm),
+                                               playhead: transport.tick(bpm: composition.bpm), timed: timedFlashback,
+                                               tempoMap: composition.tempoMap)
         var song = composition
-        guard let region = song.insertFlashback(passes, controls: buffer.controlPasses(for: passes)) else {
+        guard let region = song.insertFlashback(passes, controls: controls) else {
             errorMessage = "The performance does not fit. Move the playhead earlier and try again."
             return
         }
@@ -3938,7 +4006,7 @@ private struct TempoEntry: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Project Tempo").font(.headline)
+            Text("Tempo").font(.headline)
             HStack {
                 TextField("4–999", text: $text).focused($focused).accessibilityLabel("Beats per minute")
                 Text("BPM").foregroundStyle(.secondary)
