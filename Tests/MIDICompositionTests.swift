@@ -577,3 +577,17 @@ extension MIDICompositionTests {
         XCTAssertEqual(restored.notes.sorted { $0.pitch < $1.pitch }.map(\.velocity), [1, 64, 100, 127, 96])
     }
 }
+
+extension MIDICompositionTests {
+    func testRulerSnapsBothDirectionsAndKeepsSharedEdgesInTheIntendedRegion() throws {
+        let track = MIDITrack(regionLayout: [MIDIRegion(start: 0, bars: 1), MIDIRegion(start: 1, bars: 1)])
+        XCTAssertEqual(track.snappedSelection(from: 0.44, to: 8.11, step: 120)?.ticks, 0..<960)
+        XCTAssertEqual(track.snappedSelection(from: 8.11, to: 0.44, step: 120)?.ticks, 0..<960)
+        XCTAssertEqual(track.snappedSelection(from: 16, to: 8, step: 120)?.ticks, 960..<1920)
+        XCTAssertEqual(track.snappedSelection(from: 16, to: 20, step: 120)?.ticks, 1920..<2400)
+        XCTAssertEqual(track.snappedSelection(from: 12, to: 24, step: 120)?.ticks, 1440..<1920)
+        XCTAssertEqual(track.snappedSelection(from: 0.1, to: 2.9, step: 160)?.ticks, 0..<480)
+        XCTAssertEqual(track.snappedSelection(from: 4.1, to: 4.3, step: 30)?.ticks, 120..<150)
+        XCTAssertNil(track.snappedSelection(from: 40, to: 45, step: 120))
+    }
+}

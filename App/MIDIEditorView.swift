@@ -8,8 +8,8 @@ struct MIDIEditorView: View {
     private static let rulerHeight = 28.0
     private static let arrangementRulerHeight = 30.0
     private static let arrangementLaneHeight = 76.0
-    @State private var lowestPitch = 48
-    @State private var highestPitch = 84
+    private let lowestPitch = 0
+    private let highestPitch = 127
     @State private var cycle: Range<Int>?
     @State private var recordingTrack: MIDITrack?
     @State private var take: MIDITake?
@@ -65,7 +65,7 @@ struct MIDIEditorView: View {
 
     private var gridWidth: Double { Double(composition.bars * 4) * beatWidth }
     private var gridHeight: Double {
-        Self.rulerHeight + Double(highestPitch - lowestPitch + 1) * rowHeight
+        Double(highestPitch - lowestPitch + 1) * rowHeight
     }
     private var selectedIndex: Int? {
         guard selectedNotes.count == 1 else { return nil }
@@ -105,8 +105,6 @@ struct MIDIEditorView: View {
         selectedRegionRange = nil
         regionSelected = false
         drag = nil
-        lowestPitch = min(48, composition.notes.map(\.pitch).min() ?? 48)
-        highestPitch = max(84, composition.notes.map(\.pitch).max() ?? 84)
     }
 
     private var projectActions: ProjectActions {
@@ -856,7 +854,6 @@ struct MIDIEditorView: View {
                     ForEach(ChordQuality.allCases, id: \.self) { quality in
                         Button("\(noteName(root.pitch))  \(quality.rawValue)") {
                             selectedNotes = composition.buildChord(from: root, quality: quality)
-                            highestPitch = max(highestPitch, composition.notes.map(\.pitch).max() ?? 84)
                             previewSelection()
                         }
                         .disabled(root.pitch + (quality.intervals.last ?? 0) > 127)
@@ -923,6 +920,11 @@ struct MIDIEditorView: View {
                 Text("1/4").tag(480)
                 Text("1/8").tag(240)
                 Text("1/16").tag(120)
+                Text("1/32").tag(60)
+                Text("1/64").tag(30)
+                Text("1/4T").tag(320)
+                Text("1/8T").tag(160)
+                Text("1/16T").tag(80)
             }
             .labelsHidden()
             .frame(width: 67)
@@ -952,7 +954,87 @@ struct MIDIEditorView: View {
         composition.quantize(selectedNotes, step: snapTicks)
     }
 
+    private var centerPitch: Int {
+        let pitches = composition.notes.filter { selectedNotes.isEmpty || selectedNotes.contains($0.id) }.map(\.pitch)
+        if let low = pitches.min(), let high = pitches.max() { return (low + high) / 2 }
+        if composition.current.drums { return 42 }
+        return (32...39).contains(composition.current.program) ? 40 : 60
+    }
+
     private var pianoRoll: some View {
+        ScrollViewReader { proxy in
+            VStack(spacing: 0) {
+                HStack(spacing: 0) {
+                    Button {
+                        proxy.scrollTo(centerPitch, anchor: .center)
+                    } label: {
+                        Image(systemName: "scope").frame(width: 52, height: Self.rulerHeight)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Center Pitch")
+                    .help("Center on selected notes or the current instrument")
+                    timeRuler
+                }
+                .frame(height: Self.rulerHeight)
+                .background(panel)
+                pitchGrid
+            }
+            .onAppear { proxy.scrollTo(centerPitch, anchor: .center) }
+            .onChange(of: composition.current.id) { _, _ in proxy.scrollTo(centerPitch, anchor: .center) }
+            .onChange(of: composition.current.instrument) { _, _ in proxy.scrollTo(centerPitch, anchor: .center) }
+            .onChange(of: rowHeight) { _, _ in proxy.scrollTo(centerPitch, anchor: .center) }
+        }
+    }
+
+    private var timeRuler: some View {
+        Canvas { context, size in
+            let first = max(0, Int(scrollX / beatWidth))
+            let last = min(composition.bars * 4, Int(ceil((scrollX + size.width) / beatWidth)))
+            if last >= first {
+                for beat in first...last {
+                    let x = Double(beat) * beatWidth - scrollX
+                    let isBar = beat.isMultiple(of: 4)
+                    let tick = CGRect(x: x, y: isBar ? 0 : 20, width: 1, height: size.height)
+                    context.fill(Path(tick), with: .color(.white.opacity(isBar ? 0.35 : 0.2)))
+                    if isBar && beat < composition.bars * 4 {
+                        let label = Text("\(beat / 4 + 1)").font(.system(size: 10, design: .monospaced))
+                        context.draw(label.foregroundColor(.white.opacity(0.85)),
+                                     at: CGPoint(x: x + 7, y: 13), anchor: .leading)
+                    }
+                }
+            }
+            let active = CGRect(x: xPosition(for: regionTicks.lowerBound) - scrollX, y: size.height - 2,
+                                width: xPosition(for: regionTicks.count), height: 2)
+            context.fill(Path(active), with: .color(accent))
+            if let range = cycle ?? selectedRegionRange {
+                let band = CGRect(x: xPosition(for: range.lowerBound) - scrollX, y: 0,
+                                  width: xPosition(for: range.count), height: size.height)
+                context.fill(Path(band), with: .color((cycle == nil ? accent : .yellow).opacity(0.35)))
+            }
+            drawPlayhead(in: &context, x: transport.position / composition.duration * gridWidth - scrollX,
+                         height: size.height, ruler: size.height)
+        }
+        .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                guard abs(value.translation.width) >= 3 else { return }
+                selectRegionTime(from: value.startLocation.x + scrollX, to: value.location.x + scrollX)
+            }
+            .onEnded { value in
+                let end = value.location.x + scrollX
+                if abs(value.translation.width) < 3 {
+                    let step = Int(floor(end / xPosition(for: snapTicks)))
+                    seek(to: step * snapTicks)
+                } else {
+                    selectRegionTime(from: value.startLocation.x + scrollX, to: end)
+                }
+            })
+        .contextMenu { noteExportMenu }
+        .accessibilityLabel("Piano Roll Ruler")
+        .help("Click to seek · Drag to select time · Right-click to export")
+    }
+
+    private var pitchGrid: some View {
         ScrollView(.vertical) {
             HStack(alignment: .top, spacing: 0) {
                 pitchLabels
@@ -964,21 +1046,7 @@ struct MIDIEditorView: View {
                         } action: { offset in scrollX = offset }
                         .contentShape(Rectangle())
                         .gesture(noteGesture)
-                        .contextMenu {
-                            let range = selectedRegionRange
-                            let section = range.flatMap { composition.excerpt(in: $0) }
-                            Button("Export Selected Range as MIDI…") {
-                                if let section, let range {
-                                    exportMIDI(section, filename: "Resona MIDI Section", endTick: range.count)
-                                }
-                            }
-                            .disabled(section == nil || rendering)
-                            let excerpt = selectedNoteExcerpt
-                            Button("Export Selected Notes as MIDI…") {
-                                if let excerpt { exportMIDI(excerpt, filename: "Resona MIDI Notes") }
-                            }
-                            .disabled(excerpt == nil || rendering)
-                        }
+                        .contextMenu { noteExportMenu }
                         .overlay {
                             if composition.notes.isEmpty {
                                 Text("Click the grid to add your first note")
@@ -993,6 +1061,23 @@ struct MIDIEditorView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(red: 0.105, green: 0.11, blue: 0.12))
+    }
+
+    @ViewBuilder
+    private var noteExportMenu: some View {
+        let range = selectedRegionRange
+        let section = range.flatMap { composition.excerpt(in: $0) }
+        Button("Export Selected Range as MIDI…") {
+            if let section, let range {
+                exportMIDI(section, filename: "Resona MIDI Section", endTick: range.count)
+            }
+        }
+        .disabled(section == nil || rendering)
+        let excerpt = selectedNoteExcerpt
+        Button("Export Selected Notes as MIDI…") {
+            if let excerpt { exportMIDI(excerpt, filename: "Resona MIDI Notes") }
+        }
+        .disabled(excerpt == nil || rendering)
     }
 
     private var statusBar: some View {
@@ -1049,11 +1134,6 @@ struct MIDIEditorView: View {
 
     private var pitchLabels: some View {
         VStack(spacing: 0) {
-            Text("KEY")
-                .font(.system(size: 9, weight: .bold))
-                .foregroundStyle(.white.opacity(0.5))
-                .frame(width: 52, height: Self.rulerHeight)
-                .background(panel)
             ForEach((lowestPitch...highestPitch).reversed(), id: \.self) { pitch in
                 ZStack(alignment: .trailing) {
                     Rectangle().fill(Color(red: 0.86, green: 0.87, blue: 0.88))
@@ -1073,6 +1153,7 @@ struct MIDIEditorView: View {
                 }
                 .frame(width: 52, height: rowHeight)
                 .accessibilityElement(children: .ignore)
+                .id(pitch)
                 .accessibilityLabel("Play \(noteName(pitch))")
                 .accessibilityAddTraits(.isButton)
                 .accessibilityAction { previewKey(pitch, held: false) }
@@ -1084,7 +1165,7 @@ struct MIDIEditorView: View {
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 0)
             .onChanged { value in
-                let row = Int(floor((value.location.y - Self.rulerHeight) / rowHeight))
+                let row = Int(floor(value.location.y / rowHeight))
                 guard (0...(highestPitch - lowestPitch)).contains(row) else { preview.stop(); return }
                 let pitch = highestPitch - row
                 if !preview.pitches.contains(pitch) { previewKey(pitch, held: true) }
@@ -1095,10 +1176,8 @@ struct MIDIEditorView: View {
     private func drawGrid(in context: inout GraphicsContext) {
         context.fill(Path(CGRect(x: 0, y: 0, width: gridWidth, height: gridHeight)),
                      with: .color(Color(red: 0.105, green: 0.11, blue: 0.12)))
-        context.fill(Path(CGRect(x: 0, y: 0, width: gridWidth, height: Self.rulerHeight)),
-                     with: .color(panel))
         for pitch in lowestPitch...highestPitch {
-            let y = Self.rulerHeight + Double(highestPitch - pitch) * rowHeight
+            let y = Double(highestPitch - pitch) * rowHeight
             let rectangle = CGRect(x: 0, y: y, width: gridWidth, height: rowHeight)
             if [1, 3, 6, 8, 10].contains(pitch % 12) {
                 context.fill(Path(rectangle), with: .color(.black.opacity(0.22)))
@@ -1108,21 +1187,15 @@ struct MIDIEditorView: View {
             context.stroke(Path(CGRect(x: 0, y: y, width: gridWidth, height: 0.5)),
                            with: .color(.white.opacity(0.08)))
         }
-        let stepsPerBeat = MIDIComposition.ticksPerBeat / snapTicks
+        let stepsPerBeat = snapTicks == 320 ? 3 : MIDIComposition.ticksPerBeat / snapTicks
         for step in 0...(composition.bars * 4 * stepsPerBeat) {
             let x = Double(step) / Double(stepsPerBeat) * beatWidth
             let isBar = step.isMultiple(of: stepsPerBeat * 4)
             let isBeat = step.isMultiple(of: stepsPerBeat)
-            let strength = isBar ? 0.4 : (isBeat ? 0.18 : 0.07)
-            context.stroke(Path(CGRect(x: x, y: Self.rulerHeight, width: 0.5,
-                                       height: gridHeight - Self.rulerHeight)),
+            let strength = isBar ? 0.4 : (isBeat ? 0.18 : (snapTicks == 320 && !step.isMultiple(of: 2) ? 0 : 0.07))
+            context.stroke(Path(CGRect(x: x, y: 0, width: 0.5,
+                                       height: gridHeight)),
                            with: .color(.white.opacity(strength)))
-            if isBar && step < composition.bars * 4 * stepsPerBeat {
-                let label = Text("\(step / (stepsPerBeat * 4) + 1)")
-                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    .foregroundColor(.white.opacity(0.72))
-                context.draw(label, at: CGPoint(x: x + 7, y: 13), anchor: .leading)
-            }
         }
         for note in composition.notes {
             var rectangle = noteRect(note).insetBy(dx: 0, dy: 2)
@@ -1151,12 +1224,6 @@ struct MIDIEditorView: View {
         context.fill(Path(CGRect(x: 0, y: 0, width: regionX, height: gridHeight)), with: .color(.black.opacity(0.22)))
         context.fill(Path(CGRect(x: endX, y: 0, width: max(0, gridWidth - endX), height: gridHeight)),
                      with: .color(.black.opacity(0.22)))
-        context.fill(Path(CGRect(x: regionX, y: 0, width: endX - regionX, height: 2)), with: .color(accent.opacity(0.65)))
-        if let cycle {
-            let band = CGRect(x: xPosition(for: cycle.lowerBound), y: 0,
-                              width: xPosition(for: cycle.count), height: Self.rulerHeight)
-            context.fill(Path(band), with: .color(.yellow.opacity(0.35)))
-        }
         if let range = selectedRegionRange {
             let x = xPosition(for: range.lowerBound)
             let width = xPosition(for: range.count)
@@ -1171,16 +1238,12 @@ struct MIDIEditorView: View {
                            style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
         }
         drawPlayhead(in: &context, x: transport.position / composition.duration * gridWidth,
-                     height: gridHeight, ruler: Self.rulerHeight)
+                     height: gridHeight, ruler: 0)
     }
 
     private var noteGesture: some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { value in
-                if value.startLocation.y < Self.rulerHeight {
-                    selectRegionTime(from: value.startLocation.x, to: value.location.x)
-                    return
-                }
                 if drag == nil {
                     if editorTool == .select, note(at: value.startLocation) == nil {
                         updateNoteSelection(from: value.startLocation, to: value.location)
@@ -1203,14 +1266,7 @@ struct MIDIEditorView: View {
                 }
             }
             .onEnded { value in
-                if value.startLocation.y < Self.rulerHeight {
-                    if abs(value.translation.width) < 3 {
-                        let step = Int((value.location.x / xPosition(for: snapTicks)).rounded(.down))
-                        seek(to: step * snapTicks)
-                    } else {
-                        selectRegionTime(from: value.startLocation.x, to: value.location.x)
-                    }
-                } else if editorTool == .select && drag == nil {
+                if editorTool == .select && drag == nil {
                     updateNoteSelection(from: value.startLocation, to: value.location)
                 }
                 selectionBox = nil
@@ -1228,26 +1284,21 @@ struct MIDIEditorView: View {
     private func selectRegionTime(from start: Double, to end: Double) {
         selectedBars = nil
         selectedNotes.removeAll()
-        regionSelected = true
-        let stepWidth = xPosition(for: snapTicks)
-        let first = Int((start / stepWidth).rounded(.down))
-        guard let block = composition.current.regions.first(where: { $0.ticks.contains(first * snapTicks) }) else {
-            selectedRegionRange = nil
-            return
-        }
-        focusedRegionID = block.id
-        let last = min(block.ticks.upperBound / snapTicks - 1,
-                       max(block.ticks.lowerBound / snapTicks, Int((end / stepWidth).rounded(.down))))
-        selectedRegionRange = (min(first, last) * snapTicks)..<((max(first, last) + 1) * snapTicks)
+        let width = xPosition(for: snapTicks)
+        let selection = composition.current.snappedSelection(from: start / width, to: end / width,
+                                                              step: snapTicks)
+        regionSelected = selection != nil
+        selectedRegionRange = selection?.ticks
+        focusedRegionID = selection?.id
     }
 
     private func updateNoteSelection(from start: CGPoint, to end: CGPoint) {
-        guard start.y >= Self.rulerHeight else { return }
+        guard start.y >= 0 else { return }
         selectedBars = nil
         selectedRegionRange = nil
         regionSelected = false
         let width = abs(end.x - start.x)
-        let endY = max(Self.rulerHeight, end.y)
+        let endY = max(0, end.y)
         let height = abs(endY - start.y)
         if max(width, height) < 3 {
             selectedNotes = note(at: start).map { [$0.id] } ?? []
@@ -1264,7 +1315,7 @@ struct MIDIEditorView: View {
     }
 
     private func beginDrag(at point: CGPoint) {
-        guard point.y >= Self.rulerHeight else { return }
+        guard point.y >= 0 else { return }
         selectedBars = nil
         selectedRegionRange = nil
         regionSelected = false
@@ -1278,7 +1329,7 @@ struct MIDIEditorView: View {
                             resizing: point.x >= rect.maxX - min(8, rect.width / 3))
         } else {
             let pitch = max(lowestPitch, min(highestPitch,
-                highestPitch - Int((point.y - Self.rulerHeight) / rowHeight)))
+                highestPitch - Int(point.y / rowHeight)))
             let maxStep = composition.bars * 4 * MIDIComposition.ticksPerBeat / snapTicks - 1
             let step = max(0, min(maxStep, Int(point.x / beatWidth *
                 Double(MIDIComposition.ticksPerBeat) / Double(snapTicks))))
@@ -1294,7 +1345,7 @@ struct MIDIEditorView: View {
 
     private func noteRect(_ note: MIDINote) -> CGRect {
         CGRect(x: Double(note.startTick) / Double(MIDIComposition.ticksPerBeat) * beatWidth,
-               y: Self.rulerHeight + Double(highestPitch - note.pitch) * rowHeight,
+               y: Double(highestPitch - note.pitch) * rowHeight,
                width: Double(note.durationTicks) / Double(MIDIComposition.ticksPerBeat) * beatWidth,
                height: rowHeight)
     }
@@ -1323,10 +1374,6 @@ struct MIDIEditorView: View {
     private func capture(_ event: MIDITake.Event) {
         guard take != nil else { return }
         take?.receive(event, at: transport.tick(bpm: composition.bpm))
-        if case let .press(pitch, _) = event {
-            lowestPitch = min(lowestPitch, pitch)
-            highestPitch = max(highestPitch, pitch)
-        }
     }
 
     private func seek(to tick: Int) {

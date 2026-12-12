@@ -176,3 +176,17 @@ extension MIDIComposition {
 private extension MIDITrack {
     var isPlaceholder: Bool { notes.isEmpty && regionLayout == nil && regionBars == nil }
 }
+
+extension MIDITrack {
+    func snappedSelection(from start: Double, to end: Double, step: Int) -> (id: UUID, ticks: Range<Int>)? {
+        guard step > 0, start != end else { return nil }
+        let first = Int(start.rounded()) * step
+        let last = Int(end.rounded()) * step
+        // At a shared edge the drag direction determines which region owns the selection.
+        let anchor = first == last ? Int(floor(start)) * step : (end < start ? first - 1 : first)
+        guard let region = regions.first(where: { $0.ticks.contains(anchor) }) else { return nil }
+        let range = first == last ? anchor..<(anchor + step) : min(first, last)..<max(first, last)
+        let clipped = range.clamped(to: region.ticks)
+        return clipped.isEmpty ? nil : (region.id, clipped)
+    }
+}
