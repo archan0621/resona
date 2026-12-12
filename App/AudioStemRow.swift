@@ -3,7 +3,7 @@ import SwiftUI
 struct AudioStemRow: View {
     @Binding var stem: AudioStem
     let number: Int
-    let bpm: Int
+    let tempoMap: MIDITempoMap
     let view: ArrangementViewport
     let height: Double
     let step: Int
@@ -22,7 +22,7 @@ struct AudioStemRow: View {
     @State private var dragStart: AudioRegion?
     @State private var edit = AudioRegion.Edit.move
     private let blue = Color(red: 0.24, green: 0.65, blue: 1)
-    private var scale: Double { stem.framesPerTick(bpm) }
+    private var grid: AudioFrameGrid { AudioFrameGrid(rate: stem.rate, tempoMap: tempoMap) }
 
     private func position(_ part: AudioRegion) -> String {
         let length = String(format: "%.3f s", Double(part.visibleFrames) / stem.rate)
@@ -78,7 +78,7 @@ struct AudioStemRow: View {
 
     private func region(_ part: AudioRegion) -> some View {
         let left = view.xForTick(part.startTick)
-        let width = view.tickWidth(part.duration(scale))
+        let width = view.tickWidth(part.duration(grid))
         let rect = CGRect(x: left, y: 8, width: width, height: height - 16)
         let visible = rect.intersection(CGRect(x: 0, y: 0, width: view.width, height: height))
         return Canvas { context, _ in
@@ -111,7 +111,7 @@ struct AudioStemRow: View {
                     return
                 }
                 let delta = view.tickDelta(value.translation.width, step: step)
-                stem.regions[index] = start.edited(edit, by: delta, scale: scale, frames: stem.frames,
+                stem.regions[index] = start.edited(edit, by: delta, grid: grid, frames: stem.frames,
                                                    bars: view.bars, minimum: step, meter: view.meter)
             }
             .onEnded { _ in
@@ -126,7 +126,7 @@ struct AudioStemRow: View {
             Button("Analyze Chords & Key…") { analyze(part) }
             Divider()
             Button("Split at Playhead    ⌘T") { perform(part.id, .split(playhead)) }
-                .disabled(playhead <= part.startTick || playhead >= part.startTick + part.duration(scale))
+                .disabled(playhead <= part.startTick || playhead >= part.startTick + part.duration(grid))
             Button("Repeat Region    ⌘R") { perform(part.id, .duplicate) }
             Button("Restore Full Audio") { perform(part.id, .restore) }
                 .disabled(part.firstFrame == 0 && part.endFrame == stem.frames)
@@ -159,12 +159,19 @@ struct AudioStemRow: View {
         }
         let center = rect.midY + 7
         let framesPerPeak = Double((stem.frames + 4095) / 4096)
-        let binOffset = Double(part.firstFrame) / framesPerPeak
-        let scale = Double(part.visibleFrames) / framesPerPeak / rect.width
+        let mapping = grid
+        let offset = Double(part.firstFrame) - mapping.frames(at: Double(part.startTick))
+        func bin(_ x: Double) -> Double {
+            let tick = view.position(x) * Double(view.meter.barTicks)
+            let frame = offset + mapping.frames(at: tick)
+            return min(Double(part.endFrame), max(Double(part.firstFrame), frame)) / framesPerPeak
+        }
         var waveform = Path()
+        var previous = bin(visible.minX)
         for x in stride(from: visible.minX, to: visible.maxX, by: 1) {
-            let first = max(0, Int(binOffset + (x - rect.minX) * scale))
-            let end = min(stem.peaks.count, Int(ceil(binOffset + (x + 1 - rect.minX) * scale)))
+            let first = Int(previous)
+            previous = bin(x + 1)
+            let end = min(stem.peaks.count, Int(ceil(previous)))
             guard first < end else { continue }
             let peak = Double(stem.peaks[first..<end].max() ?? 0) / 255
             let amplitude = max(0.5, peak * (rect.height - 22) / 2)
@@ -193,7 +200,7 @@ struct AudioStemRow: View {
         if stem.regions.isEmpty {
             Button("Restore Full Audio") {
                 stem.regions = [AudioRegion(startTick: 0, firstFrame: 0, endFrame: stem.frames)]
-            }.disabled(Double(stem.frames) / scale > Double(view.bars * view.meter.barTicks))
+            }.disabled(stem.frames > grid.frame(at: view.bars * view.meter.barTicks))
         }
         Button("Center Pan") { stem.pan = 0 }
         Button("Relink Audio File…", action: relink)

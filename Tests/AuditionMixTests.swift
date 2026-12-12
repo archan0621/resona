@@ -659,3 +659,83 @@ extension ArrangementMeterTests {
         XCTAssertEqual(song, looped)
     }
 }
+
+extension AuditionMixTests {
+    func testTempoMapStemEditsPreserveSourceFramesAcrossChange() throws {
+        var song = MIDIComposition(bpm: 120, bars: 1)
+        song.tempoEvents = [MIDITempoPoint(tick: 480, bpm: 60)]
+        let stem = try AudioStem.read(wav(sample: 0.125), at: 240)
+        let part = try XCTUnwrap(stem.regions.first)
+        let grid = AudioFrameGrid(rate: stem.rate, tempoMap: song.tempoMap)
+        XCTAssertEqual(part.duration(grid), 360)
+        XCTAssertEqual(part.frame(at: 480, grid: grid), 12_000)
+        XCTAssertEqual(part.frame(at: 540, grid: grid), 18_000)
+        let left = part.edited(.left, by: 300, grid: grid, frames: stem.frames, bars: 1, minimum: 60)
+        XCTAssertEqual(left.startTick, 540)
+        XCTAssertEqual(left.firstFrame, 18_000)
+        XCTAssertEqual(left.duration(grid), 60)
+        let right = part.edited(.right, by: -60, grid: grid, frames: stem.frames, bars: 1, minimum: 60)
+        XCTAssertEqual(right.endFrame, 18_000)
+        let moved = part.edited(.move, by: 2000, grid: grid, frames: stem.frames, bars: 1, minimum: 60)
+        XCTAssertEqual(moved.startTick, 1680)
+        XCTAssertEqual(moved.duration(grid), 240)
+
+        try song.addStems([stem])
+        let tail = try XCTUnwrap(song.editAudio(part.id, .split(540)))
+        XCTAssertEqual(song.stems[0].regions.map(\.firstFrame), [0, 18_000])
+        XCTAssertEqual(song.stems[0].playbackRegions(tempoMap: song.tempoMap), stem.regions)
+        try song.editAudio(part.id, .delete)
+        try song.editAudio(tail, .restore)
+        XCTAssertEqual(song.stems[0].regions[0].startTick, part.startTick)
+        try song.editAudio(tail, .duplicate)
+        XCTAssertEqual(song.stems[0].regions.last?.startTick, 600)
+        XCTAssertEqual(try MIDIProject.read(MIDIProject(song).data()).composition, song)
+    }
+
+    func testTempoMapStemPlaybackUsesMappedSeekCycleAndLeadIn() throws {
+        var song = MIDIComposition(bpm: 120, bars: 1)
+        song.tempoEvents = [MIDITempoPoint(tick: 480, bpm: 60)]
+        try song.addStems([AudioStem.read(wav(sample: 0.125), at: 240)])
+        let seek = try XCTUnwrap(StemPlayer.attach(to: AVAudioEngine(), song: song, origin: 540).first)
+        XCTAssertEqual(seek.offset, 18_000)
+        XCTAssertEqual(seek.count, 6_000)
+        let cycle = try XCTUnwrap(StemPlayer.attach(to: AVAudioEngine(), song: song, cycle: 0..<1440).first)
+        XCTAssertEqual(cycle.cycleFrames, 120_000)
+        let lead = try XCTUnwrap(StemPlayer.attach(to: AVAudioEngine(), song: song, origin: -240,
+                                                  elapsedTicks: 780).first)
+        XCTAssertEqual(lead.delay, 24_000)
+        XCTAssertTrue(try StemPlayer.attach(to: AVAudioEngine(), song: song, origin: -240,
+                                            elapsedTicks: 840).isEmpty)
+    }
+
+    func testTempoMapBoundsUseCandidateTempoAndLastEvent() throws {
+        var song = MIDIComposition(bpm: 120, bars: 1)
+        song.tempoEvents = [MIDITempoPoint(tick: 480, bpm: 240)]
+        let clip = AudioRegion(startTick: 0, firstFrame: 0, endFrame: 60_000)
+        let stem = AudioStem(name: "Test", bookmark: Data([1]), scoped: false, rate: 48_000,
+                             frames: 60_000, peaks: Data([0]), regions: [clip])
+        try song.addStems([stem])
+        XCTAssertEqual(song.requiredBars(at: 120), 1)
+        XCTAssertEqual(song.requiredBars(at: 240), 2)
+        song.tempoEvents.append(MIDITempoPoint(tick: 3840, bpm: 90))
+        XCTAssertEqual(song.requiredBars(at: 120), 3)
+    }
+
+    func testTempoMapBouncePositionsAudioWithoutStretchingIt() throws {
+        var song = MIDIComposition(bpm: 120, bars: 1)
+        song.tempoEvents = [MIDITempoPoint(tick: 480, bpm: 60)]
+        try song.addStems([AudioStem.read(wav(sample: 0.125), at: 720)])
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MIDITransport.renderWAV(song, to: url)
+        let file = try AVAudioFile(forReading: url)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: UInt32(file.length)))
+        try file.read(into: buffer)
+        let channel = try XCTUnwrap(buffer.floatChannelData)[0]
+        let samples = UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength))
+        let first = try XCTUnwrap(samples.firstIndex { abs($0) > 0.01 })
+        let last = try XCTUnwrap(samples.lastIndex { abs($0) > 0.01 })
+        XCTAssertEqual(first, 44_100, accuracy: 64)
+        XCTAssertEqual(last - first + 1, 22_050, accuracy: 128)
+    }
+}

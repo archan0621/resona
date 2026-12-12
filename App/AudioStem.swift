@@ -85,13 +85,19 @@ struct AudioStem: Codable, Equatable, Identifiable, Sendable {
     }
 
     func isValid(bpm: Int, bars: Int, meter: MIDIMeter = .common) -> Bool {
+        isValid(tempoMap: MIDITempoMap(bpm: bpm, events: []), bars: bars, meter: meter)
+    }
+
+    func isValid(tempoMap: MIDITempoMap, bars: Int, meter: MIDIMeter = .common) -> Bool {
         guard (1...Int64(UInt32.max)).contains(frames), (1...768000).contains(rate),
               !bookmark.isEmpty, (1...4096).contains(peaks.count),
               equalizer?.valid != false, (0...1).contains(volume), (-1...1).contains(pan),
               Set(regions.map(\.id)).count == regions.count else { return false }
+        let grid = AudioFrameGrid(rate: rate, tempoMap: tempoMap)
+        let limit = bars * meter.barTicks
         return regions.allSatisfy {
             $0.firstFrame >= 0 && $0.endFrame <= frames && $0.firstFrame < $0.endFrame &&
-            $0.startTick >= 0 && $0.startTick <= bars * meter.barTicks - $0.duration(framesPerTick(bpm))
+            (0..<limit).contains($0.startTick) && $0.startTick <= limit - $0.duration(grid)
         }
     }
 
@@ -101,11 +107,15 @@ struct AudioStem: Codable, Equatable, Identifiable, Sendable {
 
     // Keep one decoder and sample-rate converter across an unedited cut.
     func playbackRegions(bpm: Int) -> [AudioRegion] {
-        let scale = framesPerTick(bpm)
+        playbackRegions(tempoMap: MIDITempoMap(bpm: bpm, events: []))
+    }
+
+    func playbackRegions(tempoMap: MIDITempoMap) -> [AudioRegion] {
+        let grid = AudioFrameGrid(rate: rate, tempoMap: tempoMap)
         var result = [AudioRegion]()
         for region in regions.sorted(by: { $0.startTick < $1.startTick }) {
             if let last = result.last, last.endFrame == region.firstFrame,
-               last.frame(at: region.startTick, scale: scale) == region.firstFrame {
+               last.frame(at: region.startTick, grid: grid) == region.firstFrame {
                 result[result.count - 1].endFrame = region.endFrame
             } else {
                 result.append(region)
@@ -142,6 +152,42 @@ extension AudioStem {
     }
 }
 
+/// Convert musical positions to the source sample clock. Round absolute positions
+/// before subtracting so adjacent edits share the same cut frame.
+struct AudioFrameGrid {
+    private let rate: Double
+    private let tempoMap: MIDITempoMap?
+
+    init(rate: Double, tempoMap: MIDITempoMap) {
+        self.rate = rate
+        self.tempoMap = tempoMap
+    }
+
+    init(framesPerTick: Double) {
+        rate = framesPerTick
+        tempoMap = nil
+    }
+
+    func frames(at tick: Double) -> Double {
+        (tempoMap?.seconds(at: tick) ?? tick) * rate
+    }
+
+    func frame(at tick: Int) -> Int64 {
+        Int64(frames(at: Double(tick)).rounded())
+    }
+
+    func tick(at frame: Double) -> Double {
+        tempoMap?.tick(at: frame / rate) ?? frame / rate
+    }
+
+    // Allow for floating-point error at half-sample boundaries.
+    func firstTick(reaching target: Int64) -> Int {
+        let estimate = Int(ceil(tick(at: Double(target) - 0.5)))
+        if frame(at: estimate - 1) >= target { return estimate - 1 }
+        return frame(at: estimate) < target ? estimate + 1 : estimate
+    }
+}
+
 struct AudioRegion: Codable, Equatable, Identifiable, Sendable {
     var id = UUID()
     var startTick: Int
@@ -149,40 +195,49 @@ struct AudioRegion: Codable, Equatable, Identifiable, Sendable {
     var endFrame: Int64
     var visibleFrames: Int64 { endFrame - firstFrame }
 
-    func duration(_ scale: Double) -> Int {
-        let length = max(1, Int(ceil((Double(visibleFrames) - 0.5) / scale)))
-        guard startTick >= 0, startTick <= 1024 * MIDIMeter.maxBarTicks else { return length }
-        if length > 1, frame(at: startTick + length - 1, scale: scale) >= endFrame { return length - 1 }
-        return frame(at: startTick + length, scale: scale) < endFrame ? length + 1 : length
+    func duration(_ scale: Double) -> Int { duration(AudioFrameGrid(framesPerTick: scale)) }
+
+    func duration(_ grid: AudioFrameGrid) -> Int {
+        max(1, grid.firstTick(reaching: grid.frame(at: startTick) + visibleFrames) - startTick)
     }
 
-    func frame(at tick: Int, scale: Double) -> Int64 {
-        firstFrame + Int64((Double(tick) * scale).rounded()) - Int64((Double(startTick) * scale).rounded())
+    func frame(at tick: Int, grid: AudioFrameGrid) -> Int64 {
+        firstFrame + grid.frame(at: tick) - grid.frame(at: startTick)
+    }
+
+    func untrimmedStart(_ grid: AudioFrameGrid) -> Int {
+        max(0, Int(grid.tick(at: Double(grid.frame(at: startTick) - firstFrame)).rounded()))
     }
 
     enum Edit { case move, left, right }
 
     func edited(_ edit: Edit, by delta: Int, scale: Double, frames: Int64, bars: Int, minimum: Int,
                 meter: MIDIMeter = .common) -> Self {
+        edited(edit, by: delta, grid: AudioFrameGrid(framesPerTick: scale), frames: frames,
+               bars: bars, minimum: minimum, meter: meter)
+    }
+
+    func edited(_ edit: Edit, by delta: Int, grid: AudioFrameGrid, frames: Int64, bars: Int,
+                minimum: Int, meter: MIDIMeter = .common) -> Self {
         var result = self
         let limit = bars * meter.barTicks
-        let duration = duration(scale)
+        let duration = duration(grid)
         let keep = min(duration, max(1, minimum))
         switch edit {
         case .move:
-            guard duration <= limit else { return self }
-            result.startTick = min(limit - duration, max(0, startTick + delta))
+            let latestFrame = grid.frame(at: limit) - visibleFrames
+            guard latestFrame >= 0 else { return self }
+            let latestTick = grid.firstTick(reaching: latestFrame + 1) - 1
+            result.startTick = min(latestTick, max(0, startTick + delta))
         case .left:
-            let available = Int((Double(firstFrame) / scale).rounded())
-            let shift = min(duration - keep, max(-min(startTick, available), delta))
-            result.startTick += shift
-            result.firstFrame = max(0, frame(at: result.startTick, scale: scale))
+            result.startTick = min(startTick + duration - keep, max(untrimmedStart(grid), startTick + delta))
+            result.firstFrame = max(0, frame(at: result.startTick, grid: grid))
         case .right:
             let length = min(limit - startTick, max(keep, duration + delta))
             guard length != duration else { return self }
-            result.endFrame = min(frames, frame(at: startTick + length, scale: scale))
+            result.endFrame = min(frames, frame(at: startTick + length, grid: grid))
         }
-        guard result.firstFrame < result.endFrame, result.startTick + result.duration(scale) <= limit else { return self }
+        guard result.firstFrame < result.endFrame, result.startTick + result.duration(grid) <= limit else { return self }
         return result
     }
 }
@@ -195,11 +250,14 @@ extension MIDIComposition {
 
     func requiredBars(at tempo: Int) -> Int {
         let unit = meter.barTicks
+        let map = tempo == bpm ? tempoMap : MIDITempoMap(bpm: tempo, events: tempoEvents.filter { $0.tick > 0 })
         let audioEnd = stems.compactMap { stem in
-            stem.regions.map { $0.startTick + $0.duration(stem.framesPerTick(tempo)) }.max()
+            let grid = AudioFrameGrid(rate: stem.rate, tempoMap: map)
+            return stem.regions.map { $0.startTick + $0.duration(grid) }.max()
         }.max() ?? 0
         let performanceEnd = tracks.compactMap { $0.performance?.sections.last?.ticks.upperBound }.max() ?? 0
-        let end = max(audioEnd, performanceEnd, chords.last?.endTick ?? 0, (keyChanges.last?.tick ?? 0) + 1)
+        let end = max(audioEnd, performanceEnd, chords.last?.endTick ?? 0, (keyChanges.last?.tick ?? 0) + 1,
+                      (tempoEvents.last?.tick ?? 0) + 1)
         return max(tracks.map(\.length).max() ?? 1, (end + unit - 1) / unit)
     }
 
@@ -210,12 +268,14 @@ extension MIDIComposition {
         guard let lane = stems.firstIndex(where: { $0.regions.contains { $0.id == id } }),
               let index = stems[lane].regions.firstIndex(where: { $0.id == id }) else { return nil }
         var stem = stems[lane]
-        let scale = stem.framesPerTick(bpm)
+        let map = tempoMap
+        let grid = AudioFrameGrid(rate: stem.rate, tempoMap: map)
         var part = stem.regions[index]
         var selection: UUID? = id
         switch action {
         case .split(let tick):
-            let cut = part.frame(at: tick, scale: scale)
+            guard tick > part.startTick, tick < endTick else { return id }
+            let cut = part.frame(at: tick, grid: grid)
             guard cut > part.firstFrame, cut < part.endFrame else { return id }
             stem.regions[index].endFrame = cut
             part.firstFrame = cut
@@ -224,16 +284,16 @@ extension MIDIComposition {
             stem.regions.insert(part, at: index + 1)
             selection = part.id
         case .duplicate:
-            part.startTick += part.duration(scale)
+            part.startTick += part.duration(grid)
             for next in stem.regions.sorted(by: { $0.startTick < $1.startTick }) {
-                if next.startTick >= part.startTick + part.duration(scale) { break }
-                part.startTick = max(part.startTick, next.startTick + next.duration(scale))
+                if next.startTick >= part.startTick + part.duration(grid) { break }
+                part.startTick = max(part.startTick, next.startTick + next.duration(grid))
             }
             part.id = UUID()
             stem.regions.append(part)
             selection = part.id
         case .restore:
-            part.startTick = max(0, part.startTick - Int((Double(part.firstFrame) / scale).rounded()))
+            part.startTick = part.untrimmedStart(grid)
             part.firstFrame = 0
             part.endFrame = stem.frames
             stem.regions[index] = part
@@ -241,7 +301,7 @@ extension MIDIComposition {
             stem.regions.remove(at: index)
             selection = nil
         }
-        guard stem.isValid(bpm: bpm, bars: 1024, meter: meter) else { throw AudioStem.Failure.tooLong }
+        guard stem.isValid(tempoMap: map, bars: 1024, meter: meter) else { throw AudioStem.Failure.tooLong }
         stems[lane] = stem
         bars = max(bars, requiredBars(at: bpm))
         return selection
@@ -272,7 +332,8 @@ extension MIDIComposition {
         } else {
             song.stems += incoming
         }
-        guard song.stems.allSatisfy({ $0.isValid(bpm: bpm, bars: 1024, meter: meter) }) else { throw AudioStem.Failure.tooLong }
+        let map = tempoMap
+        guard song.stems.allSatisfy({ $0.isValid(tempoMap: map, bars: 1024, meter: meter) }) else { throw AudioStem.Failure.tooLong }
         song.bars = max(bars, song.requiredBars(at: bpm))
         self = song
     }
@@ -292,12 +353,14 @@ final class StemPlayer {
     private var scheduled = 0
     private let phase: Int64
 
-    init?(_ stem: AudioStem, region: AudioRegion, in engine: AVAudioEngine, bpm: Int, origin: Int, end: Int, loop: Bool, levels: MixerLevels?, elapsedTicks: Double) throws {
-        let framesPerTick = stem.rate * 60 / Double(bpm * MIDIComposition.ticksPerBeat)
-        let start = Int64((Double(region.startTick - origin) * framesPerTick).rounded())
-        let length = Double(end - origin) * framesPerTick
+    init?(_ stem: AudioStem, region: AudioRegion, in engine: AVAudioEngine, tempoMap: MIDITempoMap, origin: Int, end: Int, loop: Bool, levels: MixerLevels?, elapsedTicks: Double) throws {
+        let grid = AudioFrameGrid(rate: stem.rate, tempoMap: tempoMap)
+        let zero = grid.frames(at: Double(origin))
+        let start = Int64((grid.frames(at: Double(region.startTick)) - zero).rounded())
+        let length = grid.frames(at: Double(end)) - zero
         let limit = Int64(length.rounded())
-        phase = min(limit, Int64((elapsedTicks * framesPerTick).rounded()))
+        let elapsed = grid.frames(at: Double(origin) + elapsedTicks) - zero
+        phase = max(0, min(limit, Int64(elapsed.rounded())))
         let delay = max(0, start)
         let offset = region.firstFrame + max(0, -start)
         let count = min(region.endFrame - offset, limit - delay)
@@ -355,9 +418,10 @@ final class StemPlayer {
 
     static func attach(to engine: AVAudioEngine, song: MIDIComposition, origin: Int = 0,
                        cycle: Range<Int>? = nil, levels: MixerLevels? = nil, elapsedTicks: Double = 0) throws -> [StemPlayer] {
+        let map = song.tempoMap
         let players = try song.stems.flatMap { stem in
-            try stem.playbackRegions(bpm: song.bpm).compactMap { region in
-                try StemPlayer(stem, region: region, in: engine, bpm: song.bpm, origin: cycle?.lowerBound ?? origin,
+            try stem.playbackRegions(tempoMap: map).compactMap { region in
+                try StemPlayer(stem, region: region, in: engine, tempoMap: map, origin: cycle?.lowerBound ?? origin,
                                end: cycle?.upperBound ?? song.endTick, loop: cycle != nil, levels: levels, elapsedTicks: elapsedTicks)
             }
         }

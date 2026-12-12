@@ -4,7 +4,7 @@ struct AudioHarmonyRequest: Identifiable, Sendable {
     let id = UUID()
     let stem: AudioStem
     let region: AudioRegion
-    let bpm: Int
+    let tempoMap: MIDITempoMap
     var meter: MIDIMeter = .common
 }
 
@@ -26,7 +26,7 @@ struct AudioHarmonyEditor: View {
             HStack {
                 Label("Analyze Chords & Key", systemImage: "waveform").font(.title2.bold())
                 Spacer()
-                Text("\(request.bpm) BPM").monospacedDigit().foregroundStyle(.secondary)
+                Text("\(request.tempoMap.bpm(at: request.region.startTick)) BPM").monospacedDigit().foregroundStyle(.secondary)
             }
             Text(request.stem.name).lineLimit(1).truncationMode(.middle)
             Divider()
@@ -48,7 +48,7 @@ struct AudioHarmonyEditor: View {
         .task {
             let input = request
             let worker = Task.detached(priority: .userInitiated) {
-                try AudioHarmony.analyze(input.stem, region: input.region, bpm: input.bpm)
+                try AudioHarmony.analyze(input.stem, region: input.region, tempoMap: input.tempoMap)
             }
             do {
                 let data = try await withTaskCancellationHandler {

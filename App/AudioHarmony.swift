@@ -5,26 +5,33 @@ struct AudioHarmony: Sendable {
     var keys = [KeyEstimate]()
 
     static func analyze(_ stem: AudioStem, region: AudioRegion, bpm: Int) throws -> Self {
+        try analyze(stem, region: region, tempoMap: MIDITempoMap(bpm: bpm, events: []))
+    }
+
+    static func analyze(_ stem: AudioStem, region: AudioRegion, tempoMap: MIDITempoMap) throws -> Self {
         let file = try stem.open()
         let divisor = max(1, Int((stem.rate / 44100).rounded()))
         let fft = SpectrumFFT(.high)
         let size = SpectrumResolution.high.rawValue
         let capacity = size * divisor
         let binWidth = stem.rate / Double(capacity)
-        let scale = stem.framesPerTick(bpm)
+        let grid = AudioFrameGrid(rate: stem.rate, tempoMap: tempoMap)
         guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: UInt32(capacity)) else {
             throw MIDIComposerError.renderingFailed
         }
         var result = Self()
         var evidence = [MIDINote]()
-        let duration = region.duration(scale)
+        let duration = region.duration(grid)
         let beat = MIDIComposition.ticksPerBeat
-        let step = bpm <= 180 ? beat / 2 : beat
+        var tick = 0
         file.framePosition = region.firstFrame
         var cursor = region.firstFrame
-        for tick in stride(from: 0, to: duration, by: step) {
+        while tick < duration {
+            let step = tempoMap.bpm(at: region.startTick + tick) <= 180 ? beat / 2 : beat
             let end = min(duration, tick + step)
-            let stop = end == duration ? region.endFrame : min(region.endFrame, region.firstFrame + Int64((Double(end) * scale).rounded()))
+            defer { tick = end }
+            let stop = min(region.endFrame, region.frame(at: region.startTick + end, grid: grid))
+            guard stop > cursor else { continue }
             var frame = Chroma()
             // Spread the frames evenly over the beat rather than leaving a short tail.
             let pieces = max(1, Int((stop - cursor + Int64(capacity) - 1) / Int64(capacity)))
