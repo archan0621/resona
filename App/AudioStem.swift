@@ -288,16 +288,18 @@ final class StemPlayer {
     let count: UInt32
     let cycleFrames: Double?
     private var scheduled = 0
+    private let phase: Int64
 
-    init?(_ stem: AudioStem, region: AudioRegion, in engine: AVAudioEngine, bpm: Int, origin: Int, end: Int, loop: Bool, levels: MixerLevels?) throws {
+    init?(_ stem: AudioStem, region: AudioRegion, in engine: AVAudioEngine, bpm: Int, origin: Int, end: Int, loop: Bool, levels: MixerLevels?, elapsedTicks: Double) throws {
         let framesPerTick = stem.rate * 60 / Double(bpm * MIDIComposition.ticksPerBeat)
         let start = Int64((Double(region.startTick - origin) * framesPerTick).rounded())
         let length = Double(end - origin) * framesPerTick
         let limit = Int64(length.rounded())
+        phase = min(limit, Int64((elapsedTicks * framesPerTick).rounded()))
         let delay = max(0, start)
         let offset = region.firstFrame + max(0, -start)
         let count = min(region.endFrame - offset, limit - delay)
-        guard count > 0 else { return nil }
+        guard count > 0, loop || delay + count > phase else { return nil }
         self.id = stem.id
         self.rate = stem.rate
         self.delay = delay
@@ -318,7 +320,13 @@ final class StemPlayer {
             buffer.frameLength = buffer.frameCapacity
             for channel in 0..<Int(file.processingFormat.channelCount) {
                 channels[channel].update(repeating: 0, count: Int(limit))
-                channels[channel].advanced(by: Int(delay)).update(from: input[channel], count: Int(segment.frameLength))
+                // Rotate the buffer so the first output sample matches the current cycle phase.
+                let destination = Int((delay + limit - phase) % limit)
+                let first = min(Int(segment.frameLength), Int(limit) - destination)
+                channels[channel].advanced(by: destination).update(from: input[channel], count: first)
+                if first < segment.frameLength {
+                    channels[channel].update(from: input[channel].advanced(by: first), count: Int(segment.frameLength) - first)
+                }
             }
             node.scheduleBuffer(buffer, at: nil, options: .loops)
         } else {
@@ -329,24 +337,26 @@ final class StemPlayer {
     }
 
     private func enqueue() {
-        let frame = delay + Int64((Double(scheduled) * (cycleFrames ?? 0)).rounded())
-        node.scheduleSegment(file, startingFrame: offset, frameCount: count,
-                             at: AVAudioTime(sampleTime: frame, atRate: rate))
+        let frame = delay + Int64((Double(scheduled) * (cycleFrames ?? 0)).rounded()) - phase
         scheduled += 1
+        let skip = max(0, -frame)
+        guard skip < count else { return }
+        node.scheduleSegment(file, startingFrame: offset + skip, frameCount: count - UInt32(skip),
+                             at: AVAudioTime(sampleTime: max(0, frame), atRate: rate))
     }
 
     func refill() {
         guard let cycleFrames, let render = node.lastRenderTime,
               let time = node.playerTime(forNodeTime: render) else { return }
-        while Double(scheduled - 1) * cycleFrames <= Double(time.sampleTime) { enqueue() }
+        while Double(scheduled - 1) * cycleFrames <= Double(time.sampleTime + phase) { enqueue() }
     }
 
     static func attach(to engine: AVAudioEngine, song: MIDIComposition, origin: Int = 0,
-                       cycle: Range<Int>? = nil, levels: MixerLevels? = nil) throws -> [StemPlayer] {
+                       cycle: Range<Int>? = nil, levels: MixerLevels? = nil, elapsedTicks: Double = 0) throws -> [StemPlayer] {
         let players = try song.stems.flatMap { stem in
             try stem.playbackRegions(bpm: song.bpm).compactMap { region in
                 try StemPlayer(stem, region: region, in: engine, bpm: song.bpm, origin: cycle?.lowerBound ?? origin,
-                               end: cycle?.upperBound ?? song.bars * MIDIComposition.ticksPerBar, loop: cycle != nil, levels: levels)
+                               end: cycle?.upperBound ?? song.bars * MIDIComposition.ticksPerBar, loop: cycle != nil, levels: levels, elapsedTicks: elapsedTicks)
             }
         }
         mix(players, song: song)

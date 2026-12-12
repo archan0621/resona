@@ -2139,4 +2139,62 @@ extension MIDICompositionTests {
         try transport.synchronize(from: song, to: empty)
         XCTAssertTrue(transport.isPlaying)
     }
+
+    @MainActor
+    func testLiveTempoKeepsCursorAndChangesBeatRate() async throws {
+        var song = MIDIComposition(bpm: 120, bars: 8, notes: [MIDINote(pitch: 60, startTick: 3840, durationTicks: 7680)])
+        let transport = MIDITransport()
+        transport.seek(to: 3840, in: song)
+        try transport.play(song, metronome: true)
+        defer { transport.stop() }
+        let levels = transport.levels
+        try await Task.sleep(for: .milliseconds(230))
+        for bpm in [60, 180, 120] {
+            let before = song
+            let tick = transport.tick(bpm: before.bpm)
+            song.bpm = bpm
+            try transport.synchronize(from: before, to: song)
+            XCTAssertTrue(transport.isPlaying)
+            XCTAssertTrue(levels === transport.levels)
+            XCTAssertEqual(transport.tick(bpm: bpm), tick, accuracy: 35)
+            let start = ProcessInfo.processInfo.systemUptime
+            try await Task.sleep(for: .milliseconds(350))
+            transport.update()
+            let elapsed = ProcessInfo.processInfo.systemUptime - start
+            XCTAssertEqual(Double(transport.tick(bpm: bpm) - tick), elapsed * Double(bpm) * 8, accuracy: 50)
+            XCTAssertEqual(transport.position * Double(bpm) * 8, Double(transport.tick(bpm: bpm)), accuracy: 25)
+        }
+    }
+
+    @MainActor
+    func testLiveTempoRetainsCyclePhaseAndStemAtOriginalRate() async throws {
+        let url = try writeStem(rate: 48000)
+        defer { try? FileManager.default.removeItem(at: url) }
+        var song = MIDIComposition(bpm: 120, bars: 4)
+        try song.addStems([AudioStem.read(url, at: 1920)])
+        let id = song.stems[0].id
+        let transport = MIDITransport()
+        try transport.play(song, cycle: 1920..<2880)
+        defer { transport.stop() }
+        let levels = transport.levels
+        try await Task.sleep(for: .milliseconds(270))
+        let before = song
+        let tick = transport.tick(bpm: 120)
+        song.bpm = 60
+        try transport.synchronize(from: before, to: song)
+        XCTAssertEqual(transport.tick(bpm: 60), tick, accuracy: 45)
+        var early: Float = 0, late: Float = 0
+        for _ in 0..<52 {
+            try await Task.sleep(for: .milliseconds(45))
+            transport.update()
+            XCTAssertTrue(levels === transport.levels)
+            XCTAssertTrue(transport.isPlaying)
+            let now = transport.tick(bpm: 60)
+            XCTAssertTrue((1920...2880).contains(now))
+            if (1970...2110).contains(now) { early = max(early, levels.tracks[id]?.left ?? 0) }
+            if (2690...2840).contains(now) { late = max(late, levels.tracks[id]?.left ?? 0) }
+        }
+        XCTAssertGreaterThan(early, 0.1)
+        XCTAssertLessThan(late, 0.02)
+    }
 }

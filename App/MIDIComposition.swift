@@ -389,18 +389,76 @@ final class MIDITransport: ObservableObject {
     private(set) var levels = MixerLevels()
 
     func synchronize(from old: MIDIComposition, to song: MIDIComposition) throws {
-        if old.bpm != song.bpm || old.bars != song.bars {
+        let retime = old.bpm != song.bpm
+        let resize = old.bars != song.bars
+        guard isPlaying else {
+            if retime || resize { seek(to: tick(bpm: old.bpm), in: song) }
+            return
+        }
+        guard old.stems.count == song.stems.count,
+              zip(old.stems, song.stems).allSatisfy({ $0.matchesTimeline($1) }),
+              var window, let sequencer, let engine, song.tracks.count == musicTracks.count,
+              song.tracks.allSatisfy({ musicTracks[$0.id] != nil }) else {
             let current = tick(bpm: old.bpm)
             seek(to: current, in: song)
             return
         }
-        guard isPlaying else { return }
-        guard old.stems.count == song.stems.count,
-              zip(old.stems, song.stems).allSatisfy({ $0.matchesTimeline($1) }),
-              let window, song.tracks.count == musicTracks.count,
-              song.tracks.allSatisfy({ musicTracks[$0.id] != nil }) else { pause(); return }
+        let end = song.bars * MIDIComposition.ticksPerBar
+        if resize {
+            let current = tick(bpm: old.bpm)
+            guard current < end, startTick < end, !window.looping || window.range.upperBound <= end else {
+                seek(to: current, in: song)
+                return
+            }
+            if !window.looping {
+                if let clickTrack, end > clickEnd {
+                    Self.writeClicks(clickTrack, from: clickEnd, to: end,
+                                     origin: window.range.lowerBound - window.padding)
+                    clickEnd = end
+                }
+                window = PlaybackWindow(end: end, start: startTick, cycle: nil, leadInBeats: countInBeats)
+                self.window = window
+            }
+        }
+        if retime || resize {
+            // The sequencer stays on its original beat grid. Its rate changes wall-clock speed.
+            if retime { sequencer.rate = Float(song.bpm) / Float(initialTempo) }
+            setClock(song)
+            position = playTime
+            if retime {
+                for part in song.tracks {
+                    guard let sampler = instruments[part.id], let tasks = releases[part.id] else { continue }
+                    let now = tick(bpm: song.bpm)
+                    let held = window.held(part, at: now)
+                    for (pitch, task) in tasks {
+                        task.cancel()
+                        if let note = held[pitch] {
+                            scheduleRelease(note, id: part.id, sampler: sampler, now: now, window: window, bpm: song.bpm)
+                        } else {
+                            sampler.stopNote(UInt8(pitch), onChannel: 1)
+                            releases[part.id]?[pitch] = nil
+                        }
+                    }
+                }
+            }
+        }
         let previous = Dictionary(uniqueKeysWithValues: old.tracks.map { ($0.id, $0) })
         do {
+            if retime && !song.stems.isEmpty {
+                let origin = window.range.lowerBound - window.padding
+                let cycle = window.looping ? window.range : nil
+                let phase = max(0, sequencer.currentPositionInBeats * Double(MIDIComposition.ticksPerBeat))
+                let elapsed = cycle.map { phase.truncatingRemainder(dividingBy: Double($0.count)) } ?? phase
+                let next = try StemPlayer.attach(to: engine, song: song, origin: origin, cycle: cycle,
+                                                 levels: levels, elapsedTicks: elapsed)
+                let at = AVAudioTime(hostTime: mach_absolute_time())
+                for player in players {
+                    player.node.stop()
+                    engine.detach(player.node)
+                }
+                players = next
+                for player in next { player.node.play(at: at) }
+            }
             for after in song.tracks {
                 guard let before = previous[after.id], let sampler = instruments[after.id],
                       let track = musicTracks[after.id] else { pause(); return }
@@ -418,7 +476,7 @@ final class MIDITransport: ObservableObject {
             throw error
         }
         levels.apply(song)
-        engine?.mainMixerNode.outputVolume = song.outputVolume
+        engine.mainMixerNode.outputVolume = song.outputVolume
         Self.mix(song, instruments: instruments)
         StemPlayer.mix(players, song: song)
     }
@@ -441,16 +499,21 @@ final class MIDITransport: ObservableObject {
                 sampler.stopNote(key, onChannel: 1)
             }
             guard let note = new[pitch] else { continue }
-            let end = min(window.range.upperBound, note.startTick + note.durationTicks)
-            let seconds = Double(end - now) * 60 / Double(bpm * MIDIComposition.ticksPerBeat)
             sampler.startNote(key, withVelocity: UInt8(note.velocity), onChannel: 1)
-            let id = after.id
-            releases[id, default: [:]][pitch] = Task { [weak self, weak sampler] in
-                try? await Task.sleep(for: .seconds(seconds))
-                guard !Task.isCancelled else { return }
-                sampler?.stopNote(key, onChannel: 1)
-                self?.releases[id]?[pitch] = nil
-            }
+            scheduleRelease(note, id: after.id, sampler: sampler, now: now, window: window, bpm: bpm)
+        }
+    }
+
+    private func scheduleRelease(_ note: MIDINote, id: UUID, sampler: AVAudioUnitSampler,
+                                 now: Int, window: PlaybackWindow, bpm: Int) {
+        let end = min(window.range.upperBound, note.startTick + note.durationTicks)
+        let seconds = Double(end - now) * 60 / Double(bpm * MIDIComposition.ticksPerBeat)
+        let pitch = note.pitch
+        releases[id, default: [:]][pitch] = Task { [weak self, weak sampler] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled else { return }
+            sampler?.stopNote(UInt8(pitch), onChannel: 1)
+            self?.releases[id]?[pitch] = nil
         }
     }
 
@@ -465,9 +528,22 @@ final class MIDITransport: ObservableObject {
     private var startOffset: TimeInterval = 0
     private var loopDuration: TimeInterval?
     private var clickTrack: AVMusicTrack?
+    private var clickEnd = 0
     private var countInBeats = 0
     private var leadTime: TimeInterval = 0
-    private var clock: TimeInterval { sequencer?.currentPositionInSeconds ?? 0 }
+    private var initialTempo = 120
+    private var startTick = 0
+    private var secondsPerBeat = 0.5
+    private var clock: TimeInterval { (sequencer?.currentPositionInBeats ?? 0) * secondsPerBeat }
+
+    private func setClock(_ song: MIDIComposition) {
+        secondsPerBeat = 60 / Double(song.bpm)
+        let seconds = secondsPerBeat / Double(MIDIComposition.ticksPerBeat)
+        startOffset = Double(startTick) * seconds
+        leadTime = Double(countInBeats) * secondsPerBeat
+        duration = song.duration
+        if let window, window.looping { loopDuration = Double(window.range.count) * seconds }
+    }
 
     var remainingBeats: Int {
         guard isPlaying, countInBeats > 0, let sequencer else { return 0 }
@@ -514,26 +590,25 @@ final class MIDITransport: ObservableObject {
         let cursor = tick(bpm: composition.bpm)
         let start = cycle?.lowerBound ?? (cursor >= end ? 0 : cursor)
         stop()
-        let seconds = 60 / Double(composition.bpm * MIDIComposition.ticksPerBeat)
-        if let cycle {
-            guard cycle.lowerBound >= 0, cycle.upperBound <= composition.bars * MIDIComposition.ticksPerBar,
-                  !cycle.isEmpty else { throw MIDIComposerError.renderingFailed }
-            loopDuration = Double(cycle.count) * seconds
+        if let cycle, cycle.lowerBound < 0 || cycle.upperBound > end || cycle.isEmpty {
+            throw MIDIComposerError.renderingFailed
         }
-        startOffset = Double(start) * seconds
+        initialTempo = composition.bpm
+        startTick = start
         countInBeats = cycle == nil ? max(0, min(countIn, 8)) : 0
-        leadTime = Double(countInBeats) * 60 / Double(composition.bpm)
+        window = PlaybackWindow(end: end, start: start, cycle: cycle, leadInBeats: countInBeats)
+        setClock(composition)
         position = max(0, startOffset - leadTime)
         let (engine, sequencer, instruments) = try Self.makeGraph(composition, cycle: cycle, start: start,
                                                                   leadInBeats: countInBeats, levels: levels,
                                                                   includeEmpty: true)
-        window = PlaybackWindow(end: end, start: start, cycle: cycle, leadInBeats: countInBeats)
         musicTracks = Dictionary(uniqueKeysWithValues: zip(composition.tracks.map(\.id), sequencer.tracks))
         let players = try StemPlayer.attach(to: engine, song: composition,
                                             origin: start - countInBeats * MIDIComposition.ticksPerBeat,
                                             cycle: cycle, levels: levels)
         levels.apply(composition)
         levels.monitor(engine)
+        clickEnd = end
         clickTrack = try Self.addClick(to: sequencer, engine: engine, range: cycle ?? start..<end,
                                        loop: cycle != nil, countIn: countInBeats)
         setMetronome(metronome)
@@ -550,7 +625,6 @@ final class MIDITransport: ObservableObject {
         self.players = players
         self.engine = engine
         self.sequencer = sequencer
-        duration = composition.duration
         isPlaying = true
     }
 
@@ -637,13 +711,7 @@ final class MIDITransport: ObservableObject {
         let unit = MIDIComposition.ticksPerBeat
         let lead = countIn * unit
         let origin = range.lowerBound - lead
-        let firstBeat = Int(ceil(Double(origin) / Double(unit)))
-        for beat in firstBeat..<Int(ceil(Double(range.upperBound) / Double(unit))) {
-            let strong = beat.isMultiple(of: 4)
-            let event = AVMIDINoteEvent(channel: 0, key: strong ? 76 : 77,
-                                        velocity: strong ? 110 : 84, duration: 0.06)
-            click.addEvent(event, at: Double(beat * unit - origin) / Double(unit))
-        }
+        writeClicks(click, from: origin, to: range.upperBound, origin: origin)
         click.lengthInBeats = Double(range.count + lead) / Double(unit)
         if loop {
             click.loopRange = AVMakeBeatRange(0, click.lengthInBeats)
@@ -651,6 +719,17 @@ final class MIDITransport: ObservableObject {
             click.isLoopingEnabled = true
         }
         return click
+    }
+
+    nonisolated private static func writeClicks(_ click: AVMusicTrack, from start: Int, to end: Int, origin: Int) {
+        let unit = MIDIComposition.ticksPerBeat
+        let firstBeat = Int(ceil(Double(start) / Double(unit)))
+        for beat in firstBeat..<Int(ceil(Double(end) / Double(unit))) {
+            let strong = beat.isMultiple(of: 4)
+            let event = AVMIDINoteEvent(channel: 0, key: strong ? 76 : 77,
+                                        velocity: strong ? 110 : 84, duration: 0.06)
+            click.addEvent(event, at: Double(beat * unit - origin) / Double(unit))
+        }
     }
 
     nonisolated static func makeGraph(_ composition: MIDIComposition, cycle: Range<Int>? = nil,
