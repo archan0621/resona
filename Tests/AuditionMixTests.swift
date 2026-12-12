@@ -197,12 +197,146 @@ final class AuditionMixTests: XCTestCase {
         XCTAssertEqual(transport.position, 0)
     }
 
+    @MainActor
+    func testMonoSwitchFoldsBothEarsOnNextBlockWithoutRestartingSelection() async throws {
+        let source = try wav { channel, frame in
+            Float(frame) / 65536 + (channel == 0 ? 0.125 : -0.375)
+        }
+        let preset = try wav { channel, frame in
+            Float(frame) / 32768 + (channel == 0 ? 0.5 : -0.25)
+        }
+        let mix = try await AuditionMix(files: [.original: source, .preset(.dense): preset])
+        defer { mix.stop() }
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2))
+        try mix.engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 512)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 512))
+        try mix.engine.start()
+        var frame = 1037
+        mix.schedule(from: AVAudioFramePosition(frame))
+        mix.play(at: nil)
+
+        func check(_ left: Float, _ right: Float) throws {
+            XCTAssertEqual(try mix.engine.renderOffline(512, to: buffer), .success)
+            let channels = try XCTUnwrap(buffer.floatChannelData)
+            for i in 0..<512 {
+                let ramp = Float(frame + i) / 65536
+                XCTAssertEqual(channels[0][i], ramp + left, accuracy: 0.000001)
+                XCTAssertEqual(channels[1][i], ramp + right, accuracy: 0.000001)
+            }
+            frame += 512
+        }
+
+        try check(0.125, -0.375)
+        mix.setMono(true)
+        try check(-0.125, -0.125)
+        XCTAssertTrue(mix.select(.preset(.dense), level: 0.5))
+        try check(0.0625, 0.0625)
+        mix.setMono(false)
+        try check(0.25, -0.125)
+        XCTAssertEqual(mix.engine.manualRenderingSampleTime, 2048)
+    }
+
+    @MainActor
+    func testMetersMeasureSelectedGainBeforeMonoAndConsumeFreshSamplesOnly() async throws {
+        let rate = 48000.0
+        let original = try wav { channel, frame in
+            let sample = Float(0.5 * sin(2 * .pi * 1000 * Double(frame) / rate))
+            return channel == 0 ? sample : -sample
+        }
+        let preset = try wav { _, frame in
+            Float(0.5 * sin(2 * .pi * 3000 * Double(frame) / rate))
+        }
+        let hardLeft = try wav { channel, frame in
+            channel == 0 ? Float(0.5 * sin(2 * .pi * 3000 * Double(frame) / rate)) : 0
+        }
+        let mix = try await AuditionMix(files: [.original: original, .preset(.dense): preset,
+                                                 .preset(.wide): hardLeft])
+        defer { mix.stop() }
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2))
+        try mix.engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 512)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 512))
+        try mix.engine.start()
+        mix.schedule(from: 0)
+        mix.play(at: nil)
+        mix.setMono(true)
+        XCTAssertNil(mix.readMeters())
+
+        func readWindow(_ frequency: Double, peakDB: Double) throws -> AuditionReading {
+            for _ in 0..<8 {
+                XCTAssertEqual(try mix.engine.renderOffline(512, to: buffer), .success)
+            }
+            let reading = try XCTUnwrap(mix.readMeters())
+            XCTAssertNil(mix.readMeters())
+            try assertSpectrum(reading.spectrum, frequency: frequency, peakDB: peakDB)
+            return reading
+        }
+
+        let inverted = try readWindow(1000, peakDB: -6.02)
+        XCTAssertEqual(try XCTUnwrap(inverted.correlation), -1, accuracy: 0.001)
+        let channels = try XCTUnwrap(buffer.floatChannelData)
+        for i in 0..<512 {
+            XCTAssertEqual(channels[0][i], 0, accuracy: 0.000001)
+            XCTAssertEqual(channels[1][i], 0, accuracy: 0.000001)
+        }
+        XCTAssertTrue(mix.select(.preset(.dense), level: 0.5))
+        // A partial window must discard the previous bus immediately.
+        XCTAssertEqual(try mix.engine.renderOffline(512, to: buffer), .success)
+        XCTAssertEqual(try XCTUnwrap(mix.readMeters()?.correlation), 1, accuracy: 0.001)
+        let matched = try readWindow(3000, peakDB: -12.04)
+        XCTAssertEqual(try XCTUnwrap(matched.correlation), 1, accuracy: 0.001)
+        XCTAssertTrue(mix.select(.preset(.wide), level: 1))
+        let oneSide = try readWindow(3000, peakDB: -9.03)
+        XCTAssertNil(oneSide.correlation)
+    }
+
+    @MainActor
+    func testSpectrumTracksFrequencyAcrossSampleRates() async throws {
+        for (rate, frames) in [(8000.0, 4096), (44100.0, 4096), (96000.0, 8192), (192000.0, 16384)] {
+            let source = try wav(rate: rate) { _, frame in
+                Float(0.25 * sin(2 * .pi * 1000 * Double(frame) / rate))
+            }
+            let mix = try await AuditionMix(files: [.original: source])
+            defer { mix.stop() }
+            let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2))
+            try mix.engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 512)
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 512))
+            try mix.engine.start()
+            mix.schedule(from: 0)
+            mix.play(at: nil)
+            for _ in 0..<(frames / 512) {
+                XCTAssertEqual(try mix.engine.renderOffline(512, to: buffer), .success)
+            }
+            let reading = try XCTUnwrap(mix.readMeters())
+            try assertSpectrum(reading.spectrum, frequency: 1000, peakDB: -12.04, rate: rate)
+            XCTAssertEqual(try XCTUnwrap(reading.correlation), 1, accuracy: 0.001)
+        }
+    }
+
+    private func assertSpectrum(_ spectrum: [Double], frequency: Double, peakDB: Double, rate: Double = 48000,
+                                file: StaticString = #filePath, line: UInt = #line) throws {
+        XCTAssertEqual(spectrum.count, 128, file: file, line: line)
+        XCTAssertTrue(spectrum.allSatisfy { (-90...0).contains($0) }, file: file, line: line)
+        let peak = try XCTUnwrap(spectrum.max(), file: file, line: line)
+        let index = try XCTUnwrap(spectrum.firstIndex(of: peak), file: file, line: line)
+        let expected = 127 * log(frequency / 20) / log(min(20000, rate * 0.49) / 20)
+        XCTAssertEqual(Double(index), expected, accuracy: 1, file: file, line: line)
+        // A tone between FFT bins can lose up to 1.42 dB with a Hann window.
+        XCTAssertEqual(peak, peakDB, accuracy: 1.5, file: file, line: line)
+    }
+
     private func sample(_ base: Float, frame: Int) -> Float {
         base + Float(frame) / 65_536
     }
 
     private func wav(sample base: Float, rate: Double = 48000, channels: AVAudioChannelCount = 2,
                      frames: AVAudioFrameCount = 24000, gain: Float = 1) throws -> URL {
+        try wav(rate: rate, channels: channels, frames: frames) { _, frame in
+            gain * sample(base, frame: frame)
+        }
+    }
+
+    private func wav(rate: Double = 48000, channels: AVAudioChannelCount = 2,
+                     frames: AVAudioFrameCount = 24000, signal: (Int, Int) -> Float) throws -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString)
             .appendingPathExtension("wav")
@@ -213,8 +347,7 @@ final class AuditionMixTests: XCTestCase {
         let samples = try XCTUnwrap(buffer.floatChannelData)
         buffer.frameLength = frames
         for frame in 0..<Int(frames) {
-            let value = gain * sample(base, frame: frame)
-            for channel in 0..<Int(channels) { samples[channel][frame] = value }
+            for channel in 0..<Int(channels) { samples[channel][frame] = signal(channel, frame) }
         }
 
         let file = try AVAudioFile(forWriting: url, settings: [
