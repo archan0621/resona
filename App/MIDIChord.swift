@@ -145,9 +145,11 @@ extension MIDITrack {
         guard !drums else { return nil }
         let loop = loopedRegions.first { $0.ticks.contains(tick) }
         let source = loop.map { $0.startTick + (tick - $0.startTick) % $0.sourceLength } ?? tick
-        return MIDIChord.matches(notes.lazy.compactMap { note in
+        return MIDIChord.matches(notes.lazy.compactMap { note -> Int? in
             let time = loop?.ticks.contains(note.startTick) == true ? source : tick
-            return note.startTick <= time && time < note.startTick + note.durationTicks ? note.pitch : nil
+            guard note.startTick <= time, time < note.startTick + note.durationTicks,
+                  !self.isSilenced(note) else { return nil }
+            return note.pitch
         }).first
     }
 

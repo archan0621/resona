@@ -3233,3 +3233,94 @@ extension MIDICompositionTests {
         ])
     }
 }
+
+extension MIDICompositionTests {
+    @MainActor
+    func testLayerMuteAndExcerptRespectNoteAndRegionStateWithoutLosingRests() throws {
+        let first = MIDINote(pitch: 60, startTick: 0, durationTicks: 120)
+        let middle = MIDINote(pitch: 64, startTick: 240, durationTicks: 120)
+        let last = MIDINote(pitch: 67, startTick: 480, durationTicks: 120)
+        let guitar = MIDINote(pitch: 57, startTick: 0)
+        var source = MIDIComposition(notes: [first, middle, last])
+        var muted = MIDIRegion(startTick: 480, durationTicks: 120)
+        muted.isMuted = true
+        source.current.regionLayout = [MIDIRegion(startTick: 0, durationTicks: 360), muted]
+        source.tracks.append(MIDITrack(notes: [guitar], program: 24))
+        let workspace = MIDIWorkspace(source)
+        let manager = UndoManager()
+        manager.groupsByEvent = false
+        workspace.undoManager = manager
+        let targets: Set = [first.id, guitar.id]
+        manager.beginUndoGrouping()
+        workspace.composition.setNotesMuted(targets, muted: true, across: false)
+        XCTAssertTrue(workspace.composition.notes[0].isMuted)
+        XCTAssertFalse(workspace.composition.tracks[1].notes[0].isMuted)
+        workspace.composition.setNotesMuted(targets, muted: true, across: true)
+        manager.endUndoGrouping()
+        var song = workspace.composition
+        XCTAssertTrue(song.current.isSilenced(last))
+        XCTAssertFalse(song.notes[2].isMuted)
+        XCTAssertFalse(song.current.isSilenced(middle))
+        let ids = Set(song.tracks.flatMap(\.notes).map(\.id))
+        let selection = try XCTUnwrap(RollNotes(song, ids: ids))
+        XCTAssertEqual(selection.ticks, 0..<600)
+        let excerpt = try XCTUnwrap(selection.excerpt(in: song))
+        let reloaded = try MIDIComposition.readMIDI(excerpt.midiData(endTick: selection.ticks.count))
+        XCTAssertEqual(reloaded.tracks.count, 1)
+        XCTAssertEqual(reloaded.notes.map(\.pitch), [64])
+        XCTAssertEqual(reloaded.notes.map(\.startTick), [240])
+        let quiet = try XCTUnwrap(RollNotes(song, ids: [first.id, guitar.id, last.id]))
+        XCTAssertNil(quiet.excerpt(in: song))
+        let copies = try XCTUnwrap(selection.paste(into: &song, at: 1920))
+        let pasted = song.tracks.flatMap(\.notes).filter { copies.contains($0.id) }
+        XCTAssertEqual(pasted.filter(\.isMuted).map(\.pitch), [60, 57])
+        XCTAssertEqual(try MIDIProject.read(MIDIProject(song).data()).composition, song)
+        manager.undo()
+        XCTAssertEqual(workspace.composition, source)
+        manager.redo()
+        XCTAssertTrue(workspace.composition.tracks[1].notes[0].isMuted)
+        var restored = workspace.composition
+        restored.setNotesMuted(targets, muted: false, across: true)
+        XCTAssertEqual(restored, source)
+    }
+
+    func testMutedClipboardPreservesNoteFlagsAcrossLoopAndSplitWithoutGluingAudibleNotes() throws {
+        var event = MIDINote(pitch: 60, startTick: 0, durationTicks: 240)
+        event.isMuted = true
+        var song = MIDIComposition(bars: 4, notes: [event])
+        let id = song.current.id
+        song.current.setLoop(id, until: 3840, limit: 4)
+        let phrase = try XCTUnwrap(MIDIPhrase(song.current, ids: [event.id], time: nil))
+        XCTAssertTrue(try XCTUnwrap(phrase.copies(at: 480).first).isMuted)
+        let repeatSlice = try XCTUnwrap(MIDIPhrase(song.current, ids: [], time: 1980..<2100))
+        XCTAssertEqual(repeatSlice.notes.map(\.durationTicks), [120])
+        XCTAssertTrue(try XCTUnwrap(repeatSlice.notes.first).isMuted)
+        song.cut(repeatSlice)
+        XCTAssertEqual(song.notes.map(\.durationTicks), [240, 60, 60])
+        XCTAssertTrue(song.notes.allSatisfy(\.isMuted))
+        let pieces = try XCTUnwrap(NoteSplice.divide(every: 120).apply(to: &song, scope: .track, ids: [event.id]))
+        XCTAssertEqual(pieces.count, 2)
+        XCTAssertTrue(song.notes.allSatisfy(\.isMuted))
+        song.setNotesMuted([event.id], muted: false, across: false)
+        XCTAssertNil(NoteSplice.join.apply(to: &song, scope: .track, ids: pieces))
+        song.setNotesMuted([event.id], muted: true, across: false)
+        XCTAssertEqual(NoteSplice.join.apply(to: &song, scope: .track, ids: pieces), [event.id])
+        XCTAssertTrue(song.notes.allSatisfy(\.isMuted))
+    }
+
+    func testMutedChordAnalysisFollowsLoopWhileNotesRemainEditable() {
+        let notes = [60, 64, 67].map { MIDINote(pitch: $0, startTick: 0) }
+        var song = MIDIComposition(notes: notes)
+        let id = song.current.id
+        song.current.setLoop(id, until: 3840, limit: 16)
+        XCTAssertEqual(song.current.chord(at: 1950)?.name, "C")
+        song.setNotesMuted([notes[1].id], muted: true, across: false)
+        XCTAssertNil(song.current.chord(at: 1950))
+        XCTAssertEqual(song.current.selectedChords(Set(notes.map(\.id))).first?.name, "C")
+        song.setNotesMuted([notes[1].id], muted: false, across: false)
+        song.current.regionLayout?[0].isMuted = true
+        XCTAssertNil(song.current.chord(at: 30))
+        XCTAssertNil(song.current.chord(at: 1950))
+        XCTAssertEqual(RollScope.track.layers(in: song).first?.notes, notes)
+    }
+}

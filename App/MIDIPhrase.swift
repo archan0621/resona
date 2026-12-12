@@ -17,19 +17,21 @@ struct MIDIPhrase {
             } else {
                 range = start..<end
             }
-            notes = track.clipped(to: range, including: ids)
+            notes = track.clipped(to: range, including: ids, includeMuted: true)
         } else {
             guard let time, !time.isEmpty else { return nil }
             range = time
-            notes = track.clipped(to: time)
+            notes = track.clipped(to: time, includeMuted: true)
         }
         if notes.isEmpty { return nil }
     }
 
     func copies(at tick: Int) -> [MIDINote] {
-        notes.map {
-            MIDINote(pitch: $0.pitch, startTick: tick + $0.startTick,
-                     durationTicks: $0.durationTicks, velocity: $0.velocity)
+        notes.map { note in
+            var copy = MIDINote(pitch: note.pitch, startTick: tick + note.startTick,
+                                durationTicks: note.durationTicks, velocity: note.velocity)
+            copy.isMuted = note.isMuted
+            return copy
         }
     }
 }

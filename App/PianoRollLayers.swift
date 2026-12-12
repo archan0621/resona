@@ -65,7 +65,9 @@ struct RollNotes {
         var result = MIDIComposition(bpm: song.bpm, bars: (ticks.count + unit - 1) / unit)
         result.keyChanges = song.keys(in: ticks)
         result.tracks = song.tracks.compactMap { source in
-            guard let events = lanes[source.id] else { return nil }
+            guard let selected = lanes[source.id] else { return nil }
+            let events = selected.filter { !source.isSilenced($0) }
+            guard !events.isEmpty else { return nil }
             var part = source
             // Chase the shared selection start while the source's loop layout is still available.
             part.controls = source.clippedControls(to: ticks)
@@ -104,7 +106,35 @@ struct RollNotes {
     }
 }
 
+extension MIDITrack {
+    // Track mute and solo affect monitoring only. Note and region mutes also affect exports.
+    func isSilenced(_ note: MIDINote) -> Bool {
+        if note.isMuted { return true }
+        guard let blocks = regionLayout else { return false }
+        var low = 0
+        var high = blocks.count
+        while low < high {
+            let middle = (low + high) / 2
+            let block = blocks[middle]
+            if note.startTick < block.startTick { high = middle }
+            else if note.startTick >= block.endTick { low = middle + 1 }
+            else { return block.isMuted }
+        }
+        return false
+    }
+}
+
 extension MIDIComposition {
+    mutating func setNotesMuted(_ ids: Set<UUID>, muted: Bool, across: Bool) {
+        guard !ids.isEmpty else { return }
+        editRollNotes(across: across) { note in
+            guard ids.contains(note.id), note.isMuted != muted else { return note }
+            var changed = note
+            changed.isMuted = muted
+            return changed
+        }
+    }
+
     mutating func editRollNotes(across: Bool, _ edit: (MIDINote) -> MIDINote?) {
         for index in tracks.indices where across || index == active {
             let edited = tracks[index].notes.compactMap(edit)

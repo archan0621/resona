@@ -71,14 +71,14 @@ enum NoteSplice {
         return result
     }
 
-    // A new track, region or unselected attack of the same pitch breaks a tie.
+    // Ties cannot cross tracks, regions, changes in mute state or unselected attacks.
     private func joined(_ notes: [MIDINote], ids: Set<UUID>, through end: Int) -> [MIDINote] {
         var heads = [Int: Int]()
         var result = [MIDINote]()
         for note in notes {
             if !ids.contains(note.id) || note.startTick + note.durationTicks > end {
                 heads[note.pitch] = nil
-            } else if let i = heads[note.pitch] {
+            } else if let i = heads[note.pitch], result[i].isMuted == note.isMuted {
                 result[i].durationTicks = max(result[i].durationTicks, note.startTick + note.durationTicks - result[i].startTick)
                 continue
             } else {
