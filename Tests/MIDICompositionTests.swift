@@ -780,3 +780,36 @@ extension MIDICompositionTests {
         XCTAssertEqual(song.current.title, song.current.instrument)
     }
 }
+
+extension MIDICompositionTests {
+    func testArrangementZoomAnchorsMusicalTimeAndMapsSelectionAfterScrolling() {
+        let fit = ArrangementViewport(bars: 1024, width: 960)
+        XCTAssertEqual(fit.visible, 0..<1024)
+        let zoomed = fit.zoomed(to: 0.75, at: 720)
+        XCTAssertEqual(zoomed.position(720), 768, accuracy: 0.000001)
+        XCTAssertEqual(zoomed.span, 2, accuracy: 0.000001)
+        XCTAssertEqual(zoomed.bar(at: 719), 767)
+        XCTAssertEqual(zoomed.bar(at: 720), 768)
+        XCTAssertEqual(zoomed.beatTick(at: 840), 768 * 1920 + 480)
+        XCTAssertEqual(zoomed.x(768.25), 840, accuracy: 0.000001)
+        let last = zoomed.scrolled(to: 1024)
+        XCTAssertEqual(last.visible, 1022..<1024)
+        XCTAssertEqual(last.beatTick(at: 960), 1024 * 1920 - 480)
+        XCTAssertEqual(last.zoomed(to: 0, at: 230), fit)
+        XCTAssertEqual(last.scrolled(to: -20).start, 0)
+    }
+
+    func testArrangementFollowAndBoundsAtDifferentSongLengths() {
+        for bars in [1, 3, 16, 99, 1024] {
+            let view = ArrangementViewport(bars: bars, width: 820, zoom: 1)
+            XCTAssertEqual(view.span, 0.25, accuracy: 0.000001)
+            XCTAssertEqual(view.following(0.2), view)
+            let last = view.following(Double(bars) - 0.01)
+            XCTAssertEqual(last.visible, (bars - 1)..<bars)
+            XCTAssertEqual(last.end, Double(bars), accuracy: 0.000001)
+            XCTAssertEqual(last.following(0).start, 0)
+            XCTAssertEqual(last.bar(at: 400), bars - 1)
+            XCTAssertEqual(last.beatTick(at: 400), bars * 1920 - 480)
+        }
+    }
+}

@@ -1,0 +1,111 @@
+import SwiftUI
+
+/// Project positions are measured in bars. Only drawing and gestures use points.
+struct ArrangementViewport: Equatable {
+    let bars: Int
+    let width: Double
+    let zoom: Double
+    let start: Double
+
+    init(bars: Int, width: Double, zoom: Double = 0, start: Double = 0) {
+        self.bars = max(1, bars)
+        self.width = max(1, width)
+        self.zoom = min(1, max(0, zoom))
+        let count = Double(self.bars)
+        let span = count / pow(count * 4, self.zoom)
+        self.start = min(count - span, max(0, start))
+    }
+
+    var span: Double { Double(bars) / pow(Double(bars) * 4, zoom) }
+    var barWidth: Double { width / span }
+    var end: Double { start + span }
+    var visible: Range<Int> { Int(floor(start))..<min(bars, Int(ceil(end))) }
+    var labelInterval: Int { 1 << max(0, Int(ceil(log2(34 / barWidth)))) }
+
+    func x(_ bar: Double) -> Double { (bar - start) * barWidth }
+    func position(_ x: Double) -> Double { start + x / barWidth }
+    func bar(at x: Double) -> Int { max(0, min(bars - 1, Int(floor(position(x))))) }
+    func beatTick(at x: Double) -> Int {
+        max(0, min(bars * 4 - 1, Int(floor(position(x) * 4)))) * MIDIComposition.ticksPerBeat
+    }
+
+    func zoomed(to value: Double, at x: Double) -> Self {
+        let target = Self(bars: bars, width: width, zoom: value)
+        let anchor = min(width, max(0, x))
+        return target.scrolled(to: position(anchor) - anchor / target.barWidth)
+    }
+
+    func scrolled(to bar: Double) -> Self {
+        Self(bars: bars, width: width, zoom: zoom, start: bar)
+    }
+
+    func following(_ bar: Double) -> Self {
+        (start..<end).contains(bar) ? self : scrolled(to: bar - span * 0.1)
+    }
+}
+
+struct ArrangementScrollBar: View {
+    let viewport: ArrangementViewport
+    let move: (Double) -> Void
+    @State private var origin: Double?
+
+    var body: some View {
+        GeometryReader { proxy in
+            let width = proxy.size.width
+            let thumb = min(width, max(28, width * viewport.span / Double(viewport.bars)))
+            let limit = Double(viewport.bars) - viewport.span
+            let scale = limit > 0 ? (width - thumb) / limit : 0
+            let left = viewport.start * scale
+            ZStack(alignment: .leading) {
+                Capsule().fill(.black.opacity(0.35))
+                Capsule().fill(.white.opacity(origin == nil ? 0.29 : 0.52))
+                    .frame(width: thumb).offset(x: left)
+            }
+            .frame(height: 8)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { value in
+                guard scale > 0 else { return }
+                if origin == nil {
+                    let x = value.startLocation.x
+                    origin = (left...left + thumb).contains(x) ? left : x - thumb / 2
+                }
+                move(((origin ?? left) + value.translation.width) / scale)
+            }.onEnded { _ in origin = nil })
+        }
+        .accessibilityElement()
+        .accessibilityLabel("Arrangement scroll")
+        .accessibilityValue("Bar \(viewport.visible.lowerBound + 1)")
+        .accessibilityAdjustableAction { direction in
+            move(viewport.start + viewport.span * (direction == .increment ? 0.5 : -0.5))
+        }
+    }
+}
+
+/// Observe only the timeline under the pointer. Vertical wheel events stay with the track list.
+struct ArrangementInput: NSViewRepresentable {
+    let handle: (NSEvent, CGFloat) -> Bool
+    final class Coordinator {
+        var monitor: Any?
+        var handle: (NSEvent, CGFloat) -> Bool
+        init(_ handle: @escaping (NSEvent, CGFloat) -> Bool) { self.handle = handle }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator(handle) }
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        let coordinator = context.coordinator
+        coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .magnify]) {
+            [weak view, weak coordinator] event in
+            guard let view, !view.isHiddenOrHasHiddenAncestor, let window = view.window,
+                  event.window === window, window.isKeyWindow else { return event }
+            let point = view.convert(event.locationInWindow, from: nil)
+            guard view.visibleRect.contains(point) else { return event }
+            return coordinator?.handle(event, point.x) == true ? nil : event
+        }
+        return view
+    }
+    func updateNSView(_ view: NSView, context: Context) { context.coordinator.handle = handle }
+    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
+        if let monitor = coordinator.monitor { NSEvent.removeMonitor(monitor) }
+    }
+}

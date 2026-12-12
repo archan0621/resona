@@ -7,7 +7,10 @@ struct MIDIEditorView: View {
     private static let storageKey = "resona.midi.composition"
     private static let rulerHeight = 28.0
     private static let arrangementRulerHeight = 30.0
-    private static let arrangementLaneHeight = 76.0
+    @State private var laneHeight = 76.0
+    @State private var arrangementZoom = 0.0
+    @State private var arrangementStart = 0.0
+    @State private var followsPlayhead = false
     private let lowestPitch = 0
     private let highestPitch = 127
     @AppStorage("resona.midi.metronome") private var metronome = false
@@ -158,6 +161,8 @@ struct MIDIEditorView: View {
         transport.stop()
         cycle = nil
         showsLivePiano = false
+        arrangementZoom = 0
+        arrangementStart = 0
         workspace.replaceProject(song)
         activate(song.active)
         isFocused = false
@@ -233,6 +238,8 @@ struct MIDIEditorView: View {
             let imported = try MIDIComposition.readMIDI(Data(contentsOf: url))
             transport.stop()
             cycle = nil
+            arrangementZoom = 0
+            arrangementStart = 0
             if composition.tracks.count == 1 && composition.notes.isEmpty {
                 composition = imported
                 activate(0)
@@ -262,8 +269,8 @@ struct MIDIEditorView: View {
                     editorArea.disabled(take != nil)
                 } else {
                     VSplitView {
-                        trackArea.frame(minHeight: showsLivePiano ? 106 : 124,
-                                        idealHeight: 180, maxHeight: showsLivePiano ? 160 : 240)
+                        trackArea.frame(minHeight: showsLivePiano ? 114 : 130,
+                                        idealHeight: 180, maxHeight: .infinity)
                         editorArea.frame(minHeight: showsLivePiano ? 160 : 260)
                     }
                     .disabled(take != nil)
@@ -558,20 +565,155 @@ struct MIDIEditorView: View {
         return String(format: "%03d . %d", beat / 4 + 1, beat % 4 + 1)
     }
 
+    private var playheadBar: Double {
+        transport.position / composition.duration * Double(composition.bars)
+    }
+
+    private func navigate(_ view: ArrangementViewport) {
+        arrangementZoom = view.zoom
+        arrangementStart = view.start
+    }
+
     private var trackArea: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.vertical) {
-                VStack(spacing: 0) {
-                    ForEach(composition.tracks.indices, id: \.self) { index in
-                        trackRow(index).id(composition.tracks[index].id)
+        GeometryReader { proxy in
+            let view = ArrangementViewport(bars: composition.bars, width: proxy.size.width - 185,
+                                           zoom: arrangementZoom, start: arrangementStart)
+            VStack(spacing: 0) {
+                arrangementRuler(view)
+                ScrollViewReader { rows in
+                    ScrollView(.vertical) {
+                        LazyVStack(spacing: 0) {
+                            ForEach(composition.tracks.indices, id: \.self) { index in
+                                trackRow(index, view: view).id(composition.tracks[index].id)
+                            }
+                        }
                     }
+                    .onChange(of: composition.active) { _, _ in rows.scrollTo(composition.current.id) }
+                    .onChange(of: composition.current.id) { _, id in rows.scrollTo(id) }
+                    .onAppear { rows.scrollTo(composition.current.id) }
+                }
+                arrangementControls(view)
+            }
+            .onChange(of: playheadBar) { _, bar in
+                if followsPlayhead && placement == nil && resizingRegionFrom == nil {
+                    let next = view.following(bar)
+                    if next.start != view.start { navigate(next) }
                 }
             }
-            .onChange(of: composition.active) { _, _ in proxy.scrollTo(composition.current.id) }
-            .onChange(of: composition.current.id) { _, id in proxy.scrollTo(id) }
-            .onAppear { proxy.scrollTo(composition.current.id) }
+            .background(ArrangementInput { event, x in
+                guard x >= 185, placement == nil, resizingRegionFrom == nil else { return false }
+                let pointer = x - 185
+                let head = view.x(playheadBar)
+                let anchor = abs(pointer - head) < 14 ? head : pointer
+                if event.type == .magnify {
+                    navigate(view.zoomed(to: view.zoom + event.magnification / 2, at: anchor))
+                } else if event.modifierFlags.contains(.option) {
+                    let delta = event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 0.002 : 0.04)
+                    navigate(view.zoomed(to: view.zoom + delta, at: anchor))
+                } else {
+                    let delta = event.scrollingDeltaX
+                    guard abs(delta) > abs(event.scrollingDeltaY), view.zoom > 0 else { return false }
+                    followsPlayhead = false
+                    navigate(view.scrolled(to: view.start - delta * (event.hasPreciseScrollingDeltas ? 1 : 24) / view.barWidth))
+                }
+                return true
+            })
         }
         .background(surface)
+    }
+
+    private func arrangementControls(_ view: ArrangementViewport) -> some View {
+        HStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.up.and.down")
+                Slider(value: $laneHeight, in: 60...140)
+                    .accessibilityLabel("Track height")
+                Button {
+                    navigate(view.zoomed(to: 0, at: 0))
+                    laneHeight = 76
+                } label: { Image(systemName: "arrow.left.and.right.square") }
+                .accessibilityLabel("Fit project")
+                .help("Show all bars and reset track height")
+            }
+            .padding(.horizontal, 10)
+            .frame(width: 185)
+            ArrangementScrollBar(viewport: view) { start in
+                followsPlayhead = false
+                navigate(view.scrolled(to: start))
+            }
+            HStack(spacing: 5) {
+                Image(systemName: "arrow.left.and.right")
+                Slider(value: Binding(get: { view.zoom }, set: { value in
+                    let head = view.x(playheadBar)
+                    let anchor = (0...view.width).contains(head) ? head : view.width / 2
+                    navigate(view.zoomed(to: value, at: anchor))
+                }), in: 0...1)
+                .accessibilityLabel("Arrangement zoom")
+                .help("Horizontal zoom · Pinch or Option-scroll over the tracks")
+            }
+            .padding(.horizontal, 10)
+            .frame(width: 150)
+        }
+        .buttonStyle(.plain)
+        .controlSize(.small)
+        .font(.caption)
+        .frame(height: 24)
+        .background(panel)
+    }
+
+    private func arrangementRuler(_ view: ArrangementViewport) -> some View {
+        HStack(spacing: 0) {
+            HStack {
+                Button {
+                    composition.tracks.append(MIDITrack())
+                    activate(composition.tracks.count - 1)
+                } label: { Image(systemName: "plus") }
+                .accessibilityLabel("Add Instrument Track")
+                Text("Tracks").font(.caption.bold())
+                Spacer()
+                Button {
+                    followsPlayhead.toggle()
+                    if followsPlayhead { navigate(view.following(playheadBar)) }
+                } label: {
+                    Image(systemName: "arrow.right.to.line").foregroundStyle(followsPlayhead ? accent : .secondary)
+                }
+                .accessibilityLabel("Follow playhead")
+                .accessibilityValue(followsPlayhead ? "On" : "Off")
+                .help("Scroll the arrangement with the playhead")
+            }
+            .controlSize(.small)
+            .padding(.horizontal, 10)
+            .frame(width: 185)
+            Canvas { context, size in
+                drawArrangementGrid(in: &context, size: size, view: view, ruler: true)
+                drawArrangementOverlay(in: &context, size: size, view: view, active: true, ruler: true)
+            }
+            .contentShape(Rectangle())
+            .gesture(barGesture(view, track: nil))
+            .contextMenu { barActions(composition.active) }
+            .accessibilityLabel("Arrangement ruler")
+            .accessibilityValue("Bars \(view.visible.lowerBound + 1)–\(view.visible.upperBound)")
+            .help("Click to seek · Drag to select bars · Right-click to create or split")
+        }
+        .frame(height: Self.arrangementRulerHeight)
+        .background(panel)
+    }
+
+    private func barGesture(_ view: ArrangementViewport, track: Int?) -> some Gesture {
+        DragGesture(minimumDistance: 0).onChanged { value in
+            if let track, composition.active != track { activate(track) }
+            if track == nil && abs(value.translation.width) < 3 { return }
+            let first = view.bar(at: value.startLocation.x)
+            let last = view.bar(at: value.location.x)
+            regionSelected = false
+            selectedBars = min(first, last)...max(first, last)
+            selectedRegionRange = nil
+            selectedNotes.removeAll()
+        }.onEnded { value in
+            if track == nil && abs(value.translation.width) < 3 {
+                seek(to: view.beatTick(at: value.location.x))
+            }
+        }
     }
 
     private func chooseInstrument(_ voice: MIDIInstrument) {
@@ -631,7 +773,7 @@ struct MIDIEditorView: View {
         .controlSize(.small)
     }
 
-    private func trackRow(_ index: Int) -> some View {
+    private func trackRow(_ index: Int, view: ArrangementViewport) -> some View {
         let part = composition.tracks[index]
         let binding = Binding<MIDITrack>(
             get: { composition.tracks.first { $0.id == part.id } ?? part },
@@ -641,22 +783,8 @@ struct MIDIEditorView: View {
                 }
             })
         let active = index == composition.active
-        let ruler = index == 0 ? Self.arrangementRulerHeight : 0
         return HStack(spacing: 0) {
             VStack(spacing: 0) {
-                if index == 0 {
-                    HStack {
-                        Text("Tracks").font(.caption.bold())
-                        Spacer()
-                        Button {
-                            composition.tracks.append(MIDITrack())
-                            activate(composition.tracks.count - 1)
-                        } label: { Image(systemName: "plus") }
-                        .help("Add Instrument Track")
-                        .accessibilityLabel("Add Instrument Track")
-                    }
-                    .frame(height: ruler)
-                }
                 VStack(spacing: 5) {
                     HStack {
                         Button("\(index + 1)") { activate(index) }.buttonStyle(.plain)
@@ -670,7 +798,7 @@ struct MIDIEditorView: View {
                     }
                     .toggleStyle(.button)
                 }
-                .frame(height: Self.arrangementLaneHeight)
+                .frame(height: laneHeight)
             }
             .controlSize(.small)
             .padding(.horizontal, 10)
@@ -680,56 +808,36 @@ struct MIDIEditorView: View {
             .onTapGesture { activate(index) }
             .contextMenu { trackCommands(index) }
             Rectangle().fill(.white.opacity(0.09)).frame(width: 1)
-            GeometryReader { geometry in
-                let width = geometry.size.width
-                let barWidth = width / Double(composition.bars)
-                ZStack(alignment: .topLeading) {
-                    Canvas { context, size in
-                        drawArrangement(in: &context, size: size, part: part, active: active, ruler: ruler)
-                    }
-                    .contentShape(Rectangle())
-                    .gesture(DragGesture(minimumDistance: 0).onChanged { value in
-                        guard width > 0 else { return }
-                        if value.startLocation.y >= ruler, composition.active != index { activate(index) }
-                        let first = arrangementBar(at: value.startLocation.x, width: width)
-                        let last = arrangementBar(at: value.location.x, width: width)
-                        regionSelected = false
-                        selectedBars = min(first, last)...max(first, last)
-                        selectedRegionRange = nil
-                        selectedNotes.removeAll()
-                    }.onEnded { value in
-                        guard value.startLocation.y < ruler, abs(value.translation.width) < 3, width > 0 else { return }
-                        let beats = value.location.x / width * Double(composition.bars * 4)
-                        seek(to: Int(beats.rounded(.down)) * MIDIComposition.ticksPerBeat)
-                    })
-                    .contextMenu { barActions(index == 0 ? composition.active : index) }
-                    .accessibilityLabel("Arrangement overview, \(composition.bars) bars")
-                    .help("Click to seek · Drag the ruler to select bars · Right-click to create or split")
-                    ForEach(part.regions) { region in
-                        regionControl(region, track: index, barWidth: barWidth, ruler: ruler)
-                    }
-                    if let placement, placement.destination == index {
-                        let valid = composition.canTransfer(placement.source, from: composition.active,
-                                                            to: index, at: placement.start, copy: placement.copy)
-                        RoundedRectangle(cornerRadius: 5)
-                            .fill((valid ? Color.green : .red).opacity(0.45))
-                            .overlay { Text(placement.copy ? "Copy" : "Move").font(.caption.bold()) }
-                            .frame(width: Double(placement.source.bars) * barWidth,
-                                   height: Self.arrangementLaneHeight - 16)
-                            .offset(x: Double(placement.start) * barWidth, y: ruler + 8)
-                            .allowsHitTesting(false)
-                    }
+            ZStack(alignment: .topLeading) {
+                Canvas { context, size in
+                    drawArrangementGrid(in: &context, size: size, view: view, ruler: false)
+                    drawArrangement(in: &context, size: size, view: view, part: part, active: active)
+                    drawArrangementOverlay(in: &context, size: size, view: view, active: active, ruler: false)
                 }
-                .clipped()
+                .contentShape(Rectangle())
+                .gesture(barGesture(view, track: index))
+                .contextMenu { barActions(index) }
+                .accessibilityLabel("Arrangement overview, \(composition.bars) bars")
+                ForEach(part.regions.filter { view.visible.overlaps($0.range) }) { region in
+                    regionControl(region, track: index, view: view)
+                }
+                if let placement, placement.destination == index {
+                    let valid = composition.canTransfer(placement.source, from: composition.active,
+                                                        to: index, at: placement.start, copy: placement.copy)
+                    RoundedRectangle(cornerRadius: 5)
+                        .fill((valid ? Color.green : .red).opacity(0.45))
+                        .overlay { Text(placement.copy ? "Copy" : "Move").font(.caption.bold()) }
+                        .frame(width: Double(placement.source.bars) * view.barWidth, height: laneHeight - 16)
+                        .offset(x: view.x(Double(placement.start)), y: 8)
+                        .allowsHitTesting(false)
+                }
             }
+            .frame(width: view.width, height: laneHeight, alignment: .topLeading)
+            .clipped()
+            .contentShape(Rectangle())
         }
-        .frame(height: ruler + Self.arrangementLaneHeight)
+        .frame(height: laneHeight)
         .background(surface)
-    }
-
-    private func arrangementBar(at x: Double, width: Double) -> Int {
-        let fraction = min(1, max(0, x / width))
-        return min(composition.bars - 1, Int(fraction * Double(composition.bars)))
     }
 
     private func focusRegion(_ id: UUID?, track: Int) {
@@ -760,7 +868,8 @@ struct MIDIEditorView: View {
         }
     }
 
-    private func regionControl(_ region: MIDIRegion, track: Int, barWidth: Double, ruler: Double) -> some View {
+    private func regionControl(_ region: MIDIRegion, track: Int, view: ArrangementViewport) -> some View {
+        let barWidth = view.barWidth
         let active = composition.active == track && focusedRegion?.id == region.id
         let width = Double(region.bars) * barWidth
         return ZStack(alignment: .trailing) {
@@ -771,7 +880,7 @@ struct MIDIEditorView: View {
                         guard barWidth > 0 else { return }
                         if !active || !regionSelected { focusRegion(region.id, track: track) }
                         let delta = Int((value.translation.width / barWidth).rounded())
-                        let rows = Int((value.translation.height / Self.arrangementLaneHeight).rounded())
+                        let rows = Int((value.translation.height / laneHeight).rounded())
                         let destination = min(composition.tracks.count - 1, max(0, track + rows))
                         placement = delta == 0 && destination == track ? nil : RegionPlacement(
                             source: region, destination: destination, start: region.start + delta,
@@ -791,7 +900,7 @@ struct MIDIEditorView: View {
                 Capsule()
                     .fill(accent.opacity(regionSelected ? 1 : 0.65))
                     .frame(width: min(3, width / 4), height: 22)
-                    .frame(width: min(14, width / 3), height: Self.arrangementLaneHeight - 16)
+                    .frame(width: min(14, width / 3), height: laneHeight - 16)
                     .contentShape(Rectangle())
                     .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
                         .onChanged { value in
@@ -810,9 +919,9 @@ struct MIDIEditorView: View {
                     .help("Drag to resize the MIDI region by bars")
             }
         }
-        .frame(width: width, height: Self.arrangementLaneHeight - 16)
+        .frame(width: width, height: laneHeight - 16)
         .contextMenu { regionActions(region, track: track) }
-        .offset(x: Double(region.start) * barWidth, y: ruler + 8)
+        .offset(x: view.x(Double(region.start)), y: 8)
     }
 
     @ViewBuilder
@@ -868,69 +977,91 @@ struct MIDIEditorView: View {
         composition.current.resizeRegion(region.id, bars: bars, limit: composition.bars)
     }
 
-    private func drawArrangement(in context: inout GraphicsContext, size: CGSize, part: MIDITrack,
-                                 active: Bool, ruler: Double) {
-        let laneHeight = Self.arrangementLaneHeight
-        let barWidth = size.width / Double(composition.bars)
-        let duration = Double(composition.bars * 4 * MIDIComposition.ticksPerBeat)
-        context.fill(Path(CGRect(x: 0, y: 0, width: size.width, height: ruler)),
-                     with: .color(panel))
-        context.fill(Path(CGRect(x: 0, y: ruler, width: size.width, height: laneHeight)),
-                     with: .color(.white.opacity(0.025)))
-        let labelEvery = max(1, Int(ceil(30 / max(1, barWidth))))
-        for bar in 0..<composition.bars {
-            let x = Double(bar) * barWidth
-            let labeled = bar.isMultiple(of: labelEvery)
-            context.fill(Path(CGRect(x: x, y: ruler, width: 1, height: max(0, size.height - ruler))),
-                         with: .color(.white.opacity(labeled ? 0.13 : 0.055)))
-            if labeled && ruler > 0 {
+    private func drawArrangementGrid(in context: inout GraphicsContext, size: CGSize,
+                                     view: ArrangementViewport, ruler: Bool) {
+        let interval = view.labelInterval
+        for bar in view.visible {
+            let x = view.x(Double(bar))
+            let labeled = bar.isMultiple(of: interval)
+            if labeled || view.barWidth > 5 {
+                context.fill(Path(CGRect(x: x, y: 0, width: 1, height: size.height)),
+                             with: .color(.white.opacity(labeled ? 0.16 : 0.06)))
+            }
+            if ruler && labeled {
                 context.draw(Text("\(bar + 1)").font(.system(size: 10, design: .monospaced))
-                    .foregroundColor(.white.opacity(0.62)),
-                             at: CGPoint(x: x + 7, y: ruler / 2), anchor: .leading)
+                    .foregroundColor(.white.opacity(0.8)),
+                             at: CGPoint(x: x + 5, y: size.height / 2), anchor: .leading)
+            }
+            if view.barWidth >= 88 {
+                for beat in 1...3 {
+                    let bx = x + Double(beat) * view.barWidth / 4
+                    let y = ruler ? size.height - 7 : 0
+                    context.fill(Path(CGRect(x: bx, y: y, width: 1, height: size.height - y)),
+                                 with: .color(.white.opacity(ruler ? 0.4 : 0.065)))
+                    if ruler && view.barWidth >= 240 {
+                        context.draw(Text("\(bar + 1).\(beat + 1)").font(.system(size: 9, design: .monospaced))
+                            .foregroundColor(.white.opacity(0.52)),
+                                     at: CGPoint(x: bx + 3, y: size.height / 2), anchor: .leading)
+                    }
+                }
             }
         }
-        context.fill(Path(CGRect(x: 0, y: ruler + laneHeight, width: size.width, height: 1)),
+    }
+
+    private func drawArrangement(in context: inout GraphicsContext, size: CGSize, view: ArrangementViewport,
+                                 part: MIDITrack, active: Bool) {
+        context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.white.opacity(active ? 0.05 : 0.025)))
+        context.fill(Path(CGRect(x: 0, y: laneHeight - 1, width: size.width, height: 1)),
                      with: .color(.white.opacity(0.08)))
         let selected = active && regionSelected ? focusedRegion?.id : nil
-        for block in part.regions {
-            let width = Double(block.bars) * barWidth
-            let rect = CGRect(x: Double(block.start) * barWidth + 1, y: ruler + 8,
+        for block in part.regions where view.visible.overlaps(block.range) {
+            let width = Double(block.bars) * view.barWidth
+            let rect = CGRect(x: view.x(Double(block.start)) + 1, y: 8,
                               width: max(1, width - 2), height: laneHeight - 16)
             let path = Path(roundedRect: rect, cornerRadius: 5)
             let focused = block.id == selected
             let color = part.muted ? Color.gray : Color(red: 0.28, green: 0.83, blue: 0.47)
             context.fill(path, with: .color(color.opacity(focused ? 0.57 : 0.33)))
             context.stroke(path, with: .color(focused ? .white : color.opacity(0.75)))
-            if width > 48 {
+            let left = max(0, rect.minX)
+            let visibleWidth = min(size.width, rect.maxX) - left
+            if visibleWidth > 48 {
                 let label = Text(part.title).font(.system(size: 10, weight: .semibold))
-                context.draw(label.foregroundColor(.white), in: CGRect(x: rect.minX + 6, y: rect.minY + 3,
-                                                                      width: width - 20, height: 13))
+                context.draw(label.foregroundColor(.white), in: CGRect(x: left + 6, y: rect.minY + 3,
+                                                                      width: visibleWidth - 18, height: 13))
             }
         }
         let low = part.notes.map(\.pitch).min() ?? 0
         let spread = max(12, (part.notes.map(\.pitch).max() ?? 0) - low)
+        let unit = Double(MIDIComposition.ticksPerBar)
         for note in part.notes {
-            let x = Double(note.startTick) / duration * size.width
-            let width = Double(note.durationTicks) / duration * size.width
-            let y = ruler + laneHeight - 15 - Double(note.pitch - low) / Double(spread) * (laneHeight - 44)
+            let x = view.x(Double(note.startTick) / unit)
+            let width = Double(note.durationTicks) / unit * view.barWidth
+            guard x < size.width, x + width > 0 else { continue }
+            let y = laneHeight - 15 - Double(note.pitch - low) / Double(spread) * (laneHeight - 44)
             context.fill(Path(CGRect(x: x, y: y, width: max(1, width), height: 2)),
                          with: .color(.white.opacity(0.85)))
         }
+    }
+
+    private func drawArrangementOverlay(in context: inout GraphicsContext, size: CGSize,
+                                        view: ArrangementViewport, active: Bool, ruler: Bool) {
+        let unit = Double(MIDIComposition.ticksPerBar)
         if active, let range = selectedRegionRange ?? selectedBarTicks {
-            let x = Double(range.lowerBound) / duration * size.width
-            let width = Double(range.count) / duration * size.width
+            let x = view.x(Double(range.lowerBound) / unit)
+            let width = Double(range.count) / unit * view.barWidth
             let selection = Path(CGRect(x: x, y: 0, width: width, height: size.height))
             context.fill(selection, with: .color(accent.opacity(0.14)))
             context.stroke(selection, with: .color(accent.opacity(0.75)))
         }
         if let cycle {
-            let x = Double(cycle.lowerBound) / duration * size.width
-            let width = Double(cycle.count) / duration * size.width
-            context.fill(Path(CGRect(x: x, y: 0, width: width, height: max(3, ruler))),
+            let x = view.x(Double(cycle.lowerBound) / unit)
+            let width = Double(cycle.count) / unit * view.barWidth
+            context.fill(Path(CGRect(x: x, y: 0, width: width, height: ruler ? size.height : 3)),
                          with: .color(.yellow.opacity(0.35)))
         }
-        drawPlayhead(in: &context, x: transport.position / composition.duration * size.width,
-                     height: size.height, ruler: ruler)
+        drawPlayhead(in: &context, x: view.x(playheadBar),
+                     height: size.height, ruler: ruler ? size.height : 0)
     }
 
     private func drawPlayhead(in context: inout GraphicsContext, x: Double, height: Double, ruler: Double) {
