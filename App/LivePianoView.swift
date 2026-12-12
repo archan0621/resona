@@ -14,49 +14,68 @@ struct LivePianoView: View {
     let mix: InstrumentMix
     @Binding var input: ChordInput
     let canStep: Bool
-    let insert: ([Int: Int], Int) -> Bool
+    let insert: ([Int: Int], Int, Int) -> Bool
+    let tie: (Int) -> Bool
     let receive: (MIDITake.Event, UUID) -> Void
     @State private var soundingTrack: UUID?
     let dismiss: () -> Void
     @State private var octaveShift = 0
     @State private var velocity = 96
     @State private var sustain = false
-    @State private var heldKeys: [String: UInt8] = [:]
+    @AppStorage("resona.piano.docked") private var docked = false
+    @AppStorage("resona.piano.typing") private var typing = true
+    @State private var heldKeys: [UInt16: UInt8] = [:]
+    @State private var expression = MIDIExpression()
+    @State private var bendSource: MIDIHeldKeys.Origin?
+    @State private var modSource: MIDIHeldKeys.Origin?
     @State private var mousePitch: UInt8?
     @State private var audioError: String?
     @State private var autoStep = false
-    @State private var length = 480
+    @State private var rhythm = MIDIStepRhythm()
     @State private var step = MIDIStepInput()
-
-    private static let whiteKeys = [("A", 0), ("S", 2), ("D", 4), ("F", 5),
-                                    ("G", 7), ("H", 9), ("J", 11), ("K", 12), ("L", 14), (";", 16)]
-    private static let blackKeys = [("W", 1, 1), ("E", 3, 2), ("T", 6, 4), ("Y", 8, 5),
-                                    ("U", 10, 6), ("O", 13, 8), ("P", 15, 9)]
-
-    private static let physicalKeys: [UInt16: String] = [
-        0: "A", 1: "S", 2: "D", 3: "F", 5: "G", 4: "H", 38: "J", 40: "K", 37: "L", 41: ";",
-        13: "W", 14: "E", 17: "T", 16: "Y", 32: "U", 31: "O", 35: "P",
-        6: "Z", 7: "X", 8: "C", 9: "V"
-    ]
 
     private var basePitch: Int { 60 + octaveShift * 12 }
 
     var body: some View {
         VStack(spacing: 0) {
-            if visible { keyboardPanel }
-            else { Color.clear.frame(height: 0).accessibilityHidden(true) }
+            if visible && docked {
+                keyboardPanel.frame(height: 250)
+            } else {
+                Color.clear.frame(height: 0).accessibilityHidden(true)
+            }
         }
+        .background {
+            if visible {
+                MIDIKeyInput(handle: handleKey)
+                if !docked {
+                    MIDIPianoPanel(title: "\(typing ? "Musical Typing" : "Keyboard") — \(part.title)",
+                                   dismiss: dismiss, content: keyboardPanel)
+                }
+            }
+        }
+        .onChange(of: expression) { piano.setExpression(expression) }
         .onReceive(midi.events) { event in
             switch event {
             case .message(let origin, let action):
                 guard NSApp.isActive, NSApp.keyWindow?.attachedSheet == nil else { return }
                 switch action {
                 case .note(_, 1...), .pedal(true): guard prepareIfNeeded() else { return }
+                case .pitchBend(let value):
+                    bendSource = origin
+                    expression.bend = value
+                case .modulation(let value):
+                    modSource = origin
+                    expression.modulation = value
+                case .resetControllers, .reset:
+                    if bendSource == origin { expression.bend = 0; bendSource = nil }
+                    if modSource == origin { expression.modulation = 0; modSource = nil }
                 default: break
                 }
                 if case .reset = action { step.cancel() }
                 play(held.route(action, from: origin))
             case .disconnect(let source):
+                if bendSource?.source == source { expression.bend = 0; bendSource = nil }
+                if modSource?.source == source { expression.modulation = 0; modSource = nil }
                 step.cancel()
                 play(held.release(source: source))
             }
@@ -75,6 +94,7 @@ struct LivePianoView: View {
                 heldKeys.removeAll()
                 mousePitch = nil
                 sustain = false
+                resetExpression()
             }
         }
         .onAppear(perform: prepareInstrument)
@@ -89,59 +109,99 @@ struct LivePianoView: View {
     }
 
     private var keyboardPanel: some View {
-        VStack(spacing: 9) {
-            HStack(spacing: 12) {
-                Label(part.instrument, systemImage: "pianokeys").font(.headline).lineLimit(1)
-                Menu { MIDIInputOptions(midi: midi) } label: {
-                    Label("MIDI In", systemImage: "cable.connector")
+        VStack(spacing: 8) {
+            HStack(spacing: 10) {
+                Picker("Keyboard Mode", selection: $typing) {
+                    Image(systemName: "keyboard").accessibilityLabel("Musical Typing").tag(true)
+                    Image(systemName: "pianokeys").accessibilityLabel("Onscreen Keyboard").tag(false)
                 }
-                .fixedSize()
-                .accessibilityLabel("MIDI Inputs")
-                .help("Choose external MIDI ports")
-                if !part.drums, !input.velocities.isEmpty {
-                    Text(input.label).font(.headline).foregroundStyle(accent)
-                        .lineLimit(1).accessibilityLabel("Live Chord").accessibilityValue(input.label)
-                }
+                .pickerStyle(.segmented).labelsHidden().frame(width: 82)
+                .help("Switch between computer keys and a three-octave piano")
+                MIDIRangeNavigator(octaveShift: $octaveShift, typing: typing, sounding: Set(input.velocities.keys))
+                    .frame(maxWidth: 400).frame(height: 26)
                 Spacer(minLength: 0)
-                Stepper("Octave C\(basePitch / 12 - 1)", value: $octaveShift, in: -5...4)
-                    .help("Lower or raise the octave (Z / X)")
-                Stepper("Velocity \(velocity)", value: $velocity, in: 1...127)
-                    .help("Lower or raise velocity (C / V)")
-                Button {
-                    toggleSustain()
-                } label: {
-                    Label("Sustain", systemImage: sustain ? "pedal.accelerator.fill" : "pedal.accelerator")
+                Text(input.velocities.isEmpty ? part.title : input.label)
+                    .font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                    .foregroundStyle(input.velocities.isEmpty ? Color.white : accent)
+                    .accessibilityLabel(input.velocities.isEmpty ? "Instrument" : "Live Chord")
+                    .accessibilityValue(input.velocities.isEmpty ? part.title : input.label)
+                Menu { MIDIInputOptions(midi: midi) } label: {
+                    Image(systemName: "cable.connector")
                 }
-                .tint(sustain ? accent : nil)
-                .accessibilityValue(sustain ? "On" : "Off")
-                .help("Toggle sustain (Tab)")
-                Button(action: dismiss) {
-                    Image(systemName: "xmark")
+                .fixedSize().accessibilityLabel("MIDI Inputs").help("Choose external MIDI ports")
+                Button { docked.toggle() } label: {
+                    Image(systemName: docked ? "macwindow.on.rectangle" : "rectangle.bottomthird.inset.filled")
                 }
-                .accessibilityLabel("Close Piano")
-                .help("Close Piano (Esc)")
+                .accessibilityLabel(docked ? "Float Piano" : "Dock Piano")
+                .help(docked ? "Open a floating piano window" : "Dock below the editor")
+                if docked {
+                    Button(action: dismiss) { Image(systemName: "xmark") }
+                        .accessibilityLabel("Close Piano").help("Close Piano (Esc)")
+                }
             }
-            .font(.caption)
-            .controlSize(.small)
-            keyboard.frame(height: 100)
-            HStack {
+            HStack(spacing: 14) {
+                Button(action: toggleSustain) {
+                    VStack(spacing: 3) {
+                        Text("Sustain").font(.caption2.weight(.medium))
+                        Text("tab").font(.system(size: 12, weight: .bold, design: .monospaced))
+                            .frame(width: 70, height: 25)
+                            .background(Color.green.opacity(sustain ? 0.85 : 0.28), in: RoundedRectangle(cornerRadius: 5))
+                    }
+                }
+                .buttonStyle(.plain).accessibilityLabel("Sustain").accessibilityValue(sustain ? "On" : "Off")
+                .help("Toggle sustain (Tab)")
+                MIDIExpressionControls(expression: $expression)
+                Spacer(minLength: 0)
+                adjuster("Octave", value: MIDINote.name(basePitch), keys: ["Z", "X"], color: .orange) {
+                    octaveShift = max(-5, min(4, octaveShift + $0))
+                }
+                adjuster("Velocity", value: String(velocity), keys: ["C", "V"], color: .yellow) {
+                    velocity = max(1, min(127, velocity + 8 * $0))
+                }
+            }
+            MIDIKeybed(basePitch: basePitch, typing: typing, pressed: Set(heldKeys.values.map(Int.init)),
+                       sounding: Set(input.velocities.keys), onTouch: touch)
+                .frame(maxHeight: .infinity)
+            HStack(spacing: 8) {
                 if let audioError {
                     Label(audioError, systemImage: "exclamationmark.circle").foregroundStyle(.red)
+                        .lineLimit(1).help(audioError)
                 } else {
-                    Text(autoStep ? "Release all keys or lift sustain to enter a step" : "Z / X  Octave    ·    C / V  Velocity    ·    Tab  Sustain")
-                        .foregroundStyle(.secondary)
+                    Text(typing ? "Z X  Octave    C V  Velocity" : "Play lower on a key for more velocity")
+                        .foregroundStyle(.secondary).lineLimit(1)
                 }
-                Spacer()
-                stepControls
+                Spacer(minLength: 0)
+                stepControls.fixedSize()
             }
-            .font(.caption)
-            .lineLimit(1)
         }
+        .controlSize(.small)
+        .font(.caption)
         .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .background(panel)
-        .overlay(alignment: .top) { Rectangle().fill(accent.opacity(0.4)).frame(height: 1) }
-        .background(MIDIKeyInput(handle: handleKey))
+        .padding(.vertical, 10)
+        .background(LinearGradient(colors: [Color(white: 0.21), panel], startPoint: .top, endPoint: .bottom))
+        .environment(\.colorScheme, .dark)
+    }
+
+    private func adjuster(_ title: String, value: String, keys: [String], color: Color,
+                          change: @escaping (Int) -> Void) -> some View {
+        VStack(spacing: 3) {
+            HStack(spacing: 3) {
+                Text(title).foregroundStyle(.secondary)
+                Text(value).monospacedDigit()
+            }.font(.system(size: 10, weight: .semibold))
+            HStack(spacing: 4) {
+                ForEach(keys.indices, id: \.self) { i in
+                    Button { change(i == 0 ? -1 : 1) } label: {
+                        Text(keys[i]).font(.system(size: 12, weight: .bold, design: .monospaced))
+                            .frame(width: 35, height: 25)
+                            .background(color.opacity(0.3), in: RoundedRectangle(cornerRadius: 5))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(title) \(i == 0 ? "Down" : "Up")")
+                    .accessibilityValue(value)
+                }
+            }
+        }
     }
 
     private var stepControls: some View {
@@ -149,17 +209,15 @@ struct LivePianoView: View {
             Toggle("Step Input", isOn: $autoStep)
                 .toggleStyle(.button).tint(.red)
                 .help("Write each note or chord when all keys are released")
-            Picker("Step Length", selection: $length) {
-                Text("1 Bar").tag(1920)
-                Text("1/2").tag(960)
-                Text("1/4").tag(480)
-                Text("1/8").tag(240)
-                Text("1/16").tag(120)
-                Text("1/32").tag(60)
-                Text("1/4T").tag(320)
-                Text("1/8T").tag(160)
-                Text("1/16T").tag(80)
-            }.labelsHidden().frame(width: 72)
+            MIDIStepRhythmControls(rhythm: $rhythm)
+            Button("Tie") {
+                if tie(rhythm.advance) {
+                    rhythm.didAdvance()
+                    audioError = nil
+                } else { audioError = "No eligible step at the cursor, or the extension overlaps another note." }
+            }
+            .disabled(!input.velocities.isEmpty)
+            .help("Extend the previous step by one division")
             Button("Rest") { commit([:]) }
                 .disabled(!input.velocities.isEmpty)
                 .help("Advance the playhead by one step")
@@ -178,10 +236,11 @@ struct LivePianoView: View {
 
     @discardableResult
     private func commit(_ velocities: [Int: Int]) -> Bool {
-        guard canStep, insert(velocities, length) else {
-            audioError = "Step overlaps a note or exceeds the project limit."
+        guard canStep, insert(velocities, rhythm.advance, rhythm.duration) else {
+            audioError = "Step overlaps a note or exceeds a region or project boundary."
             return false
         }
+        rhythm.didAdvance()
         audioError = nil
         return true
     }
@@ -215,97 +274,55 @@ struct LivePianoView: View {
         }
     }
 
-    private var keyboard: some View {
-        GeometryReader { geometry in
-            let width = geometry.size.width / Double(Self.whiteKeys.count)
-            ZStack(alignment: .topLeading) {
-                HStack(spacing: 0) {
-                    ForEach(Self.whiteKeys, id: \.0) { key, semitone in
-                        pianoKey(key, semitone: semitone, black: false)
-                            .frame(width: width, height: geometry.size.height)
-                    }
-                }
-                ForEach(Self.blackKeys, id: \.0) { key, semitone, boundary in
-                    pianoKey(key, semitone: semitone, black: true)
-                        .frame(width: width * 0.62, height: geometry.size.height * 0.64)
-                        .offset(x: width * (Double(boundary) - 0.31))
-                }
-            }
+    private func touch(_ key: Int?, velocity depth: Int) {
+        if let previous = mousePitch {
+            guard key != Int(previous) else { return }
+            mousePitch = nil
+            if !heldKeys.values.contains(previous) { lift(previous) }
         }
-    }
-
-    private func pianoKey(_ key: String, semitone: Int, black: Bool) -> some View {
-        let pitch = UInt8(basePitch + semitone)
-        let pressed = heldKeys.values.contains(pitch) || mousePitch == pitch
-        let ringing = input.velocities[Int(pitch)] != nil
-        let keyColor = black ? Color(red: 0.08, green: 0.11, blue: 0.16) : Color(white: 0.91)
-        return RoundedRectangle(cornerRadius: black ? 5 : 7)
-            .fill(pressed ? accent : ringing ? accent.opacity(0.55) : keyColor)
-            .overlay(alignment: .bottom) {
-                Text(key)
-                    .font(.system(.callout, design: .monospaced).weight(.semibold))
-                    .foregroundStyle(pressed || !black ? Color.black.opacity(0.82) : .white)
-                    .padding(.bottom, 9)
-            }
-            .padding(.horizontal, 1)
-            .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0)
-                .onChanged { _ in
-                    guard mousePitch == nil else { return }
-                    if sound(pitch) { mousePitch = pitch }
-                }
-                .onEnded { _ in
-                    guard let pitch = mousePitch else { return }
-                    mousePitch = nil
-                    if !heldKeys.values.contains(pitch) { lift(pitch) }
-                })
-            .accessibilityLabel("\(key), MIDI note \(pitch)")
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction {
-                if sound(pitch), !heldKeys.values.contains(pitch), mousePitch != pitch {
-                    lift(pitch)
-                }
-            }
+        if let key, let pitch = UInt8(exactly: key), pitch < 128, sound(pitch, strength: typing ? velocity : depth) {
+            mousePitch = pitch
+        }
     }
 
     private func handleKey(_ event: NSEvent) -> Bool {
-        let key = Self.physicalKeys[event.keyCode]
-        if event.type == .keyUp, let key, let pitch = heldKeys.removeValue(forKey: key) {
-            if mousePitch != pitch, !heldKeys.values.contains(pitch) { lift(pitch) }
-            return true
-        }
-        guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
-              !(event.window?.firstResponder is NSTextView) else { return false }
-
-        if key == "K", event.modifierFlags.contains(.shift) { return false }
-        let began = event.type == .keyDown && !event.isARepeat
-        if event.keyCode == 48 {
-            guard !event.modifierFlags.contains(.shift) else { return false }
-            if began { toggleSustain() }
-            return true
-        }
-        if event.keyCode == 53, began {
-            dismiss()
-            return true
-        }
-        guard let key else { return false }
-        let semitone = Self.whiteKeys.first { $0.0 == key }?.1
-            ?? Self.blackKeys.first { $0.0 == key }?.1
-        if let semitone {
-            if began, heldKeys[key] == nil {
-                let pitch = UInt8(basePitch + semitone)
-                if sound(pitch) { heldKeys[key] = pitch }
+        let code = event.keyCode
+        if event.type == .keyUp {
+            if let pitch = heldKeys.removeValue(forKey: code) {
+                if mousePitch != pitch, !heldKeys.values.contains(pitch) { lift(pitch) }
+                return true
             }
+            guard !(event.window?.firstResponder is NSTextView) else { return false }
+            return expression.handle(keyCode: code, down: false)
+        }
+        guard !(event.window?.firstResponder is NSTextView) else { return false }
+        let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if flags == .option, code == 36, canStep, !input.velocities.isEmpty {
+            if !event.isARepeat, commit(input.velocities) { releaseAll() }
             return true
         }
-        if began {
-            switch key {
-            case "Z": octaveShift = max(-5, octaveShift - 1)
-            case "X": octaveShift = min(4, octaveShift + 1)
-            case "C": velocity = max(1, velocity - 8)
-            case "V": velocity = min(127, velocity + 8)
-            default: break
-            }
+        guard flags.subtracting(.shift).isEmpty else { return false }
+        if flags.contains(.shift) && (code == 40 || code == 48) { return false }
+        if event.isARepeat {
+            return heldKeys[code] != nil || [6, 7, 8, 9, 18, 19, 48].contains(code) || MIDIExpression.modulationKeys.contains(code)
+        }
+        if expression.handle(keyCode: code, down: true) {
+            if MIDIExpression.modulationKeys.contains(code) { modSource = nil }
+            return true
+        }
+        if let value = MIDIKeybed.pitch(keyCode: code, basePitch: basePitch) {
+            let pitch = UInt8(value)
+            if heldKeys[code] == nil, sound(pitch, strength: velocity) { heldKeys[code] = pitch }
+            return true
+        }
+        switch code {
+        case 48: toggleSustain()
+        case 53: dismiss()
+        case 6: octaveShift = max(-5, octaveShift - 1)
+        case 7: octaveShift = min(4, octaveShift + 1)
+        case 8: velocity = max(1, velocity - 8)
+        case 9: velocity = min(127, velocity + 8)
+        default: return false
         }
         return true
     }
@@ -325,10 +342,10 @@ struct LivePianoView: View {
         return true
     }
 
-    private func sound(_ pitch: UInt8) -> Bool {
+    private func sound(_ pitch: UInt8, strength: Int) -> Bool {
         if mousePitch == pitch || heldKeys.values.contains(pitch) { return true }
         guard prepareIfNeeded() else { return false }
-        return play(held.route(.note(pitch, UInt8(velocity)), from: .local))
+        return play(held.route(.note(pitch, UInt8(strength)), from: .local))
     }
 
     private func lift(_ pitch: UInt8) {
@@ -340,7 +357,14 @@ struct LivePianoView: View {
         play(held.route(.pedal(sustain), from: .local))
     }
 
+    private func resetExpression() {
+        expression = MIDIExpression()
+        bendSource = nil
+        modSource = nil
+    }
+
     private func releaseAll() {
+        resetExpression()
         step.cancel()
         play(held.release())
         piano.silence()

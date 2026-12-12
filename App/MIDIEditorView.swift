@@ -88,6 +88,7 @@ struct MIDIEditorView: View {
     @State private var rendering = false
     @State private var errorMessage: String?
     @State private var showsLivePiano = false
+    @AppStorage("resona.piano.docked") private var pianoDocked = false
     @State private var inputNotes = ChordInput()
     @State private var showsLibrary = false
     @State private var showsMixer = false
@@ -355,9 +356,9 @@ struct MIDIEditorView: View {
                     lowerPane.disabled(take != nil)
                 } else {
                     VSplitView {
-                        trackArea.frame(minHeight: showsLivePiano ? 114 : 130,
+                        trackArea.frame(minHeight: showsLivePiano && pianoDocked ? 100 : 130,
                                         idealHeight: 180, maxHeight: .infinity)
-                        lowerPane.frame(minHeight: showsMixer ? (showsLivePiano ? 270 : 330) : (showsLivePiano ? 160 : 260))
+                        lowerPane.frame(minHeight: showsMixer ? (showsLivePiano && pianoDocked ? 240 : 330) : (showsLivePiano && pianoDocked ? 146 : 260))
                     }
                     .disabled(take != nil)
                 }
@@ -366,7 +367,7 @@ struct MIDIEditorView: View {
                           visible: showsLivePiano, midi: midiInput, piano: piano,
                           mix: composition.monitorMix, input: $inputNotes,
                           canStep: !transport.isPlaying && take == nil && !rendering,
-                          insert: insertStep, receive: capture, dismiss: closeKeyboard)
+                          insert: insertStep, tie: tieStep, receive: capture, dismiss: closeKeyboard)
             if let errorMessage {
                 Label(errorMessage, systemImage: "exclamationmark.circle")
                     .foregroundStyle(.red)
@@ -3319,16 +3320,28 @@ struct MIDIEditorView: View {
         showsLivePiano = false
     }
 
-    private func insertStep(_ velocities: [Int: Int], length: Int) -> Bool {
+    private func insertStep(_ velocities: [Int: Int], length: Int, duration: Int) -> Bool {
+        advanceStep(length) { song, tick in
+            song.insertStep(velocities, at: tick, length: length, duration: duration)
+        }
+    }
+
+    private func tieStep(_ length: Int) -> Bool {
+        advanceStep(length) { song, tick in
+            song.tieStep(at: tick, length: length, previousIDs: selectedNotes)
+        }
+    }
+
+    private func advanceStep(_ length: Int, edit: (inout MIDIComposition, Int) -> Set<UUID>?) -> Bool {
         guard !transport.isPlaying, take == nil, !rendering else { return false }
         let start = transport.tick(bpm: composition.bpm)
         var next = composition
-        guard let ids = next.insertStep(velocities, at: start, length: length) else { return false }
+        guard let ids = edit(&next, start) else { return false }
         if next != composition { composition = next }
         audioSelection = nil
         pastedSpan = nil
-        selectedNotes = ids
-        focusedRegionID = next.current.regions.first { $0.ticks.contains(start) }?.id
+        setNoteSelection(ids)
+        revealRollSelection()
         seek(to: start + length)
         return true
     }
