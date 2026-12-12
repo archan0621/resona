@@ -70,7 +70,7 @@ struct TimeQuantizer {
 }
 
 enum NoteCorrection {
-    case pitch(ScaleQuantizer?), time(TimeQuantizer?)
+    case pitch(ScaleQuantizer?), time(TimeQuantizer?), trim(NoteTrim)
 }
 
 struct QuantizeSelection {
@@ -105,6 +105,10 @@ extension MIDIComposition {
             let layout = part.regions
             var events = part.notes
             var changed = 0
+            let neighbors: [UUID: Int]
+            if case let .trim(trim) = correction {
+                neighbors = trim.neighbors(in: events, selection: selection)
+            } else { neighbors = [:] }
             for i in events.indices {
                 let event = events[i]
                 guard let block = layout.first(where: { $0.ticks.contains(event.startTick) }) else { continue }
@@ -114,6 +118,14 @@ extension MIDIComposition {
                     guard selection.regions.contains(RegionKey(track: part.id, region: block.id)) else { continue }
                 } else if !selection.notes.contains(event.id) { continue }
                 switch correction {
+                case .trim(let trim):
+                    let start = max(block.startTick, selection.time?.lowerBound ?? 0)
+                    let end = min(block.sourceEnd, selection.time?.upperBound ?? block.sourceEnd)
+                    guard start < end else { continue }
+                    let next = neighbors[event.id].flatMap { $0 < block.sourceEnd ? $0 : nil }
+                    let result = trim.apply(to: event, next: next, bounds: start..<end)
+                    guard result != event else { continue }
+                    events[i] = result
                 case .pitch(let scale):
                     let source = event.originalPitch ?? event.pitch
                     let target = scale?.nearest(source) ?? source

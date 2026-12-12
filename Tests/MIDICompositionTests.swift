@@ -2714,3 +2714,61 @@ extension MIDICompositionTests {
         XCTAssertEqual(names, ["C", "Am", "F", "G"], "\(result.chords.map { ($0.startTick, $0.chord.name) })")
     }
 }
+
+extension MIDICompositionTests {
+    func testTrimAcrossChordsAndRepeatedPitches() throws {
+        let low = MIDINote(pitch: 60, startTick: 0, durationTicks: 800)
+        let high = MIDINote(pitch: 67, startTick: 0, durationTicks: 60)
+        let middle = MIDINote(pitch: 62, startTick: 240, durationTicks: 60)
+        let last = MIDINote(pitch: 60, startTick: 480, durationTicks: 280)
+        let song = MIDIComposition(bars: 2, notes: [last, high, low, middle])
+        let selection = QuantizeSelection(notes: [low.id, high.id, last.id])
+        var edited = song
+        XCTAssertEqual(edited.correct(.trim(.removeOverlap(.following)), selection: selection), 1)
+        XCTAssertEqual(edited.notes.map(\.durationTicks), [280, 60, 232, 60])
+        edited = song
+        XCTAssertEqual(edited.correct(.trim(.removeOverlap(.repeated)), selection: selection), 1)
+        XCTAssertEqual(edited.notes.map(\.durationTicks), [280, 60, 472, 60])
+        XCTAssertEqual(edited.correct(.trim(.legato(.selected, offset: 4)), selection: selection), 2)
+        XCTAssertEqual(edited.notes.map(\.durationTicks), [280, 484, 484, 60])
+        XCTAssertEqual(edited.correct(.trim(.legato(.following, offset: -8)), selection: selection), 2)
+        XCTAssertEqual(edited.notes.map(\.durationTicks), [280, 232, 232, 60])
+        XCTAssertEqual(edited.notes.map(\.id), song.notes.map(\.id))
+        let midi = try MIDIComposition.readMIDI(edited.midiData())
+        XCTAssertEqual(midi.notes.map(\.durationTicks).sorted(), [60, 232, 232, 280])
+    }
+
+    func testTrimPlayheadAndSingleLoopPass() throws {
+        var song = MIDIComposition(bars: 3, notes: [MIDINote(pitch: 60, startTick: 0)])
+        song.current.setLoop(song.current.id, until: 5760, limit: 3)
+        let selection = QuantizeSelection(time: 1920..<2880)
+        let original = song
+        XCTAssertEqual(song.correct(.trim(.endAt(1920)), selection: selection), 0)
+        XCTAssertEqual(song, original)
+        XCTAssertEqual(song.correct(.trim(.startAt(2040)), selection: selection), 1)
+        XCTAssertEqual(song.notes.map(\.durationTicks), [480, 360, 480])
+        XCTAssertEqual(song.notes.map(\.startTick), [0, 2040, 3840])
+        XCTAssertEqual(song.correct(.trim(.length(1920)), selection: selection), 1)
+        XCTAssertEqual(song.notes.map(\.durationTicks), [480, 840, 480])
+        XCTAssertEqual(song.correct(.trim(.nudge(-960)), selection: selection), 1)
+        XCTAssertEqual(song.notes[1].durationTicks, 1)
+        XCTAssertEqual(try MIDIProject.read(MIDIProject(song).data()).composition, song)
+    }
+
+    func testResizeSelectionFromBothEdges() {
+        let a = MIDINote(pitch: 60, startTick: 120, durationTicks: 240)
+        let b = MIDINote(pitch: 64, startTick: 240, durationTicks: 480)
+        let originals = [a.id: a, b.id: b]
+        var song = MIDIComposition(bars: 1, notes: [a, b])
+        song.resizeNotes(originals, anchor: a.id, edge: .start, mode: .relative, ticks: -600)
+        XCTAssertEqual(song.notes.map(\.startTick), [0, 120])
+        XCTAssertEqual(song.notes.map(\.durationTicks), [360, 600])
+        song.resizeNotes(originals, anchor: b.id, edge: .end, mode: .align, ticks: 120)
+        XCTAssertEqual(song.notes.map { $0.startTick + $0.durationTicks }, [840, 840])
+        song.resizeNotes(originals, anchor: a.id, edge: .end, mode: .equal, ticks: 120)
+        XCTAssertEqual(song.notes.map(\.durationTicks), [360, 360])
+        song.resizeNotes(originals, anchor: a.id, edge: .start, mode: .equal, ticks: 120)
+        XCTAssertEqual(song.notes.map(\.startTick), [240, 600])
+        XCTAssertEqual(song.notes.map(\.durationTicks), [120, 120])
+    }
+}
