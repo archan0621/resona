@@ -37,7 +37,7 @@ struct MIDIEditorView: View {
     @Environment(\.undoManager) private var undoManager
     @StateObject private var workspace = MIDIWorkspace({
         guard let data = UserDefaults.standard.data(forKey: storageKey),
-              let saved = try? JSONDecoder().decode(MIDIComposition.self, from: data) else {
+              let saved = try? JSONDecoder().decode(MIDIComposition.self, from: data), saved.hasSafeLoopExpansion else {
             return MIDIComposition()
         }
         return saved
@@ -572,6 +572,7 @@ struct MIDIEditorView: View {
             do { try transport.synchronize(from: previous.mix, to: mix) }
             catch { errorMessage = error.localizedDescription }
         }
+        .onChange(of: workspace.rejectedLoopEdits) { errorMessage = loopLimitMessage }
         .onChange(of: composition.meter) { old, new in
             arrangementStart *= Double(old.barTicks) / Double(new.barTicks)
             zoomRecall = nil
@@ -1106,7 +1107,7 @@ struct MIDIEditorView: View {
               placement == nil, resizingRegionFrom == nil, noteStroke == nil, brush == nil, drag == nil else { return false }
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
         if modifiers.isEmpty, event.keyCode == 37, !showsLivePiano, regionSelected, take == nil {
-            if !event.isARepeat { composition.toggleLoops(selectedRegions) }
+            if !event.isARepeat { toggleSelectedLoops() }
             return true
         }
         if modifiers.isEmpty, event.keyCode == 6, !showsLivePiano {
@@ -1771,7 +1772,9 @@ struct MIDIEditorView: View {
                     resizingRegionFrom = original
                     let end = original + view.tickDelta(value.translation.width, step: step)
                     focusRegion(region.id, track: composition.active)
-                    composition.current.setLoop(region.id, until: end, limit: composition.bars)
+                    if !composition.current.setLoop(region.id, until: end, limit: composition.bars) {
+                        errorMessage = loopLimitMessage
+                    }
                 }
                 .onEnded { _ in resizingRegionFrom = nil; workspace.editing(false); checkpoint() })
             .accessibilityLabel("Region Loop")
@@ -1812,7 +1815,7 @@ struct MIDIEditorView: View {
            let group = regionGroup {
             muteCommand
             joinCommand
-            Button("Toggle Region Loops") { composition.toggleLoops(selectedRegions) }
+            Button("Toggle Region Loops") { toggleSelectedLoops() }
             Button("Duplicate Selected Regions") { editPhrase(.repeatNotes) }
                 .disabled(!group.canPlace(in: composition, delta: group.ticks.count, rows: 0, copy: true))
             Button("Copy Selected Regions") { editPhrase(.copy) }
@@ -1846,7 +1849,7 @@ struct MIDIEditorView: View {
         transformMenu(.init(regions: [RegionKey(track: part.id, region: region.id)]))
         Button(region.loopPeriod == nil ? "Loop Region" : "Remove Loop") {
             focusRegion(region.id, track: track)
-            composition.toggleLoops(selectedRegions)
+            toggleSelectedLoops()
         }
         if region.loopPeriod != nil {
             Button("Convert Loop to Editable Notes") {
@@ -1912,9 +1915,9 @@ struct MIDIEditorView: View {
         if leading {
             let latest = region.endTick - min(step, region.durationTicks)
             composition.current.resizeRegionStart(region.id, to: min(latest, value))
-        } else {
-            composition.current.resizeRegion(region.id, durationTicks: max(min(step, region.durationTicks), value),
-                                             limit: composition.bars)
+        } else if !composition.current.resizeRegion(region.id, durationTicks: max(min(step, region.durationTicks), value),
+                                                    limit: composition.bars) {
+            errorMessage = loopLimitMessage
         }
     }
 
@@ -2139,7 +2142,7 @@ struct MIDIEditorView: View {
             Button("Center Pan") { composition.current.pan = 0 }.controlSize(.small)
             if regionSelected, let region = focusedRegion {
                 Toggle("Loop", isOn: Binding(get: { region.loopPeriod != nil }, set: { _ in
-                    composition.toggleLoops(selectedRegions)
+                    toggleSelectedLoops()
                 }))
                 .help("Loop selected regions (L)")
                 if region.loopPeriod != nil {
@@ -3706,6 +3709,12 @@ struct MIDIEditorView: View {
         if let time = transport.performanceTick(bpm: composition.bpm) { finishFlashbacks(at: time) }
         transport.seek(to: tick, in: composition)
         if resume { play() }
+    }
+
+    private let loopLimitMessage = "This loop creates too many events. Shorten the loop or use a longer source region."
+
+    private func toggleSelectedLoops() {
+        if !composition.toggleLoops(selectedRegions) { errorMessage = loopLimitMessage }
     }
 
     private func toggleCycle() {

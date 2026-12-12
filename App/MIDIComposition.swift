@@ -1465,15 +1465,27 @@ extension MIDIComposition {
 final class MIDIWorkspace: ObservableObject {
     weak var undoManager: UndoManager?
     private var gestureStart: MIDIComposition?
-    @Published var composition: MIDIComposition {
-        didSet {
-            if gestureStart == nil { registerChange(from: oldValue) }
+    @Published private var song: MIDIComposition
+    @Published private(set) var rejectedLoopEdits = 0
+
+    var composition: MIDIComposition {
+        get { song }
+        set {
+            // Drawing an extra note or controller in an existing loop can also
+            // cross the expansion limit. Never publish the invalid intermediate.
+            guard newValue.hasSafeLoopExpansion else {
+                rejectedLoopEdits += 1
+                return
+            }
+            let previous = song
+            song = newValue
+            if gestureStart == nil { registerChange(from: previous) }
         }
     }
     @Published private(set) var restoration = 0
 
     init(_ composition: MIDIComposition) {
-        self.composition = composition
+        song = composition
     }
 
     func replaceProject(_ song: MIDIComposition) {

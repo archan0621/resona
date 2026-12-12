@@ -716,3 +716,21 @@ extension MIDITimeTransformTests {
         XCTAssertEqual(added.map(\.durationTicks), [320, 80, 416, 224])
     }
 }
+
+extension MIDITimeTransformTests {
+    @MainActor
+    func testAddingAnAttackToAnExistingLoopCannotPublishAnOversizedArrangement() {
+        var song = MIDIComposition(bars: 1024, meter: MIDIMeter(16, 2))
+        let block = MIDIRegion(startTick: 0, durationTicks: 48)
+        song.current.regionLayout = [block]
+        song.notes = [MIDINote(pitch: 60, startTick: 0, durationTicks: 24)]
+        XCTAssertTrue(song.current.setLoop(block.id, until: song.endTick, limit: song.bars))
+        let workspace = MIDIWorkspace(song)
+        let history = UndoManager()
+        workspace.undoManager = history
+        workspace.composition.notes.append(MIDINote(pitch: 67, startTick: 12, durationTicks: 24))
+        XCTAssertEqual(workspace.rejectedLoopEdits, 1)
+        XCTAssertEqual(workspace.composition, song)
+        XCTAssertFalse(history.canUndo)
+    }
+}

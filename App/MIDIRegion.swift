@@ -175,14 +175,14 @@ extension MIDITrack {
         resizeRegion(id, durationTicks: bars * meter.barTicks, limit: limit)
     }
 
-    mutating func resizeRegion(_ id: UUID, durationTicks: Int, limit: Int) {
+    @discardableResult
+    mutating func resizeRegion(_ id: UUID, durationTicks: Int, limit: Int) -> Bool {
         var layout = regions
-        guard let index = layout.firstIndex(where: { $0.id == id }) else { return }
+        guard let index = layout.firstIndex(where: { $0.id == id }) else { return false }
         let region = layout[index]
         let next = index + 1 < layout.count ? layout[index + 1].startTick : limit * meter.barTicks
         if region.loopPeriod != nil {
-            setLoop(id, until: region.startTick + durationTicks, limit: limit)
-            return
+            return setLoop(id, until: region.startTick + durationTicks, limit: limit)
         }
         let last = notes.filter { region.ticks.contains($0.startTick) }
             .map { $0.startTick + $0.durationTicks }.max() ?? 0
@@ -190,6 +190,7 @@ extension MIDITrack {
         layout[index].durationTicks = min(next - region.startTick, max(1, max(controlEnd, last) - region.startTick, durationTicks))
         moveControlResets(at: region.endTick, to: layout[index].endTick)
         regionLayout = layout
+        return true
     }
 
     mutating func resizeRegionStart(_ id: UUID, to tick: Int) {
