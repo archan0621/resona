@@ -2835,3 +2835,20 @@ extension MIDICompositionTests {
         XCTAssertEqual(try MIDIProject.read(MIDIProject(song).data()).composition, song)
     }
 }
+
+extension MIDICompositionTests {
+    func testSeparatingOneChordRemovesOnlyItsVacatedRegion() throws {
+        let low = MIDINote(pitch: 43, startTick: 1920)
+        let high = MIDINote(pitch: 55, startTick: 1920)
+        let tail = MIDINote(pitch: 60, startTick: 3840)
+        var song = MIDIComposition(bars: 3, notes: [low, high, tail])
+        let layout = (0..<3).map { MIDIRegion(start: $0, bars: 1) }
+        song.current.regionLayout = layout
+        let keys = song.separate([song.current.id: [low.id, high.id]], by: .voice)
+        XCTAssertEqual(keys.count, 2)
+        XCTAssertEqual(song.tracks[0].regions, [layout[0], layout[2]])
+        XCTAssertEqual(song.tracks[0].notes, [tail])
+        XCTAssertEqual(song.tracks.dropFirst().map { $0.regions.map(\.ticks) }, [[1920..<3840], [1920..<3840]])
+        XCTAssertEqual(try MIDIProject.read(MIDIProject(song).data()).composition, song)
+    }
+}

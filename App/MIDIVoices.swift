@@ -48,7 +48,7 @@ extension MIDITrack {
             while index + 1 < layout.count && layout[index + 1].startTick <= note.startTick { index += 1 }
             buckets[index, default: []].append(note)
         }
-        return buckets.keys.sorted().map { MIDIVoices(buckets[$0]!, tolerance: tolerance) }
+        return buckets.sorted { $0.key < $1.key }.map { MIDIVoices($0.value, tolerance: tolerance) }
     }
 
     private func partition(_ events: [MIDINote], by mode: VoiceSplit, tolerance: Int) -> [(String, [MIDINote])] {
@@ -56,7 +56,7 @@ extension MIDITrack {
         case .copy, .move: return [("Selection", events)]
         case .pitch:
             let groups = Dictionary(grouping: events, by: \.pitch)
-            return groups.keys.sorted().map { (MIDINote.name($0), groups[$0]!) }
+            return groups.sorted { $0.key < $1.key }.map { (MIDINote.name($0.key), $0.value) }
         case .voice:
             var parts = [[MIDINote]]()
             for region in voices(events, tolerance: tolerance) {
@@ -122,7 +122,16 @@ extension MIDIComposition {
                 output.append(source)
             } else {
                 var original = source
-                original.regionLayout = source.regions
+                let movedStarts = source.notes.filter { ids.contains($0.id) }.map(\.startTick).sorted()
+                let keptStarts = keep.map(\.startTick).sorted()
+                var moved = 0
+                var kept = 0
+                original.regionLayout = source.regions.filter { block in
+                    while moved < movedStarts.count && movedStarts[moved] < block.startTick { moved += 1 }
+                    while kept < keptStarts.count && keptStarts[kept] < block.startTick { kept += 1 }
+                    let touched = moved < movedStarts.count && block.ticks.contains(movedStarts[moved])
+                    return !touched || (kept < keptStarts.count && block.ticks.contains(keptStarts[kept]))
+                }
                 original.notes = keep
                 output.append(original)
             }
