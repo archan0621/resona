@@ -27,7 +27,9 @@ final class AuditionTransport: ObservableObject {
         if let mix { duration = Double(mix.frameCount) / mix.sampleRate }
     }
 
-    func prepare(source: URL, previews: [FactoryPreset: FactoryPreview]) async throws {
+    @discardableResult
+    func prepare(source: URL, previews: [FactoryPreset: FactoryPreview]) async throws
+        -> (position: TimeInterval, loop: Range<TimeInterval>?, playing: Bool) {
         let access = AudioFileAccess(url: source)
         var files: [AuditionTrack: URL] = [.original: source]
         for preset in FactoryPreset.allCases {
@@ -36,10 +38,14 @@ final class AuditionTransport: ObservableObject {
         }
         let prepared = try await AuditionMix(files: files)
 
+        // The old mix stays interactive while the replacement graph is built.
+        // Read its sample clock now, including any pause or seek during the await.
+        let previous = (position: currentPosition(), loop: loopRange, playing: isPlaying)
         reset()
         sourceAccess = access
         mix = prepared
         duration = Double(prepared.frameCount) / prepared.sampleRate
+        return previous
     }
 
     func select(_ track: AuditionTrack, level: Float) {
@@ -78,10 +84,14 @@ final class AuditionTransport: ObservableObject {
         stopPlayback()
     }
 
-    func seek(_ time: TimeInterval) throws {
+    func seek(_ time: TimeInterval, clearingLoop: Bool = false) throws {
         guard let mix, time.isFinite else { return }
         let resume = isPlaying
         pause()
+        if clearingLoop, loopFrames != nil {
+            loopFrames = nil
+            loopRange = nil
+        }
         let frame = frameIndex(time, in: mix)
         position = Double(loopFrames == nil ? frame : playbackFrame(at: time, in: mix)) / mix.sampleRate
         if resume && position < duration { try play() }
@@ -175,6 +185,8 @@ final class AuditionMix {
     }
 
     private var inputs: [AuditionTrack: Input] = [:]
+    private var cachedRange: Range<AVAudioFramePosition>?
+    private var loopBuffers: [AuditionTrack: (first: AVAudioFramePosition, pcm: AVAudioPCMBuffer)] = [:]
     private var streams: [AuditionLoopStream] = []
     private var manualStart: AVAudioFramePosition?
     private let selectorNode: AVAudioUnit
@@ -237,10 +249,14 @@ final class AuditionMix {
         // also handles several wraps in one render block without a callback.
         let bytesPerFrame = Int(format.channelCount) * MemoryLayout<Float>.size
         let capacity = min(65_536, (8 * 1024 * 1024) / (bytesPerFrame * inputs.count))
+        if cachedRange != range {
+            loopBuffers.removeAll()
+            cachedRange = range
+        }
         if range.count <= capacity {
             let start = AVAudioTime(sampleTime: 0, atRate: sampleRate)
-            for input in inputs.values {
-                let buffer = try loopBuffer(input.file, range: range, from: frame)
+            for (track, input) in inputs {
+                let buffer = try loopBuffer(track, file: input.file, range: range, from: frame)
                 input.player.scheduleBuffer(buffer, at: start, options: .loops, completionHandler: nil)
             }
         } else {
@@ -252,28 +268,33 @@ final class AuditionMix {
         }
     }
 
-    // Rotate one period so a seek or resume starts at exactly the requested sample.
-    private func loopBuffer(_ file: AVAudioFile, range: Range<AVAudioFramePosition>,
+    // Cache one period per player. Rotate into a fresh buffer when seeking so
+    // a buffer previously handed to the engine is never mutated in place.
+    private func loopBuffer(_ track: AuditionTrack, file: AVAudioFile, range: Range<AVAudioFramePosition>,
                             from frame: AVAudioFramePosition) throws -> AVAudioPCMBuffer {
         let count = AVAudioFrameCount(range.count)
-        let tail = AVAudioFrameCount(range.upperBound - frame)
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: count),
-              let channels = buffer.floatChannelData else { throw AuditionError.format }
-        file.framePosition = frame
-        try file.read(into: buffer, frameCount: tail)
-        guard buffer.frameLength == tail else { throw AuditionError.format }
-        if tail < count {
-            let prefix = count - tail
-            guard let head = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: prefix),
-                  let samples = head.floatChannelData else { throw AuditionError.format }
-            file.framePosition = range.lowerBound
-            try file.read(into: head, frameCount: prefix)
-            guard head.frameLength == prefix else { throw AuditionError.format }
-            buffer.frameLength = count
-            for channel in 0..<Int(file.processingFormat.channelCount) {
-                channels[channel].advanced(by: Int(tail)).update(from: samples[channel], count: Int(prefix))
+        if loopBuffers[track] == nil {
+            guard let pcm = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: count) else {
+                throw AuditionError.format
             }
+            file.framePosition = range.lowerBound
+            try file.read(into: pcm, frameCount: count)
+            guard pcm.frameLength == count else { throw AuditionError.format }
+            loopBuffers[track] = (range.lowerBound, pcm)
         }
+        guard let cached = loopBuffers[track] else { throw AuditionError.missingTrack }
+        if cached.first == frame { return cached.pcm }
+        let offset = (Int(frame - cached.first) + range.count) % range.count
+        let tail = range.count - offset
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: count),
+              let channels = buffer.floatChannelData,
+              let samples = cached.pcm.floatChannelData else { throw AuditionError.format }
+        buffer.frameLength = count
+        for ch in 0..<Int(file.processingFormat.channelCount) {
+            channels[ch].update(from: samples[ch].advanced(by: offset), count: tail)
+            channels[ch].advanced(by: tail).update(from: samples[ch], count: offset)
+        }
+        loopBuffers[track] = (frame, buffer)
         return buffer
     }
 

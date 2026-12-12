@@ -96,9 +96,44 @@ final class AuditionMixTests: XCTestCase {
         XCTAssertNil(transport.loopRange)
         XCTAssertEqual(transport.position, Double(cursor) / rate, accuracy: 1e-10)
         try render(sign: 1)
+        try transport.setLoop(loop)
+        try transport.seek(2_137 / rate)
+        cursor = 2137
+        try render(sign: 1)
+        try transport.seek(17_200 / rate, clearingLoop: true)
+        XCTAssertTrue(transport.isPlaying)
+        XCTAssertNil(transport.loopRange)
+        cursor = 17200
+        try render(sign: 1)
         transport.reset()
         XCTAssertFalse(transport.isPlaying)
         XCTAssertEqual(transport.duration, 0)
+        XCTAssertEqual(transport.position, 0)
+    }
+
+    @MainActor
+    func testPreparingAuditionReturnsLastRenderedPositionWithoutUIUpdate() async throws {
+        let source = try wav(sample: 0.125)
+        let mix = try await AuditionMix(files: [.original: source])
+        let transport = AuditionTransport(mix: mix)
+        defer { transport.reset() }
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2))
+        try mix.engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 512)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 512))
+        let loop = 0.125..<0.375
+        try transport.setLoop(loop)
+        try transport.seek(17900.0 / 48000)
+        try transport.toggle()
+        XCTAssertEqual(try mix.engine.renderOffline(512, to: buffer), .success)
+        let preview = FactoryPreview(url: source, loudness: -14, truePeak: -1, range: 4, peakReduction: 0,
+                                     quietLift: 0, lowCut: 0, highCut: 0, sideScale: 1)
+        let previews = Dictionary(uniqueKeysWithValues: FactoryPreset.allCases.map { ($0, preview) })
+        let previous = try await transport.prepare(source: source, previews: previews)
+        XCTAssertTrue(previous.playing)
+        XCTAssertEqual(previous.loop, loop)
+        XCTAssertEqual(previous.position, 6412.0 / 48000, accuracy: 1e-10)
+        XCTAssertFalse(transport.isPlaying)
+        XCTAssertNil(transport.loopRange)
         XCTAssertEqual(transport.position, 0)
     }
 
