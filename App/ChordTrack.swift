@@ -66,15 +66,20 @@ struct ChordBlock: Identifiable, Codable, Equatable, Sendable {
         return true
     }
 
-    static func progression(_ text: String, startingAt start: Int, length: Int, meter: MIDIMeter = .common) -> [Self]? {
+    static func progression(_ text: String, startingAt start: Int, length: Int,
+                            meter: MIDIMeter = .common, barsPerChord: Int? = nil) -> [Self]? {
         let symbols = text.split { $0.isWhitespace || $0 == "," || $0 == "|" }
-        let limit = 1024 * meter.barTicks
+        let limit = meter.tick(atBar: 1024)
         guard !symbols.isEmpty, (0..<limit).contains(start), length > 0,
-              symbols.count <= (limit - start) / length else { return nil }
+              length <= limit else { return nil }
+        if let barsPerChord, !(1...1024).contains(barsPerChord) { return nil }
         var blocks = [Self]()
-        for (i, token) in symbols.enumerated() {
-            guard let chord = MIDIChord(symbol: String(token)) else { return nil }
-            blocks.append(Self(chord: chord, startTick: start + i * length, durationTicks: length))
+        var cursor = start
+        for token in symbols {
+            let next = barsPerChord.map { meter.tick(cursor, advancingBars: $0) } ?? (cursor + length)
+            guard next > cursor, next <= limit, let chord = MIDIChord(symbol: String(token)) else { return nil }
+            blocks.append(Self(chord: chord, startTick: cursor, durationTicks: next - cursor))
+            cursor = next
         }
         return blocks
     }
@@ -118,8 +123,8 @@ extension MIDIComposition {
     /// Replace only the written spans. Preserve rests and both sides of partially covered chords.
     @discardableResult
     mutating func writeChords(_ incoming: [ChordBlock], replacing id: UUID? = nil) -> Bool {
-        let unit = meter.barTicks
-        guard let last = incoming.last, ChordBlock.valid(incoming, limit: 1024 * unit) else { return false }
+        let limit = meter.tick(atBar: 1024)
+        guard let last = incoming.last, ChordBlock.valid(incoming, limit: limit) else { return false }
         var kept = [ChordBlock]()
         var index = 0
         for original in chords where original.id != id {
@@ -142,9 +147,9 @@ extension MIDIComposition {
             }
         }
         let next = (kept + incoming).sorted { $0.startTick < $1.startTick }
-        guard ChordBlock.valid(next, limit: unit * 1024) else { return false }
+        guard ChordBlock.valid(next, limit: limit) else { return false }
         chords = next
-        bars = max(bars, (last.endTick + unit - 1) / unit)
+        bars = max(bars, meter.bars(covering: last.endTick))
         return true
     }
 
@@ -323,7 +328,7 @@ extension MIDITrack {
     }
 
     mutating func perform(_ map: PerformanceMap, over blocks: [ChordBlock]) {
-        guard !drums, map.valid(limit: 1024 * meter.barTicks) else { return }
+        guard !drums, map.valid(limit: meter.tick(atBar: 1024)) else { return }
         let regionID = regionLayout?.first?.id ?? UUID()
         let mutedRegion = regionLayout?.first?.isMuted == true
         // Generated notes receive new identities. Keep mutes on unchanged

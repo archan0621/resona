@@ -11,7 +11,8 @@ private struct ChordDraft: Identifiable {
 struct ChordTrackView: View {
     @Binding var song: MIDIComposition
     let view: ArrangementViewport
-    let step: Int
+    let snap: ArrangementSnap
+    let division: Int
     let playhead: Int
     let suggested: MIDIChord?
     let selection: UUID?
@@ -27,8 +28,7 @@ struct ChordTrackView: View {
     @State private var resizing = false
     @State private var candidate: ChordBlock?
     private let tint = Color(red: 0.69, green: 0.56, blue: 1)
-    private var bar: Int { song.meter.barTicks }
-    private var limit: Int { view.bars * bar }
+    private var limit: Int { song.endTick }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -56,12 +56,12 @@ struct ChordTrackView: View {
             ZStack(alignment: .leading) {
                 Canvas { context, size in
                     for i in view.visible {
-                        context.fill(Path(CGRect(x: view.x(Double(i)), y: 0, width: 1, height: size.height)),
+                        context.fill(Path(CGRect(x: view.xForTick(song.meter.tick(atBar: i)), y: 0, width: 1, height: size.height)),
                                      with: .color(.white.opacity(0.15)))
                     }
                 }
                 .contentShape(Rectangle())
-                .onTapGesture(count: 2) { point in add(at: view.snappedTick(at: point.x, step: step)) }
+                .onTapGesture(count: 2) { point in add(at: view.snappedTick(at: point.x, snap: snap, division: division)) }
                 .onTapGesture { select(nil) }
                 if song.chords.isEmpty {
                     Text("Double-click to enter chords or drag a MIDI region here")
@@ -81,7 +81,7 @@ struct ChordTrackView: View {
                                     next.id = UUID()
                                     next.startTick = block.endTick
                                     if song.writeChords([next]) { select(next) }
-                                }.disabled(block.endTick + block.durationTicks > 1024 * bar ||
+                                }.disabled(block.endTick + block.durationTicks > song.meter.tick(atBar: 1024) ||
                                     song.chords.contains { $0.startTick >= block.endTick && $0.startTick < block.endTick + block.durationTicks })
                                 Button("Export Chord as MIDI…") { export([block]) }
                                 Divider()
@@ -117,7 +117,8 @@ struct ChordTrackView: View {
 
     private func add(at tick: Int) {
         let chord = suggested ?? song.current.chord(at: tick)
-        draft = ChordDraft(original: nil, tick: tick, length: bar, text: chord?.name ?? "C")
+        let length = song.meter.tick(tick, advancingBars: 1) - tick
+        draft = ChordDraft(original: nil, tick: tick, length: length, text: chord?.name ?? "C")
     }
 
     private func edit(_ block: ChordBlock) {
@@ -146,7 +147,7 @@ struct ChordTrackView: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Chord " + block.chord.name)
-        .accessibilityValue("Bar \(block.startTick / bar + 1) · \(block.durationTicks) ticks")
+        .accessibilityValue("Position \(song.meter.position(block.startTick)) · \(block.durationTicks) ticks")
         .help("\(block.chord.name) · Double-click to edit · Drag to move · Drag right edge to resize · ⌥ drag to copy")
     }
 
@@ -163,8 +164,10 @@ struct ChordTrackView: View {
                 copying = !resizing && NSEvent.modifierFlags.contains(.option)
             }
             var next = block
-            let delta = view.tickDelta(value.translation.width, step: step)
+            let anchor = resizing ? block.endTick : block.startTick
+            let delta = view.tickDelta(value.translation.width, from: anchor, snap: snap, division: division)
             if resizing {
+                let step = view.step(at: block.startTick, snap: snap, division: division)
                 next.durationTicks = min(limit - block.startTick, max(min(step, block.durationTicks), block.durationTicks + delta))
             } else {
                 if copying { next.id = candidate?.id ?? UUID() }
@@ -198,21 +201,24 @@ private struct ChordEntryView: View {
         _length = State(initialValue: draft.length)
     }
 
+    private var beat: Int { meter.at(draft.tick).beatTicks }
+    private var bar: Int { meter.tick(draft.tick, advancingBars: 1) - draft.tick }
+    private var twoBars: Int { meter.tick(draft.tick, advancingBars: 2) - draft.tick }
+
     private var progression: [ChordBlock]? {
-        ChordBlock.progression(text, startingAt: draft.tick, length: length, meter: meter)
+        ChordBlock.progression(text, startingAt: draft.tick, length: length, meter: meter,
+                               barsPerChord: length == bar ? 1 : (length == twoBars ? 2 : nil))
     }
 
     private var lengths: [Int] {
-        let beat = meter.beatTicks
-        let bar = meter.barTicks
-        return Set([bar * 2, bar, bar / 2, beat * 2, beat, beat / 2, beat / 4, draft.length]).sorted(by: >)
+        Set([twoBars, bar, max(1, bar / 2), beat * 2, beat, beat / 2, beat / 4, draft.length]).sorted(by: >)
     }
 
     private func lengthLabel(_ ticks: Int) -> String {
-        if ticks == meter.barTicks { return "1 Bar" }
-        if ticks == meter.barTicks * 2 { return "2 Bars" }
-        if ticks == meter.beatTicks { return "1 Beat" }
-        return String(format: "%g beats", Double(ticks) / Double(meter.beatTicks))
+        if ticks == bar { return "1 Bar" }
+        if ticks == twoBars { return "2 Bars" }
+        if ticks == beat { return "1 Beat" }
+        return String(format: "%g beats", Double(ticks) / Double(beat))
     }
 
     var body: some View {
@@ -225,7 +231,7 @@ private struct ChordEntryView: View {
             TextField("Cmaj7  Am7  Dm7  G7", text: $text)
                 .focused($focused).font(.title3).accessibilityLabel("Chord Symbols")
             HStack {
-                Text("Bar \(draft.tick / meter.barTicks + 1) · Beat \(draft.tick % meter.barTicks / meter.beatTicks + 1)")
+                Text("Position \(meter.position(draft.tick))")
                 Spacer()
                 Picker("Each", selection: $length) {
                     ForEach(lengths, id: \.self) { ticks in

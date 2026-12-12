@@ -1116,3 +1116,19 @@ extension ArrangementMeterTests {
         XCTAssertEqual(song.stems[0].regions.last?.startTick, 4200)
     }
 }
+
+extension ArrangementMeterTests {
+    func testBarLengthChordProgressionTracksShortenedAndChangingBars() throws {
+        var song = MIDIComposition(bars: 3, meter: changingMeter)
+        let chords = try XCTUnwrap(ChordBlock.progression("C F G", startingAt: 1920, length: 1080,
+                                                          meter: changingMeter, barsPerChord: 1))
+        XCTAssertEqual(chords.map(\.ticks), [1920..<3000, 3000..<4200, 4200..<5400])
+        XCTAssertTrue(song.writeChords(chords))
+        XCTAssertEqual(song.bars, 4)
+        song.addAccompaniment(.pulse)
+        XCTAssertEqual(song.current.regions.first?.ticks, 1920..<5400)
+        XCTAssertEqual(song.current.meter, changingMeter)
+        XCTAssertNil(ChordBlock.progression("C F", startingAt: changingMeter.tick(atBar: 1023),
+                                            length: 1200, meter: changingMeter, barsPerChord: 1))
+    }
+}
