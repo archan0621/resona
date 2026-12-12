@@ -508,3 +508,35 @@ extension MIDICompositionTests {
         XCTAssertEqual(take.snapshot(at: start + 120).first?.startTick, start)
     }
 }
+
+extension MIDICompositionTests {
+    @MainActor
+    func testRecoveryReconnectsOriginalUnlessFileChangedOrMoved() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("Song.resona")
+        let draft = directory.appendingPathComponent("Recovery.json")
+        let session = MIDIProjectSession()
+        var song = MIDIComposition(bpm: 97, notes: [MIDINote(pitch: 60, startTick: 240)])
+        try session.write(song, to: file, replacing: true)
+        song.bpm = 109
+        try session.checkpoint(song, at: draft)
+        let restored = MIDIProjectSession()
+        XCTAssertEqual(try restored.recover(from: draft), song)
+        XCTAssertEqual(restored.title, "Song")
+        XCTAssertEqual(restored.saved?.bpm, 97)
+        XCTAssertTrue(restored.hasChanges(song))
+        XCTAssertFalse(restored.recoveredWithoutFile)
+        try MIDIProject(MIDIComposition(bpm: 133)).data().write(to: file)
+        XCTAssertEqual(try restored.recover(from: draft), song)
+        XCTAssertTrue(restored.recoveredWithoutFile)
+        XCTAssertNil(restored.url)
+        XCTAssertThrowsError(try restored.write(song, to: file, replacing: false))
+        XCTAssertEqual(try MIDIProject.read(Data(contentsOf: file)).composition.bpm, 133)
+        try FileManager.default.removeItem(at: file)
+        XCTAssertEqual(try restored.recover(from: draft), song)
+        XCTAssertNil(restored.url)
+        XCTAssertTrue(restored.recoveredWithoutFile)
+    }
+}

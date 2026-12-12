@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -34,7 +35,7 @@ struct MIDIProject: Codable, Equatable {
         return project
     }
 
-    private func validate() throws {
+    fileprivate func validate() throws {
         guard version == 1 else { throw Failure.unsupported }
         let song = composition
         guard (4...999).contains(song.bpm), (1...1024).contains(song.bars),
@@ -74,6 +75,77 @@ final class MIDIProjectSession: ObservableObject {
     @Published private(set) var saved: MIDIComposition?
     private var originalData: Data?
 
+    struct FileLink: Codable {
+        let bookmark: Data
+        let scoped: Bool
+        let digest: Data
+
+        init?(file: URL, bytes: Data) {
+            if let data = try? file.bookmarkData(options: .withSecurityScope) {
+                scoped = true
+                bookmark = data
+            } else if let data = try? file.bookmarkData(options: .minimalBookmark) {
+                scoped = false
+                bookmark = data
+            } else {
+                return nil
+            }
+            digest = Data(SHA256.hash(data: bytes))
+        }
+
+        func resolve() throws -> URL {
+            var stale = false
+            let options: URL.BookmarkResolutionOptions = scoped
+                ? [.withSecurityScope, .withoutUI, .withoutMounting] : [.withoutUI, .withoutMounting]
+            return try URL(resolvingBookmarkData: bookmark, options: options,
+                           relativeTo: nil, bookmarkDataIsStale: &stale)
+        }
+    }
+
+    private struct Recovery: Codable {
+        let project: MIDIProject
+        let link: FileLink?
+    }
+
+    private var link: FileLink?
+    private(set) var recoveredWithoutFile = false
+
+    static var recoveryFile: URL {
+        URL.applicationSupportDirectory
+            .appendingPathComponent(Bundle.main.bundleIdentifier ?? "com.archan.resona", isDirectory: true)
+            .appendingPathComponent("MIDI-Recovery.json")
+    }
+
+    func checkpoint(_ song: MIDIComposition, at file: URL = MIDIProjectSession.recoveryFile) throws {
+        let bytes = try JSONEncoder().encode(Recovery(project: MIDIProject(song), link: link))
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        try bytes.write(to: file, options: .atomic)
+    }
+
+    func recover(from file: URL = MIDIProjectSession.recoveryFile) throws -> MIDIComposition {
+        let recovery = try JSONDecoder().decode(Recovery.self, from: Data(contentsOf: file))
+        try recovery.project.validate()
+        reset()
+        if let link = recovery.link {
+            recoveredWithoutFile = true
+            if let resolved = try? link.resolve(), resolved.isFileURL {
+                let access = resolved.startAccessingSecurityScopedResource()
+                defer { if access { resolved.stopAccessingSecurityScopedResource() } }
+                if let bytes = try? Data(contentsOf: resolved),
+                   Data(SHA256.hash(data: bytes)) == link.digest,
+                   let disk = try? MIDIProject.read(bytes) {
+                    url = resolved
+                    saved = disk.composition
+                    originalData = bytes
+                    self.link = FileLink(file: resolved, bytes: bytes) ?? link
+                    recoveredWithoutFile = false
+                }
+            }
+        }
+        return recovery.project.composition
+    }
+
     var title: String { url?.deletingPathExtension().lastPathComponent ?? "Untitled" }
 
     func hasChanges(_ song: MIDIComposition) -> Bool {
@@ -85,6 +157,8 @@ final class MIDIProjectSession: ObservableObject {
     }
 
     func reset() {
+        link = nil
+        recoveredWithoutFile = false
         url = nil
         originalData = nil
         saved = nil
@@ -95,6 +169,8 @@ final class MIDIProjectSession: ObservableObject {
         defer { if access { file.stopAccessingSecurityScopedResource() } }
         let bytes = try Data(contentsOf: file)
         let song = try MIDIProject.read(bytes).composition
+        link = FileLink(file: file, bytes: bytes)
+        recoveredWithoutFile = false
         url = file
         originalData = bytes
         saved = song
@@ -112,6 +188,8 @@ final class MIDIProjectSession: ObservableObject {
         }
         let bytes = try MIDIProject(song).data()
         try bytes.write(to: file, options: .atomic)
+        link = FileLink(file: file, bytes: bytes)
+        recoveredWithoutFile = false
         url = file
         originalData = bytes
         saved = song

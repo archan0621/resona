@@ -14,6 +14,7 @@ struct MIDIEditorView: View {
     @State private var recordingTrack: MIDITrack?
     @State private var take: MIDITake?
     @State private var importing = false
+    @State private var didRestore = false
 
     @Environment(\.undoManager) private var undoManager
     @StateObject private var workspace = MIDIWorkspace({
@@ -121,6 +122,23 @@ struct MIDIEditorView: View {
         }
     }
 
+    private func checkpoint() {
+        do { try project.checkpoint(composition) }
+        catch { errorMessage = "Recovery copy failed. " + error.localizedDescription }
+    }
+
+    private func restoreDraft() {
+        guard !didRestore else { return }
+        didRestore = true
+        guard FileManager.default.fileExists(atPath: MIDIProjectSession.recoveryFile.path) else { return }
+        do {
+            workspace.replaceProject(try project.recover())
+            if project.recoveredWithoutFile {
+                errorMessage = "Recovered a separate copy because the original project changed or is unavailable."
+            }
+        } catch { errorMessage = "Could not restore the last project. " + error.localizedDescription }
+    }
+
     private func loadProject(_ song: MIDIComposition) {
         transport.stop()
         cycle = nil
@@ -129,6 +147,7 @@ struct MIDIEditorView: View {
         activate(song.active)
         isFocused = false
         errorMessage = nil
+        checkpoint()
     }
 
     private func newProject() {
@@ -166,6 +185,7 @@ struct MIDIEditorView: View {
         do {
             try project.write(composition, to: destination, replacing: chooseLocation)
             errorMessage = nil
+            checkpoint()
             return true
         } catch {
             errorMessage = error.localizedDescription
@@ -244,6 +264,7 @@ struct MIDIEditorView: View {
         .focusedSceneValue(\.projectActions, take == nil && !rendering ? projectActions : nil)
         .onAppear {
             workspace.undoManager = undoManager
+            restoreDraft()
             activate(composition.active)
         }
         .onChange(of: workspace.restoration) { _, _ in
@@ -255,9 +276,7 @@ struct MIDIEditorView: View {
             catch { errorMessage = error.localizedDescription }
         }
         .onChange(of: composition) { previous, value in
-            if let data = try? JSONEncoder().encode(value) {
-                UserDefaults.standard.set(data, forKey: Self.storageKey)
-            }
+            if drag == nil && resizingRegionFrom == nil { checkpoint() }
             transport.synchronize(from: previous, to: value)
         }
         .onChange(of: composition.bars) { _, bars in
@@ -632,7 +651,7 @@ struct MIDIEditorView: View {
                             resizingRegionFrom = start
                             resizeRegion(region, bars: start + Int((value.translation.width / barWidth).rounded()))
                         }
-                        .onEnded { _ in resizingRegionFrom = nil; workspace.editing(false) })
+                        .onEnded { _ in resizingRegionFrom = nil; workspace.editing(false); checkpoint() })
                     .accessibilityLabel("MIDI Region Length")
                     .accessibilityValue("\(region.bars) bars")
                     .accessibilityAdjustableAction { direction in
@@ -1114,6 +1133,7 @@ struct MIDIEditorView: View {
                     updateNoteSelection(from: value.startLocation, to: value.location)
                 }
                 selectionBox = nil
+                if drag != nil { checkpoint() }
                 drag = nil
                 workspace.editing(false)
             }
