@@ -194,7 +194,7 @@ extension MIDIComposition {
         let limit = meter.tick(atBar: 1024)
         let sounding = duration ?? length
         guard (1...Self.maximumStepLength).contains(length), (1...length).contains(sounding),
-              (0...(limit - length)).contains(tick),
+              tick >= 0, tick <= limit - length,
               velocities.allSatisfy({ (0...127).contains($0.key) && (1...127).contains($0.value) }) else { return nil }
         let next = tick + length
         guard !velocities.isEmpty else {
@@ -221,7 +221,7 @@ extension MIDIComposition {
     /// only attacks ending exactly at the cursor qualify.
     mutating func tieStep(at tick: Int, length: Int, previousIDs: Set<UUID> = []) -> Set<UUID>? {
         let limit = meter.tick(atBar: 1024)
-        guard (1...Self.maximumStepLength).contains(length), (1...(limit - length)).contains(tick) else { return nil }
+        guard (1...Self.maximumStepLength).contains(length), tick > 0, tick <= limit - length else { return nil }
         let end = tick + length
         var track = current
         track.prepareStep(in: (tick - 1)..<end)

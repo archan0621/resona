@@ -1118,6 +1118,15 @@ extension ArrangementMeterTests {
 }
 
 extension ArrangementMeterTests {
+    func testStepLongerThanEntireShortenedTimelineIsRejected() {
+        let changes = (1...1023).map { MIDIMeterChange(tick: $0, meter: MIDIMeter(1, 16)) }
+        var song = MIDIComposition(bars: 1024, meter: MIDIMeter(4, 4, changes: changes))
+        XCTAssertEqual(song.endTick, 1143)
+        XCTAssertNil(song.insertStep([60: 100], at: 0, length: 1920))
+        XCTAssertNil(song.tieStep(at: 1, length: 1920))
+        XCTAssertTrue(song.notes.isEmpty)
+    }
+
     func testBarLengthChordProgressionTracksShortenedAndChangingBars() throws {
         var song = MIDIComposition(bars: 3, meter: changingMeter)
         let chords = try XCTUnwrap(ChordBlock.progression("C F G", startingAt: 1920, length: 1080,
