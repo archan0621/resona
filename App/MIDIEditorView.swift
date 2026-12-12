@@ -106,6 +106,9 @@ struct MIDIEditorView: View {
     @AppStorage("resona.midi.velocityLane") private var showsVelocity = false
     @State private var scrollX = 0.0
     @State private var editingVelocity = false
+    @State private var velocityDrag: MIDIVelocityEdit?
+    @State private var velocitySlider: MIDIVelocityEdit?
+    @State private var lastVelocityPreview = Date.distantPast
     @State private var lastDragPitches: Set<Int> = []
 
     private let surface = Color(red: 0.07, green: 0.09, blue: 0.13)
@@ -484,6 +487,12 @@ struct MIDIEditorView: View {
         }
     }
 
+    private func editVelocity(_ started: Bool) {
+        editingVelocity = started
+        workspace.editing(started)
+        if !started { checkpoint() }
+    }
+
     private func editMixer(_ started: Bool) {
         editingMixer = started
         workspace.editing(started)
@@ -506,13 +515,10 @@ struct MIDIEditorView: View {
                 editorBar
                 pianoRoll
                 if showsVelocity {
-                    MIDIVelocityLane(part: $workspace.composition.current, selected: selectedNotes,
-                                     beatWidth: beatWidth, scrollX: scrollX, beats: composition.bars * 4,
-                                     playhead: transport.position / composition.duration * gridWidth) { started in
-                        editingVelocity = started
-                        workspace.editing(started)
-                        if !started { checkpoint() }
-                    }
+                    MIDIVelocityLane(song: $workspace.composition, scope: rollScope, selected: selectedNotes,
+                                     beatWidth: beatWidth, scrollX: scrollX,
+                                     playhead: transport.position / composition.duration * gridWidth,
+                                     trackColor: rollColor, editing: editVelocity)
                 }
                 statusBar
             }
@@ -1865,6 +1871,10 @@ struct MIDIEditorView: View {
                     LabeledContent("Total", value: beatLength(region.durationTicks))
                 }
             }
+            if selectedNotes.count > 1 {
+                Divider()
+                groupVelocity
+            }
             if let index = selectedIndex {
                 Divider()
                 LabeledContent("Pitch", value: MIDINote.name(composition.notes[index].pitch))
@@ -1909,6 +1919,35 @@ struct MIDIEditorView: View {
         .font(.callout)
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private var groupVelocity: some View {
+        if let current = MIDIVelocityEdit(composition, scope: rollScope, selection: selectedNotes) {
+            let range = current.range
+            let summary = range.lowerBound == range.upperBound ? String(range.lowerBound) : "\(range.lowerBound)–\(range.upperBound)"
+            VStack(alignment: .leading, spacing: 6) {
+                LabeledContent("Velocity", value: summary).monospacedDigit()
+                Slider(value: Binding(
+                    get: { Double(current.anchor.velocity) },
+                    set: { value in
+                        let original = velocitySlider ?? current
+                        original.adjust(&composition, to: Int(value.rounded()), equal: false)
+                    }), in: 1...127, step: 1) { started in
+                        velocitySlider = started ? current : nil
+                        editVelocity(started)
+                    }
+                    .tint(accent)
+                    .accessibilityLabel("Selected Note Velocity")
+                    .help("Adjust selected notes together while preserving their differences")
+                Button("Set Equal Velocity") {
+                    current.adjust(&composition, to: current.anchor.velocity, equal: true)
+                }
+                .disabled(range.lowerBound == range.upperBound)
+                .controlSize(.small)
+                .help("Set all selected notes to \(current.anchor.velocity)")
+            }
+        }
     }
 
     private var inspectorTitle: String {
@@ -1981,11 +2020,12 @@ struct MIDIEditorView: View {
             Picker("Piano Roll Tool", selection: $editorTool) {
                 Image(systemName: "pencil").accessibilityLabel("Draw Notes").tag(EditorTool.draw)
                 Image(systemName: "rectangle.dashed").accessibilityLabel("Select Notes").tag(EditorTool.select)
+                Image(systemName: "dial.low").accessibilityLabel("Velocity Tool").tag(EditorTool.velocity)
             }
             .pickerStyle(.segmented)
             .labelsHidden()
             .fixedSize()
-            .help("Choose Draw or Select")
+            .help("Draw · Select · Velocity (⌃⌘ drag)")
             Button {
                 audition.toggle()
                 if !audition { preview.close() }
@@ -2206,7 +2246,7 @@ struct MIDIEditorView: View {
 
     private var statusBar: some View {
         HStack {
-            Text(editorTool == .select
+            Text(editorTool == .velocity ? "Drag vertically to adjust velocity · ⌥⇧ drag for equal velocity" : editorTool == .select
                  ? "Drag to select · ⇧ click to toggle · ⌥ drag to copy · Drag edges to resize"
                  : "Click to add · Drag the ruler to select time")
                 .lineLimit(1)
@@ -2222,6 +2262,9 @@ struct MIDIEditorView: View {
     }
 
     private var selectionSummary: String {
+        if let edit = velocityDrag, let value = composition.notes.first(where: { $0.id == edit.anchor.id })?.velocity {
+            return "Velocity  \(value)"
+        }
         if let drag, drag.edge != nil, let note = composition.notes.first(where: { $0.id == drag.anchor }) {
             return "\(note.durationTicks) ticks · ⇧ Align · ⌥⇧ Equal length"
         }
@@ -2400,11 +2443,13 @@ struct MIDIEditorView: View {
                 var rectangle = noteRect(note).insetBy(dx: 0, dy: 2)
                 rectangle.size.width = max(2, rectangle.width - 1)
                 let intensity = 0.45 + Double(note.velocity) / 127 * 0.5
-                let base = showsVelocity ? MIDIVelocityLane.color(note.velocity) : color.opacity(intensity)
+                let colorByVelocity = showsVelocity || editorTool == .velocity || velocityDrag != nil
+                let base = colorByVelocity ? MIDIVelocityLane.color(note.velocity) : color.opacity(intensity)
                 context.fill(Path(roundedRect: rectangle, cornerRadius: 3),
-                             with: .color(selectedNotes.contains(note.id) && (!showsVelocity || layered) ? .orange : base))
+                             with: .color(selectedNotes.contains(note.id) && !colorByVelocity ? .orange : base))
                 context.stroke(Path(roundedRect: rectangle, cornerRadius: 3),
-                               with: .color(.white.opacity(selectedNotes.contains(note.id) ? 0.9 : 0.35)), lineWidth: 1)
+                               with: .color(selectedNotes.contains(note.id) ? .white : (layered ? color : .white.opacity(0.35))),
+                               lineWidth: selectedNotes.contains(note.id) ? 1.5 : 1)
                 if rectangle.width > 12 {
                     context.stroke(Path(CGRect(x: rectangle.minX + 5, y: rectangle.midY,
                                                width: (rectangle.width - 8) * Double(note.velocity) / 127, height: 0.5)),
@@ -2430,6 +2475,15 @@ struct MIDIEditorView: View {
             let outline = Path(CGRect(x: x, y: 0, width: width, height: gridHeight))
             context.fill(outline, with: .color(accent.opacity(0.16)))
             context.stroke(outline, with: .color(accent.opacity(0.8)))
+        }
+        if let edit = velocityDrag, let note = composition.notes.first(where: { $0.id == edit.anchor.id }) {
+            let rect = noteRect(note)
+            let box = CGRect(x: max(0, min(gridWidth - 112, rect.midX - 56)), y: max(0, rect.minY - 26),
+                             width: 112, height: 23)
+            context.fill(Path(roundedRect: box, cornerRadius: 5), with: .color(.black.opacity(0.9)))
+            let text = Text("\(MIDINote.name(note.pitch))  ·  Vel \(note.velocity)")
+                .font(.system(size: 11, weight: .medium).monospacedDigit()).foregroundColor(.white)
+            context.draw(text, at: CGPoint(x: box.midX, y: box.midY))
         }
         if let drag, let edge = drag.edge, let note = composition.notes.first(where: { $0.id == drag.anchor }) {
             let rect = noteRect(note)
@@ -2480,13 +2534,40 @@ struct MIDIEditorView: View {
         focusedRegionID = target.blocks.first { $0.ticks.contains(tick) }?.id
     }
 
+    private func adjustVelocity(_ edit: MIDIVelocityEdit, translation: Double, flags: NSEvent.ModifierFlags) {
+        let value = max(1, min(127, edit.anchor.velocity - Int(translation.rounded())))
+        let equal = flags.contains([.option, .shift])
+        edit.adjust(&composition, to: value, equal: equal)
+        if audition, !transport.isPlaying, Date().timeIntervalSince(lastVelocityPreview) > 0.09 {
+            lastVelocityPreview = Date()
+            var note = edit.anchor
+            note.velocity = value
+            do { try preview.play([note], on: composition.current, mix: composition.monitorMix) }
+            catch { errorMessage = error.localizedDescription }
+        }
+    }
+
     private var noteGesture: some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { value in
                 if togglingNote { return }
+                let modifiers = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags
+                if let edit = velocityDrag {
+                    adjustVelocity(edit, translation: value.translation.height, flags: modifiers)
+                    return
+                }
                 if drag == nil && selectionBox == nil {
                     targetLayer(at: value.startLocation)
-                    let modifiers = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags
+                    if editorTool == .velocity || modifiers.contains([.control, .command]) {
+                        guard let note = note(at: value.startLocation) else { togglingNote = true; return }
+                        if !selectedNotes.contains(note.id) { setNoteSelection([note.id]) }
+                        guard let edit = MIDIVelocityEdit(composition, scope: rollScope, selection: selectedNotes,
+                                                         anchor: note.id) else { togglingNote = true; return }
+                        editVelocity(true)
+                        velocityDrag = edit
+                        adjustVelocity(edit, translation: value.translation.height, flags: modifiers)
+                        return
+                    }
                     if modifiers.contains(.shift), let note = note(at: value.startLocation),
                        !(selectedNotes.contains(note.id) && noteEdge(at: value.startLocation, in: note) != nil) {
                         togglingNote = true
@@ -2543,6 +2624,11 @@ struct MIDIEditorView: View {
                 }
             }
             .onEnded { value in
+                if velocityDrag != nil {
+                    velocityDrag = nil
+                    editVelocity(false)
+                    return
+                }
                 if togglingNote {
                     togglingNote = false
                     return
@@ -3109,6 +3195,7 @@ struct MIDIEditorView: View {
 private enum EditorTool: Hashable {
     case draw
     case select
+    case velocity
 }
 
 private struct NoteDrag {
