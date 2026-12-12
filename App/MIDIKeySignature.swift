@@ -55,6 +55,22 @@ struct MIDIMeter: Codable, Hashable, Sendable {
 
     func range(ofBar bar: Int) -> Range<Int> { tick(atBar: bar)..<tick(atBar: bar + 1) }
 
+    /// Move the anchor's grid line, preserving the note's offset from that line.
+    /// A partial cell at a downbeat uses its actual width in either direction.
+    func dragDelta(_ distance: Double, from tick: Int, step: Int) -> Int {
+        guard tick >= 0, step > 0, distance.isFinite, distance != 0 else { return 0 }
+        let limit = self.tick(atBar: 1024)
+        guard tick <= limit else { return 0 }
+        let origin = cell(at: tick, step: step).lowerBound
+        let target = Double(origin) + distance
+        if target <= 0 { return -origin }
+        if target >= Double(limit) { return limit - origin }
+        let destination = cell(at: Int(target), step: step)
+        let middle = Double(destination.lowerBound) + Double(destination.count) / 2
+        let forward = target > middle || (target == middle && distance > 0)
+        return (forward ? destination.upperBound : destination.lowerBound) - origin
+    }
+
     func position(_ tick: Int) -> String {
         let bar = bar(at: tick)
         let unit = at(tick).beatTicks

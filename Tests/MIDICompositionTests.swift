@@ -277,6 +277,34 @@ final class MIDICompositionTests: XCTestCase {
         XCTAssertEqual(limit.tick(atBar: 1024), 1023 * 1920 + 960)
     }
 
+    func testMeterDragSnapsShortCellsInBothDirectionsWithoutLosingOffsets() {
+        let meter = MIDIMeter(7, 8)
+        XCTAssertEqual(meter.dragDelta(119.9, from: 1440, step: 480), 0)
+        XCTAssertEqual(meter.dragDelta(120, from: 1440, step: 480), 240)
+        XCTAssertEqual(meter.dragDelta(-119.9, from: 1680, step: 480), 0)
+        XCTAssertEqual(meter.dragDelta(-120, from: 1680, step: 480), -240)
+        XCTAssertEqual(meter.dragDelta(240, from: 1457, step: 480), 240)
+        XCTAssertEqual(meter.dragDelta(-240, from: 1697, step: 480), -240)
+        XCTAssertEqual(meter.dragDelta(720, from: 1457, step: 480), 720)
+        XCTAssertEqual(meter.dragDelta(-720, from: 2177, step: 480), -720)
+        XCTAssertEqual(MIDIMeter.common.dragDelta(240, from: 125, step: 480), 480)
+        XCTAssertEqual(MIDIMeter.common.dragDelta(-240, from: 605, step: 480), -480)
+    }
+
+    func testMeterDragTargetsOffGridChangeAndBounds() {
+        let meter = MIDIMeter(4, 4, changes: [.init(tick: 701, meter: MIDIMeter(3, 8))])
+        XCTAssertEqual(meter.dragDelta(110, from: 480, step: 480), 0)
+        XCTAssertEqual(meter.dragDelta(110.5, from: 480, step: 480), 221)
+        XCTAssertEqual(meter.dragDelta(-110.5, from: 701, step: 480), -221)
+        XCTAssertEqual(meter.dragDelta(720, from: 701, step: 480), 720)
+        XCTAssertEqual(meter.dragDelta(-720, from: 1421, step: 480), -720)
+        XCTAssertEqual(meter.dragDelta(-2000, from: 715, step: 480), -701)
+        XCTAssertEqual(meter.dragDelta(.greatestFiniteMagnitude, from: 701, step: 480),
+                       meter.tick(atBar: 1024) - 701)
+        XCTAssertEqual(meter.dragDelta(480, from: 0, step: 0), 0)
+        XCTAssertEqual(meter.dragDelta(.nan, from: 0, step: 480), 0)
+    }
+
     func testMeterMoveValidatesOnlyFinishedTimelineAtBarLimit() throws {
         let last = 120 + 1021 * 960
         let meter = MIDIMeter(1, 16, changes: [
