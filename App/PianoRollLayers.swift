@@ -109,18 +109,69 @@ struct RollNotes {
 extension MIDITrack {
     // Track mute and solo affect monitoring only. Note and region mutes also affect exports.
     func isSilenced(_ note: MIDINote) -> Bool {
-        if note.isMuted { return true }
-        guard let blocks = regionLayout else { return false }
+        note.isMuted || region(atAttack: note.startTick)?.isMuted == true
+    }
+
+    private func region(atAttack tick: Int) -> MIDIRegion? {
+        guard let blocks = regionLayout else { return nil }
         var low = 0
         var high = blocks.count
         while low < high {
             let middle = (low + high) / 2
             let block = blocks[middle]
-            if note.startTick < block.startTick { high = middle }
-            else if note.startTick >= block.endTick { low = middle + 1 }
-            else { return block.isMuted }
+            if tick < block.startTick { high = middle }
+            else if tick >= block.endTick { low = middle + 1 }
+            else { return block }
         }
-        return false
+        return nil
+    }
+
+    // Count attacks directly on the unrolled timeline without allocating repeat notes.
+    // Only a partial match requires unlinking a source to change its mute flag.
+    private func muteTargets(in range: Range<Int>, visit: (MIDINote, Int, UUID?) -> Void) {
+        guard !range.isEmpty else { return }
+        for note in notes where note.startTick < range.upperBound {
+            let start = note.startTick
+            if let region = region(atAttack: start), let period = region.loopPeriod, period > 0 {
+                func count(before tick: Int) -> Int {
+                    tick <= start ? 0 : 1 + (tick - start - 1) / period
+                }
+                let stop = min(region.endTick, range.upperBound)
+                let selected = count(before: stop) - count(before: range.lowerBound)
+                guard selected > 0 else { continue }
+                let partial = selected < count(before: region.endTick)
+                visit(note, selected, partial ? region.id : nil)
+            } else if range.contains(start) {
+                visit(note, 1, nil)
+            }
+        }
+    }
+
+    func muteRangeSummary(_ range: Range<Int>) -> (count: Int, allMuted: Bool) {
+        var count = 0
+        var allMuted = true
+        muteTargets(in: range) { note, occurrences, _ in
+            count += occurrences
+            allMuted = allMuted && note.isMuted
+        }
+        return (count, count > 0 && allMuted)
+    }
+
+    mutating func setRangeMuted(_ range: Range<Int>, muted: Bool) {
+        var detach = Set<UUID>()
+        var changed = false
+        muteTargets(in: range) { note, _, partial in
+            guard note.isMuted != muted else { return }
+            changed = true
+            if let partial { detach.insert(partial) }
+        }
+        guard changed else { return }
+        for region in detach { makeLoopEditable(region) }
+        var edited = notes
+        for index in edited.indices where edited[index].isMuted != muted && range.contains(edited[index].startTick) {
+            edited[index].isMuted = muted
+        }
+        notes = edited
     }
 }
 

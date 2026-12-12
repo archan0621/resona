@@ -3324,3 +3324,69 @@ extension MIDICompositionTests {
         XCTAssertEqual(RollScope.track.layers(in: song).first?.notes, notes)
     }
 }
+
+extension MIDICompositionTests {
+    func testMuteRangeCountsAttacksInPartialPassesAndDetachesOnlyChangedLoops() throws {
+        let left = MIDIRegion(startTick: 120, durationTicks: 480)
+        let right = MIDIRegion(startTick: 1440, durationTicks: 240)
+        var track = MIDITrack(notes: [
+            MIDINote(pitch: 60, startTick: 180, durationTicks: 180),
+            MIDINote(pitch: 64, startTick: 540, durationTicks: 60),
+            MIDINote(pitch: 67, startTick: 1440, durationTicks: 120)
+        ], regionLayout: [left, right])
+        track.setLoop(left.id, until: 1210, limit: 2)
+        track.setLoop(right.id, until: 1920, limit: 2)
+        track.controls = [.init(tick: 180, kind: .bend, value: 4096),
+                          .init(tick: 450, kind: .modulation, value: 70),
+                          .init(tick: 1500, kind: .bend, value: 0)]
+        let original = track
+        let expression = track.expandedControls
+        XCTAssertEqual(track.muteRangeSummary(120..<1210).count, 5)
+        XCTAssertEqual(track.muteRangeSummary(600..<1140).count, 2)
+        XCTAssertEqual(track.muteRangeSummary(1140..<1210).count, 1)
+        XCTAssertEqual(track.muteRangeSummary(200..<540).count, 0)
+        XCTAssertFalse(track.muteRangeSummary(200..<540).allMuted)
+        track.setRangeMuted(200..<540, muted: true)
+        track.setRangeMuted(600..<1140, muted: false)
+        XCTAssertEqual(track, original)
+        track.setRangeMuted(600..<1140, muted: true)
+        XCTAssertTrue(track.muteRangeSummary(600..<1140).allMuted)
+        XCTAssertFalse(track.muteRangeSummary(120..<1210).allMuted)
+        XCTAssertEqual(track.loopedRegions.map(\.id), [right.id])
+        XCTAssertEqual(track.expandedControls, expression)
+        XCTAssertEqual(track.playbackNotes.map(\.startTick), [180, 540, 1140, 1440, 1680])
+        var song = MIDIComposition(bars: 2)
+        song.current = track
+        let loaded = try MIDIComposition.readMIDI(song.midiData())
+        XCTAssertEqual(loaded.notes.map(\.startTick), track.playbackNotes.map(\.startTick))
+        track.setRangeMuted(600..<1140, muted: false)
+        XCTAssertEqual(track.playbackNotes.map(\.startTick), original.playbackNotes.map(\.startTick))
+    }
+
+    func testMuteRangeRetainsSourceWhenAllOccurrencesAreSelectedAndHonorsRegionMute() {
+        var block = MIDIRegion(startTick: 200, durationTicks: 480)
+        block.isMuted = true
+        let note = MIDINote(pitch: 64, startTick: 260, durationTicks: 140)
+        var track = MIDITrack(notes: [note], regionLayout: [block])
+        track.setLoop(block.id, until: 1250, limit: 1)
+        track.controls = [.init(tick: 360, kind: .modulation, value: 64)]
+        let original = track
+        let expression = track.expandedControls
+        let span = 260..<1221
+        XCTAssertEqual(track.muteRangeSummary(span).count, 3)
+        XCTAssertFalse(track.muteRangeSummary(span).allMuted)
+        track.setRangeMuted(span, muted: true)
+        XCTAssertTrue(track.muteRangeSummary(span).allMuted)
+        XCTAssertEqual(track.regions, original.regions)
+        XCTAssertEqual(track.notes.map(\.id), [note.id])
+        track.setRangeMuted(740..<741, muted: true)
+        XCTAssertEqual(track.regions, original.regions)
+        track.setRangeMuted(740..<741, muted: false)
+        XCTAssertTrue(track.loopedRegions.isEmpty)
+        XCTAssertEqual(track.notes.map(\.isMuted), [true, false, true])
+        XCTAssertEqual(track.regions.first?.isMuted, true)
+        XCTAssertTrue(track.playbackNotes.isEmpty)
+        XCTAssertTrue(track.playbackControls.isEmpty)
+        XCTAssertEqual(track.expandedControls, expression)
+    }
+}
