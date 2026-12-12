@@ -74,6 +74,7 @@ struct MIDIEditorView: View {
     @State private var resizingRegionFrom: Int?
     @State private var togglingNote = false
     @State private var selectionBox: CGRect?
+    @State private var transform: TransformInput?
     @State private var eraser: MIDIEraser?
     @State private var cutPreview: NoteCut?
     @State private var brush: MIDIBrush?
@@ -407,6 +408,14 @@ struct MIDIEditorView: View {
             if case .regions(let keys) = scope, MIDIRegionGroup(composition, selection: keys) != nil {
                 rollScope = scope
                 previousScope = previous
+            }
+        }
+        .sheet(item: $transform) { input in
+            switch input.kind {
+            case .humanize:
+                MIDIHumanizeView(song: input.song, ids: input.ids) { applyTransform($0, input: input) }
+            case .strum:
+                MIDIStrumView(song: input.song, ids: input.ids) { applyTransform($0, input: input) }
             }
         }
         .sheet(item: $keyAnalysis) { analysis in
@@ -2621,6 +2630,32 @@ struct MIDIEditorView: View {
         checkpoint()
     }
 
+    private struct TransformInput: Identifiable {
+        enum Kind { case humanize, strum }
+        let id = UUID()
+        let kind: Kind
+        let song: MIDIComposition
+        let ids: Set<UUID>
+    }
+
+    private func beginTransform(_ kind: TransformInput.Kind) {
+        guard canSplice else { return }
+        stopPlayback()
+        preview.stop()
+        let ids = selectedNotes.intersection(rollEvents.map(\.id))
+        guard !ids.isEmpty else { return }
+        transform = TransformInput(kind: kind, song: composition, ids: ids)
+    }
+
+    private func applyTransform(_ song: MIDIComposition, input: TransformInput) {
+        guard composition == input.song else {
+            errorMessage = "The project changed during the preview. Select the notes and try again."
+            return
+        }
+        composition = song
+        setNoteSelection(input.ids)
+    }
+
     private var canSplice: Bool {
         canSelectVoice && cutPreview == nil && !selectedNotes.isEmpty
     }
@@ -2948,6 +2983,11 @@ struct MIDIEditorView: View {
             Button("Paste at Playhead    ⌘V") { editPhrase(.paste) }.disabled(clipboard == nil && regionClipboard == nil && rollClipboard == nil)
             Button(regionSelected ? "Repeat Regions    ⌘R" : "Repeat Notes    ⌘R") { editPhrase(.repeatNotes) }.disabled(empty)
             Divider()
+            Menu("MIDI Transform") {
+                Button("Humanize…") { beginTransform(.humanize) }
+                Button("Strum Chords…") { beginTransform(.strum) }
+                    .disabled(selectedNotes.count < 2 || !pitchedSelection)
+            }.disabled(!canSplice)
             Menu("Split & Join") {
                 Button("Split Notes at Playhead    ⌘T") { splice(.split(at: transport.tick(bpm: composition.bpm))) }
                 Button("Divide by Snap Value") { splice(.divide(every: snapTicks)) }
