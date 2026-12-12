@@ -494,3 +494,77 @@ struct MIDITake {
         return copy.notes
     }
 }
+
+enum ChordQuality: String, CaseIterable {
+    case major = "Major", minor = "Minor", diminished = "Diminished", augmented = "Augmented"
+    case sus2 = "Sus2", sus4 = "Sus4", dominant7 = "7", major7 = "Maj7", minor7 = "Min7"
+
+    var intervals: [Int] {
+        switch self {
+        case .major: [0, 4, 7]
+        case .minor: [0, 3, 7]
+        case .diminished: [0, 3, 6]
+        case .augmented: [0, 4, 8]
+        case .sus2: [0, 2, 7]
+        case .sus4: [0, 5, 7]
+        case .dominant7: [0, 4, 7, 10]
+        case .major7: [0, 4, 7, 11]
+        case .minor7: [0, 3, 7, 10]
+        }
+    }
+}
+
+extension MIDIComposition {
+    mutating func quantize(_ ids: Set<UUID>, step: Int) {
+        guard step > 0 else { return }
+        let end = bars * Self.ticksPerBar
+        tracks[active].notes = notes.map { original in
+            guard ids.contains(original.id) else { return original }
+            var note = original
+            let nearest = (note.startTick + step / 2) / step
+            let last = max(0, end - note.durationTicks) / step
+            note.startTick = min(nearest, last) * step
+            return note
+        }
+    }
+
+    mutating func buildChord(from root: MIDINote, quality: ChordQuality) -> Set<UUID> {
+        guard root.pitch + (quality.intervals.last ?? 0) <= 127 else { return [root.id] }
+        var ids: Set<UUID> = [root.id]
+        for interval in quality.intervals.dropFirst() {
+            let pitch = root.pitch + interval
+            if let existing = notes.first(where: { $0.pitch == pitch && $0.startTick == root.startTick }) {
+                ids.insert(existing.id)
+            } else {
+                let note = MIDINote(pitch: pitch, startTick: root.startTick,
+                                    durationTicks: root.durationTicks, velocity: root.velocity)
+                tracks[active].notes.append(note)
+                ids.insert(note.id)
+            }
+        }
+        return ids
+    }
+
+    mutating func dragNotes(_ originals: [UUID: MIDINote], ticks: Int, semitones: Int,
+                            pitchRange: ClosedRange<Int>, resizing: Bool) {
+        guard !originals.isEmpty else { return }
+        let end = bars * Self.ticksPerBar
+        var delta = ticks
+        var transpose = semitones
+        for note in originals.values {
+            let lower = resizing ? 1 - note.durationTicks : -note.startTick
+            delta = min(end - note.startTick - note.durationTicks, max(lower, delta))
+            transpose = min(pitchRange.upperBound - note.pitch, max(pitchRange.lowerBound - note.pitch, transpose))
+        }
+        notes = notes.map { current in
+            guard var note = originals[current.id] else { return current }
+            if resizing {
+                note.durationTicks += delta
+            } else {
+                note.startTick += delta
+                note.pitch += transpose
+            }
+            return note
+        }
+    }
+}

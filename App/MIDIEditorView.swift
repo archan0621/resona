@@ -548,6 +548,16 @@ struct MIDIEditorView: View {
                         set: { composition.notes[index].velocity = Int($0) }), in: 1...127)
                         .tint(accent)
                 }
+                let root = composition.notes[index]
+                Menu("Build Chord") {
+                    ForEach(ChordQuality.allCases, id: \.self) { quality in
+                        Button("\(noteName(root.pitch))  \(quality.rawValue)") {
+                            selectedNotes = composition.buildChord(from: root, quality: quality)
+                            highestPitch = max(highestPitch, composition.notes.map(\.pitch).max() ?? 84)
+                        }
+                        .disabled(root.pitch + (quality.intervals.last ?? 0) > 127)
+                    }
+                }
                 Button("Delete Note", action: deleteSelected)
                     .disabled(rendering)
             } else if selectedNotes.isEmpty {
@@ -581,8 +591,8 @@ struct MIDIEditorView: View {
             .help("Choose Draw or Select")
             Spacer(minLength: 0)
             Button("Quantize", action: quantizeSelected)
-                .disabled(selectedIndex == nil || rendering)
-                .help("Align the selected note to the snap grid")
+                .disabled(selectedNotes.isEmpty || rendering)
+                .help("Align selected notes to the snap grid")
             Text("Snap")
                 .foregroundStyle(.secondary)
             Picker("Snap", selection: $snapTicks) {
@@ -615,12 +625,7 @@ struct MIDIEditorView: View {
     }
 
     private func quantizeSelected() {
-        guard let index = selectedIndex else { return }
-        let note = composition.notes[index]
-        let end = composition.bars * 4 * MIDIComposition.ticksPerBeat
-        let nearest = (note.startTick + snapTicks / 2) / snapTicks
-        let lastStart = (end - note.durationTicks) / snapTicks
-        composition.notes[index].startTick = min(nearest, lastStart) * snapTicks
+        composition.quantize(selectedNotes, step: snapTicks)
     }
 
     private var pianoRoll: some View {
@@ -665,7 +670,7 @@ struct MIDIEditorView: View {
     private var statusBar: some View {
         HStack {
             Text(editorTool == .select
-                 ? "Drag around notes or along the ruler · Right-click to export"
+                 ? "Drag around notes to select · Drag notes to move · Drag edges to resize"
                  : "Click to add · Drag the ruler to select time")
                 .lineLimit(1)
             Spacer()
@@ -763,7 +768,8 @@ struct MIDIEditorView: View {
             }
         }
         for note in composition.notes {
-            let rectangle = noteRect(note).insetBy(dx: 1, dy: 2)
+            var rectangle = noteRect(note).insetBy(dx: 0, dy: 2)
+            rectangle.size.width = max(2, rectangle.width - 1)
             let intensity = 0.45 + Double(note.velocity) / 127 * 0.5
             context.fill(Path(roundedRect: rectangle, cornerRadius: 3),
                          with: .color(selectedNotes.contains(note.id) ? .orange : accent.opacity(intensity)))
@@ -813,31 +819,23 @@ struct MIDIEditorView: View {
                     selectRegionTime(from: value.startLocation.x, to: value.location.x)
                     return
                 }
-                if editorTool == .select {
-                    updateNoteSelection(from: value.startLocation, to: value.location)
-                    return
+                if drag == nil {
+                    if editorTool == .select, note(at: value.startLocation) == nil {
+                        updateNoteSelection(from: value.startLocation, to: value.location)
+                        return
+                    }
+                    beginDrag(at: value.startLocation)
                 }
-                if drag == nil { beginDrag(at: value.startLocation) }
-                guard let drag, let index = composition.notes.firstIndex(where: { $0.id == drag.note.id }) else { return }
-                let dx = Int(((value.location.x - drag.origin.x) / beatWidth *
-                              Double(MIDIComposition.ticksPerBeat) / Double(snapTicks)).rounded())
-                if drag.resizing {
-                    composition.notes[index].durationTicks = max(snapTicks,
-                        drag.note.durationTicks + dx * snapTicks)
-                } else {
-                    let dy = Int(((value.location.y - drag.origin.y) / rowHeight).rounded())
-                    composition.notes[index].startTick = max(0, min(composition.bars * 4 * MIDIComposition.ticksPerBeat - snapTicks,
-                        drag.note.startTick + dx * snapTicks))
-                    composition.notes[index].pitch = max(lowestPitch, min(highestPitch, drag.note.pitch - dy))
-                    composition.notes[index].durationTicks = drag.note.durationTicks
-                }
-                let remaining = composition.bars * 4 * MIDIComposition.ticksPerBeat - composition.notes[index].startTick
-                composition.notes[index].durationTicks = min(composition.notes[index].durationTicks, remaining)
+                guard let drag else { return }
+                let dx = Int((value.translation.width / xPosition(for: snapTicks)).rounded())
+                let dy = Int((value.translation.height / rowHeight).rounded())
+                composition.dragNotes(drag.originals, ticks: dx * snapTicks, semitones: -dy,
+                                      pitchRange: lowestPitch...highestPitch, resizing: drag.resizing)
             }
             .onEnded { value in
                 if value.startLocation.y < Self.rulerHeight {
                     selectRegionTime(from: value.startLocation.x, to: value.location.x)
-                } else if editorTool == .select {
+                } else if editorTool == .select && drag == nil {
                     updateNoteSelection(from: value.startLocation, to: value.location)
                 }
                 selectionBox = nil
@@ -890,8 +888,11 @@ struct MIDIEditorView: View {
         selectedBars = nil
         selectedRegionRange = nil
         if let note = note(at: point) {
-            selectedNotes = [note.id]
-            drag = NoteDrag(note: note, origin: point, resizing: point.x >= noteRect(note).maxX - 8)
+            if !selectedNotes.contains(note.id) { selectedNotes = [note.id] }
+            let originals = composition.notes.filter { selectedNotes.contains($0.id) }
+            let rect = noteRect(note)
+            drag = NoteDrag(originals: Dictionary(uniqueKeysWithValues: originals.map { ($0.id, $0) }),
+                            resizing: point.x >= rect.maxX - min(8, rect.width / 3))
         } else {
             let pitch = max(lowestPitch, min(highestPitch,
                 highestPitch - Int((point.y - Self.rulerHeight) / rowHeight)))
@@ -903,7 +904,7 @@ struct MIDIEditorView: View {
                                                    composition.bars * 4 * MIDIComposition.ticksPerBeat - step * snapTicks))
             composition.notes.append(note)
             selectedNotes = [note.id]
-            drag = NoteDrag(note: note, origin: point, resizing: true)
+            drag = NoteDrag(originals: [note.id: note], resizing: true)
         }
     }
 
@@ -1001,8 +1002,7 @@ private enum EditorTool: Hashable {
 }
 
 private struct NoteDrag {
-    let note: MIDINote
-    let origin: CGPoint
+    let originals: [UUID: MIDINote]
     let resizing: Bool
 }
 

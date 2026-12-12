@@ -195,3 +195,25 @@ extension MIDICompositionTests {
         XCTAssertEqual(notes.map(\.startTick), [24, 24, 300])
     }
 }
+
+extension MIDICompositionTests {
+    func testChordEditingPreservesIntervalsAndOtherNotes() {
+        let root = MIDINote(pitch: 60, startTick: 89, durationTicks: 240, velocity: 83)
+        let other = MIDINote(pitch: 37, startTick: 43)
+        var song = MIDIComposition(bars: 1, notes: [other, root])
+        let ids = song.buildChord(from: root, quality: .minor7)
+        XCTAssertEqual(song.buildChord(from: root, quality: .minor7), ids)
+        XCTAssertEqual(song.notes.count, 5)
+        song.quantize(ids, step: 120)
+        let notes = song.notes.filter { ids.contains($0.id) }
+        XCTAssertEqual(notes.map(\.pitch), [60, 63, 67, 70])
+        XCTAssertTrue(notes.allSatisfy { $0.startTick == 120 && $0.velocity == 83 })
+        let originals = Dictionary(uniqueKeysWithValues: notes.map { ($0.id, $0) })
+        song.dragNotes(originals, ticks: 2300, semitones: 20, pitchRange: 48...84, resizing: false)
+        XCTAssertEqual(song.notes.dropFirst().map(\.pitch), [74, 77, 81, 84])
+        XCTAssertTrue(song.notes.dropFirst().allSatisfy { $0.startTick == 1680 })
+        song.dragNotes(originals, ticks: 120, semitones: 8, pitchRange: 48...84, resizing: true)
+        XCTAssertTrue(song.notes.dropFirst().allSatisfy { $0.durationTicks == 360 && $0.startTick == 120 })
+        XCTAssertEqual(song.notes.first, other)
+    }
+}
