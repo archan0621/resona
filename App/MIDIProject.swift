@@ -8,7 +8,8 @@ struct MIDIProject: Codable, Equatable {
     let composition: MIDIComposition
 
     init(_ song: MIDIComposition) {
-        if Self.hasEventMutes(song) { version = 9 }
+        if song.meter != .common { version = 10 }
+        else if Self.hasEventMutes(song) { version = 9 }
         else if song.tracks.contains(where: { !$0.controls.isEmpty }) { version = 8 }
         else if !song.keyChanges.isEmpty { version = 7 }
         else if song.tracks.contains(where: { $0.performance != nil }) { version = 6 }
@@ -54,24 +55,25 @@ struct MIDIProject: Codable, Equatable {
         let hasControls = composition.tracks.contains { !$0.controls.isEmpty }
         let earlier = composition.keyChanges.isEmpty ? compatible : version == 7
         let supported = hasControls ? version == 8 : earlier
-        guard Self.hasEventMutes(composition) ? version == 9 : supported else { throw Failure.unsupported }
+        let compatibleMutes = Self.hasEventMutes(composition) ? version == 9 : supported
+        guard composition.meter == .common ? compatibleMutes : version == 10 else { throw Failure.unsupported }
         let song = composition
         guard song.outputEQ?.valid != false, (0...1).contains(song.outputVolume), (4...999).contains(song.bpm), (1...1024).contains(song.bars),
               Set(song.stems.map(\.id) + song.tracks.map(\.id)).count == song.stems.count + song.tracks.count,
-              song.stems.allSatisfy({ $0.isValid(bpm: song.bpm, bars: song.bars) }),
+              song.stems.allSatisfy({ $0.isValid(bpm: song.bpm, bars: song.bars, meter: song.meter) }),
               song.tracks.indices.contains(song.active), song.tracks.count < 65535,
               Set(song.tracks.map(\.id)).count == song.tracks.count else { throw Failure.invalid }
-        let end = song.bars * MIDIComposition.ticksPerBar
+        let end = song.endTick
         guard KeyChange.valid(song.keyChanges, limit: end), ChordBlock.valid(song.chords, limit: end) else { throw Failure.invalid }
         let audioIDs = song.stems.flatMap { $0.regions.map(\.id) }
         guard Set(audioIDs).count == audioIDs.count else { throw Failure.invalid }
         for track in song.tracks {
-            guard track.validControls(limit: end), track.performance?.valid(limit: end) != false,
+            guard track.meter == song.meter, track.validControls(limit: end), track.performance?.valid(limit: end) != false,
                   track.matchesAccompaniment(song.chords), track.equalizer?.valid != false, track.program < 128, (track.variation ?? 0) < 128, (0...1).contains(track.volume), (-1...1).contains(track.pan),
                   Set(track.notes.map(\.id)).count == track.notes.count else { throw Failure.invalid }
             for note in track.notes {
                 if let pitch = note.originalPitch, !(0...127).contains(pitch) { throw Failure.invalid }
-                if let tick = note.originalTick, !(0..<1024 * MIDIComposition.ticksPerBar).contains(tick) { throw Failure.invalid }
+                if let tick = note.originalTick, !(0..<1024 * MIDIMeter.maxBarTicks).contains(tick) { throw Failure.invalid }
                 guard (0...127).contains(note.pitch), (1...127).contains(note.velocity),
                       (0..<end).contains(note.startTick), note.durationTicks > 0,
                       note.durationTicks <= end - note.startTick else { throw Failure.invalid }
@@ -180,9 +182,9 @@ final class MIDIProjectSession: ObservableObject {
     func hasChanges(_ song: MIDIComposition) -> Bool {
         if let saved {
             return saved.keyChanges != song.keyChanges || saved.chords != song.chords || saved.outputEQ != song.outputEQ || saved.outputVolume != song.outputVolume || saved.stems != song.stems ||
-                saved.tracks != song.tracks || saved.bpm != song.bpm || saved.bars != song.bars
+                saved.tracks != song.tracks || saved.bpm != song.bpm || saved.bars != song.bars || saved.meter != song.meter
         }
-        guard song.keyChanges.isEmpty, song.chords.isEmpty, song.stems.isEmpty, song.tracks.count == 1 else { return true }
+        guard song.meter == .common, song.keyChanges.isEmpty, song.chords.isEmpty, song.stems.isEmpty, song.tracks.count == 1 else { return true }
         return song.outputEQ != nil || song.outputVolume != 1 || song.bpm != 120 || song.bars != 16 || song.current != MIDITrack(id: song.current.id)
     }
 

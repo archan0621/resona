@@ -7,12 +7,14 @@ struct KeyAnalysis: Identifiable {
 
     let id = UUID()
     let playhead: Int
+    let meter: MIDIMeter
     let changes: [KeyChange]
     let selectionStart: Int?
     let candidates: [Source: [KeyEstimate]]
 
     init(song: MIDIComposition, playhead: Int, notes: Set<UUID>, time: Range<Int>?, regions: Set<RegionKey>) {
-        self.playhead = min(song.bars * MIDIComposition.ticksPerBar - 1, max(0, playhead))
+        meter = song.meter
+        self.playhead = min(song.endTick - 1, max(0, playhead))
         changes = song.keyChanges
         var sources: [Source: [KeyEstimate]] = [.project: song.keyEstimates]
         let track = song.current
@@ -64,9 +66,7 @@ struct KeySignatureEditor: View {
     }
 
     private func location(_ tick: Int) -> String {
-        let beat = tick / MIDIComposition.ticksPerBeat
-        let remainder = tick % MIDIComposition.ticksPerBeat
-        let time = "\(beat / 4 + 1).\(beat % 4 + 1)" + (remainder > 0 ? " +\(remainder)t" : "")
+        let time = analysis.meter.position(tick)
         if tick == 0 { return "Project Start" }
         if tick == analysis.selectionStart { return "Selection · " + time }
         if tick == analysis.playhead { return "Playhead · " + time }

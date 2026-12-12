@@ -1,5 +1,48 @@
 import Foundation
 
+struct MIDIMeter: Codable, Hashable, Sendable {
+    let numerator: Int
+    let denominator: Int
+
+    static let common = MIDIMeter(4, 4)
+    static let presets: [MIDIMeter] = [
+        .init(2, 2), .init(2, 4), .init(3, 4), .common, .init(5, 4), .init(7, 4),
+        .init(3, 8), .init(5, 8), .init(6, 8), .init(7, 8), .init(9, 8), .init(12, 8)
+    ]
+    static let maxBarTicks = MIDIMeter(16, 2).barTicks
+
+    var beatTicks: Int { MIDIComposition.ticksPerBeat * 4 / denominator }
+    var barTicks: Int { numerator * beatTicks }
+    var title: String { "\(numerator)/\(denominator)" }
+
+    func position(_ tick: Int) -> String {
+        let beat = tick / beatTicks
+        let offset = tick % beatTicks
+        return "\(beat / numerator + 1).\(beat % numerator + 1)" + (offset == 0 ? "" : " +\(offset)t")
+    }
+
+    fileprivate static func valid(_ numerator: Int, _ denominator: Int) -> Bool {
+        (1...16).contains(numerator) && [2, 4, 8, 16].contains(denominator)
+    }
+
+    init(_ numerator: Int, _ denominator: Int) {
+        precondition(Self.valid(numerator, denominator))
+        self.numerator = numerator
+        self.denominator = denominator
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let n = try values.decode(Int.self, forKey: .numerator)
+        let d = try values.decode(Int.self, forKey: .denominator)
+        guard Self.valid(n, d) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath,
+                                                     debugDescription: "Unsupported time signature."))
+        }
+        self.init(n, d)
+    }
+}
+
 struct MIDIKeySignature: Hashable, Codable, Sendable {
     let fifths: Int
     let minor: Bool
@@ -39,7 +82,7 @@ extension MIDIComposition {
     }
 
     mutating func setKey(_ key: MIDIKeySignature?, at tick: Int) {
-        guard (0..<(bars * Self.ticksPerBar)).contains(tick) else { return }
+        guard (0..<endTick).contains(tick) else { return }
         keyChanges.removeAll { $0.tick == tick }
         if let key {
             keyChanges.append(KeyChange(tick: tick, key: key))
@@ -57,9 +100,12 @@ extension MIDIComposition {
     }
 }
 
-// Read key signatures at event boundaries. Channel events may omit a repeated status byte.
+// Parse only event boundaries. Text and SysEx payloads may contain signature-like bytes.
 extension Data {
-    func midiKeys() -> [KeyChange] {
+    func midiKeys() -> [KeyChange] { (try? midiSignatures().keys) ?? [] }
+    func midiMeter() throws -> MIDIMeter { try midiSignatures().meter }
+
+    func midiSignatures() throws -> (meter: MIDIMeter, keys: [KeyChange]) {
         var input = self[...]
         func read(_ length: Int) -> Int? {
             guard input.count >= length else { return nil }
@@ -67,18 +113,29 @@ extension Data {
             return input.prefix(length).reduce(0) { ($0 << 8) | Int($1) }
         }
         guard read(4) == 0x4D546864, let header = read(4), header >= 6,
-              let format = read(2), let count = read(2), let division = read(2), (1...32767).contains(division) else { return [] }
+              let format = read(2), format <= 1, let count = read(2), count > 0,
+              let division = read(2), (1...32767).contains(division) else {
+            throw MIDIComposition.ImportError.unsupported
+        }
         input = input.dropFirst(header - 6)
+        var keys = [KeyChange]()
+        var meter: MIDIMeter?
+        var atStart = false
         for _ in 0..<count {
-            guard read(4) == 0x4D54726B, let size = read(4), size <= input.count else { return [] }
-            let keys = input.prefix(size).keyEvents(division: division)
-            if !keys.isEmpty || format == 0 { return keys }
+            guard read(4) == 0x4D54726B, let size = read(4), size <= input.count else {
+                throw MIDIComposition.ImportError.unsupported
+            }
+            let events = try input.prefix(size).signatureEvents(division: division, meter: &meter, atStart: &atStart)
+            if keys.isEmpty { keys = events }
             input = input.dropFirst(size)
         }
-        return []
+        // A later first change would replace the implicit opening 4/4.
+        let resolved = meter ?? .common
+        guard atStart || resolved == .common else { throw MIDIComposition.ImportError.unsupportedMeter }
+        return (resolved, keys)
     }
 
-    private func keyEvents(division: Int) -> [KeyChange] {
+    private func signatureEvents(division: Int, meter: inout MIDIMeter?, atStart: inout Bool) throws -> [KeyChange] {
         var bytes = self[...]
         func variable() -> Int? {
             var result = 0
@@ -92,22 +149,44 @@ extension Data {
         var keys = [KeyChange]()
         var status: UInt8 = 0
         var position = 0
-        while let delta = variable(), let first = bytes.first {
+        while !bytes.isEmpty {
+            guard let delta = variable(), let first = bytes.first else { throw MIDIComposition.ImportError.unsupported }
             position += delta
-            guard position < division * 4096 else { break }
             if first >= 128 { status = bytes.removeFirst() }
             switch status {
             case 0x80...0xEF:
-                bytes = bytes.dropFirst((0xC0...0xDF).contains(status) ? 1 : 2)
+                let length = (0xC0...0xDF).contains(status) ? 1 : 2
+                guard bytes.count >= length, bytes.prefix(length).allSatisfy({ $0 < 128 }) else {
+                    throw MIDIComposition.ImportError.unsupported
+                }
+                bytes = bytes.dropFirst(length)
             case 0xFF:
-                guard let type = bytes.popFirst(), type != 0x2F,
-                      let length = variable(), length <= bytes.count else { return keys }
+                guard let type = bytes.popFirst() else { throw MIDIComposition.ImportError.unsupported }
+                guard let length = variable(), length <= bytes.count else {
+                    if type == 0x58 { throw MIDIComposition.ImportError.unsupportedMeter }
+                    throw MIDIComposition.ImportError.unsupported
+                }
+                if type == 0x2F { return keys }
+                if type == 0x58 {
+                    guard length == 4 else { throw MIDIComposition.ImportError.unsupportedMeter }
+                    let numerator = Int(bytes[bytes.startIndex])
+                    let exponent = Int(bytes[bytes.startIndex + 1])
+                    guard (1...4).contains(exponent), MIDIMeter.valid(numerator, 1 << exponent) else {
+                        throw MIDIComposition.ImportError.unsupportedMeter
+                    }
+                    let signature = MIDIMeter(numerator, 1 << exponent)
+                    if let meter, meter != signature { throw MIDIComposition.ImportError.unsupportedMeter }
+                    meter = signature
+                    if position == 0 { atStart = true }
+                }
                 if type == 0x59, length == 2 {
                     let fifths = Int(Int8(bitPattern: bytes[bytes.startIndex]))
                     let mode = bytes[bytes.startIndex + 1]
                     if (-7...7).contains(fifths), mode <= 1 {
+                        guard position < division * 1024 * MIDIMeter.maxBarTicks / MIDIComposition.ticksPerBeat else {
+                            throw MIDIComposition.ImportError.tooLong
+                        }
                         let tick = (position * MIDIComposition.ticksPerBeat + division / 2) / division
-                        guard tick < 1024 * MIDIComposition.ticksPerBar else { return keys }
                         if keys.last?.tick == tick { keys.removeLast() }
                         keys.append(KeyChange(tick: tick, key: MIDIKeySignature(fifths: fifths, minor: mode == 1)))
                     }
@@ -115,10 +194,10 @@ extension Data {
                 bytes = bytes.dropFirst(length)
                 status = 0
             case 0xF0, 0xF7:
-                guard let length = variable(), length <= bytes.count else { return keys }
+                guard let length = variable(), length <= bytes.count else { throw MIDIComposition.ImportError.unsupported }
                 bytes = bytes.dropFirst(length)
                 status = 0
-            default: return keys
+            default: throw MIDIComposition.ImportError.unsupported
             }
         }
         return keys

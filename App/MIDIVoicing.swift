@@ -207,12 +207,10 @@ struct MIDIVoicingView: View {
         let pitches = chord.before + chord.after
         let low = (pitches.min() ?? 0) / 12 * 12
         let high = (pitches.max() ?? 0) / 12 * 12 + 11
-        let beat = chord.tick / MIDIComposition.ticksPerBeat
-        let tick = chord.tick % MIDIComposition.ticksPerBeat
         return HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(chord.instrument).lineLimit(1)
-                Text("\(beat / 4 + 1).\(beat % 4 + 1)" + (tick > 0 ? " +\(tick)t" : ""))
+                Text(song.meter.position(chord.tick))
                     .foregroundStyle(.secondary).monospacedDigit()
             }.frame(width: 110, alignment: .leading)
             keyboard(chord.before, range: low...high, color: .orange)

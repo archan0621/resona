@@ -5,6 +5,77 @@ import XCTest
 @testable import Resona
 
 final class MIDICompositionTests: XCTestCase {
+    func testMeterPositionsAndValidation() throws {
+        let meter = MIDIMeter(7, 8)
+        XCTAssertEqual(meter.title, "7/8")
+        XCTAssertEqual(meter.beatTicks, 240)
+        XCTAssertEqual(meter.barTicks, 1680)
+        XCTAssertEqual(meter.position(1679), "1.7 +239t")
+        XCTAssertEqual(meter.position(1680), "2.1")
+        XCTAssertEqual(meter.position(1710), "2.1 +30t")
+        XCTAssertEqual(MIDIMeter.maxBarTicks, 15360)
+        for (n, d) in [(0, 4), (17, 4), (2, 0), (4, 3), (3, 32)] {
+            let data = try JSONEncoder().encode(["numerator": n, "denominator": d])
+            XCTAssertThrowsError(try JSONDecoder().decode(MIDIMeter.self, from: data))
+        }
+    }
+
+    func testMeterMetadataScansTracksAndRunningStatus() throws {
+        func file(_ tracks: [[UInt8]]) -> Data {
+            var data = Data([77, 84, 104, 100, 0, 0, 0, 6, 0, 1, 0, UInt8(tracks.count), 1, 224])
+            for track in tracks {
+                data.append(contentsOf: [77, 84, 114, 107, 0, 0, 0, UInt8(track.count + 4)])
+                data.append(contentsOf: track)
+                data.append(contentsOf: [0, 255, 47, 0])
+            }
+            return data
+        }
+        let events: [UInt8] = [0, 0x90, 60, 88, 0, 62, 82, 0, 0xC0, 4, 0, 5,
+                               0, 0xFF, 1, 7, 0xFF, 0x58, 4, 5, 2, 24, 8,
+                               0, 0xF0, 5, 0xFF, 0x58, 4, 3, 0xF7]
+        let seven: [UInt8] = [0, 0xFF, 0x58, 4, 7, 3, 12, 8]
+        let later: [UInt8] = [0x81, 0x70] + Array(seven.dropFirst())
+        let four: [UInt8] = [0, 0xFF, 0x58, 4, 4, 2, 24, 8]
+        XCTAssertEqual(try file([events]).midiMeter(), .common)
+        XCTAssertEqual(try file([events, events + seven + later]).midiMeter(), MIDIMeter(7, 8))
+        let invalid: [[[UInt8]]] = [
+            [seven, four], [four + later], [later], [[0, 255, 88, 4, 0, 2, 24, 8]],
+            [[0, 255, 88, 4, 4, 255, 24, 8]], [[0, 255, 88, 2, 4, 2]]
+        ]
+        for tracks in invalid {
+            XCTAssertThrowsError(try file(tracks).midiMeter()) { error in
+                guard case MIDIComposition.ImportError.unsupportedMeter = error else {
+                    return XCTFail("Unexpected error: \(error)")
+                }
+            }
+        }
+    }
+
+    func testMeterProjectVersionAndMIDIThroughLastTick() throws {
+        for meter in [MIDIMeter.common, MIDIMeter(1, 16), MIDIMeter(7, 8), MIDIMeter(16, 2)] {
+            let end = meter.barTicks * 2
+            let note = MIDINote(pitch: 64, startTick: end - 60, durationTicks: 60)
+            var song = MIDIComposition(bars: 2, notes: [note], meter: meter)
+            let data = try MIDIProject(song).data()
+            var object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            XCTAssertEqual(object["version"] as? Int, meter == .common ? 1 : 10)
+            XCTAssertEqual(try MIDIProject.read(data).composition, song)
+            object["version"] = meter == .common ? 10 : 1
+            XCTAssertThrowsError(try MIDIProject.read(JSONSerialization.data(withJSONObject: object)))
+            let key = MIDIKeySignature(fifths: -3, minor: false)
+            song.setKey(key, at: end - 1)
+            song.setKey(key, at: end)
+            XCTAssertEqual(song.keyChanges.map(\.tick), [end - 1])
+            let imported = try MIDIComposition.readMIDI(song.midiData())
+            XCTAssertEqual(imported.meter, meter)
+            XCTAssertEqual(imported.current.meter, meter)
+            XCTAssertEqual(imported.keyChanges, song.keyChanges)
+            XCTAssertEqual(imported.notes.first?.startTick, end - 60)
+            song.notes[0].durationTicks += 1
+            XCTAssertThrowsError(try MIDIProject(song).data())
+        }
+    }
+
     func testMIDIInputSharedKeysAndPedals() {
         var keys = MIDIHeldKeys()
         let usb = MIDIHeldKeys.Origin(source: 1, channel: 2)
