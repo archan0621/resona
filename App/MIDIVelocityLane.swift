@@ -2,6 +2,7 @@ import SwiftUI
 
 struct MIDIVelocityLane: View {
     @Binding var song: MIDIComposition
+    @Binding var parameter: MIDILaneParameter
     let scope: RollScope
     let selected: Set<UUID>
     let beatWidth: Double
@@ -21,7 +22,7 @@ struct MIDIVelocityLane: View {
         let layers = scope.layers(in: song)
         HStack(spacing: 0) {
             VStack(spacing: 4) {
-                Text("VEL").font(.caption2.bold())
+                MIDILaneMenu(parameter: $parameter)
                 Text(previous.map { String($0.velocity) } ?? "127")
                     .font(.system(.caption, design: .monospaced))
                 Toggle(isOn: $onlySelected) { Image(systemName: "rectangle.dashed") }
@@ -130,5 +131,195 @@ struct MIDIVelocityLane: View {
 
     static func color(_ velocity: Int) -> Color {
         Color(hue: 0.61 * (1 - Double(velocity) / 127), saturation: 0.75, brightness: 0.94)
+    }
+}
+
+enum MIDILaneParameter: String, CaseIterable {
+    case velocity = "Note Velocity"
+    case bend = "Pitch Bend"
+    case modulation = "Modulation · CC1"
+
+    var shortName: String {
+        switch self {
+        case .velocity: "Vel"
+        case .bend: "PB"
+        case .modulation: "CC1"
+        }
+    }
+
+    var controller: MIDIControlPoint.Kind? {
+        switch self {
+        case .velocity: nil
+        case .bend: .bend
+        case .modulation: .modulation
+        }
+    }
+}
+
+struct MIDILaneMenu: View {
+    @Binding var parameter: MIDILaneParameter
+    var body: some View {
+        Menu {
+            Picker("MIDI Parameter", selection: $parameter) {
+                ForEach(MIDILaneParameter.allCases, id: \.self) { lane in
+                    Text(lane.rawValue).tag(lane)
+                }
+            }.pickerStyle(.inline)
+        } label: {
+            HStack(spacing: 2) {
+                Text(parameter.shortName).font(.caption2.bold())
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold))
+            }
+            .frame(width: 44, height: 17)
+            .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 4))
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .accessibilityLabel("MIDI Parameter").accessibilityValue(parameter.rawValue)
+        .help("Choose note velocity, pitch bend or modulation")
+    }
+}
+
+struct MIDIControllerLane: View {
+    @Binding var song: MIDIComposition
+    @Binding var parameter: MIDILaneParameter
+    let kind: MIDIControlPoint.Kind
+    let beatWidth: Double
+    let scrollX: Double
+    let playhead: Double
+    let recording: [MIDIControlPoint]
+    let editing: (Bool) -> Void
+    @State private var mode = MIDIControlStroke.Mode.pencil
+    @State private var stroke: MIDIControlStroke?
+    @State private var readout: Int?
+    private var scale: Double { beatWidth / Double(MIDIComposition.ticksPerBeat) }
+    private var tint: Color { kind == .bend ? Color(red: 0.31, green: 0.71, blue: 1) : Color(red: 0.75, green: 0.54, blue: 1) }
+    private let inset = 7.0
+
+    var body: some View {
+        let points = song.current.playbackControls.filter { $0.kind == kind }
+        let live = recording.filter { $0.kind == kind }
+        let current = points.last { Double($0.tick) * scale <= playhead }?.value ?? 0
+        HStack(spacing: 0) {
+            VStack(spacing: 5) {
+                MIDILaneMenu(parameter: $parameter)
+                Text(String(readout ?? live.last?.value ?? current))
+                    .font(.system(.caption, design: .monospaced)).foregroundStyle(tint)
+                HStack(spacing: 1) {
+                    tool(.pencil, "pencil", "Draw")
+                    tool(.ramp, "line.diagonal", "Ramp")
+                }
+                tool(.erase, "eraser", "Erase")
+            }
+            .frame(width: 52)
+            GeometryReader { proxy in
+                Canvas { context, size in
+                    drawGrid(&context, size: size)
+                    draw(points, in: &context, size: size, color: tint, initial: true)
+                    if !live.isEmpty { draw(live, in: &context, size: size, color: .red, initial: false) }
+                    context.fill(Path(CGRect(x: playhead - scrollX, y: 0, width: 1, height: size.height)), with: .color(.white))
+                }
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 0)
+                    .onChanged { drag in update(drag.location, size: proxy.size) }
+                    .onEnded { _ in finish() })
+                .accessibilityLabel(parameter.rawValue + " Lane")
+                .accessibilityValue("\(song.current.title) · \(points.count) events · \(readout ?? current)")
+                .help("\(song.current.title) · \(parameter.rawValue) · Drag to draw, ramp or erase events")
+            }
+        }
+        .frame(height: 90)
+        .background(Color(white: 0.09))
+        .overlay(alignment: .top) { Divider() }
+        .onDisappear { finish() }
+    }
+
+    private func tool(_ value: MIDIControlStroke.Mode, _ image: String, _ label: String) -> some View {
+        Button { mode = value } label: {
+            Image(systemName: image).font(.system(size: 10, weight: .medium))
+                .frame(width: 21, height: 16)
+                .foregroundStyle(mode == value ? Color.black : Color.white)
+                .background(mode == value ? tint : .white.opacity(0.1), in: RoundedRectangle(cornerRadius: 4))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label + " " + parameter.rawValue)
+        .accessibilityValue(mode == value ? "Selected" : "Off")
+        .help(label + " " + parameter.rawValue)
+    }
+
+    private func update(_ location: CGPoint, size: CGSize) {
+        let end = song.bars * MIDIComposition.ticksPerBar
+        let tick = Int(((location.x + scrollX) / scale).rounded())
+        if stroke == nil {
+            guard (0..<end).contains(tick) else { return }
+            editing(true)
+            stroke = MIDIControlStroke(song.current, kind: kind, end: end, mode: mode)
+        }
+        let fraction = min(1, max(0, (location.y - inset) / max(1, size.height - 2 * inset)))
+        let raw = Double(kind.range.upperBound) - fraction * Double(kind.range.upperBound - kind.range.lowerBound)
+        let value = kind == .bend && abs(fraction - 0.5) < 0.025 ? 0 : Int(raw.rounded())
+        readout = value
+        var track = song.current
+        stroke?.draw(&track, tick: tick, value: value, tolerance: Int(4 / scale))
+        if track != song.current { song.current = track }
+    }
+
+    private func finish() {
+        guard stroke != nil else { return }
+        stroke = nil
+        readout = nil
+        editing(false)
+    }
+
+    private func height(_ value: Int, in size: CGSize) -> Double {
+        let ratio = Double(kind.range.upperBound - value) / Double(kind.range.upperBound - kind.range.lowerBound)
+        return inset + ratio * (size.height - 2 * inset)
+    }
+
+    private func drawGrid(_ context: inout GraphicsContext, size: CGSize) {
+        let first = max(0, Int(scrollX / beatWidth))
+        let last = min(song.bars * 4, Int(ceil((scrollX + size.width) / beatWidth)))
+        guard first <= last else { return }
+        for beat in first...last {
+            let x = Double(beat) * beatWidth - scrollX
+            context.fill(Path(CGRect(x: x, y: 0, width: 1, height: size.height)),
+                         with: .color(.white.opacity(beat.isMultiple(of: 4) ? 0.28 : 0.1)))
+        }
+        for value in [kind.range.lowerBound, kind.range.upperBound, 0] {
+            context.fill(Path(CGRect(x: 0, y: height(value, in: size), width: size.width, height: 1)),
+                         with: .color(.white.opacity(value == 0 ? 0.23 : 0.12)))
+        }
+    }
+
+    private func draw(_ points: [MIDIControlPoint], in context: inout GraphicsContext,
+                      size: CGSize, color: Color, initial: Bool) {
+        let right = min(size.width, initial ? Double(song.bars * 4) * beatWidth - scrollX : playhead - scrollX)
+        guard right >= 0 else { return }
+        var line = Path()
+        var y = height(0, in: size)
+        let zero = y
+        var handles = Path()
+        var lastX = -10.0
+        for point in points {
+            let x = Double(point.tick) * scale - scrollX
+            if x > right { break }
+            let next = height(point.value, in: size)
+            if x < 0 { y = next; continue }
+            if line.isEmpty { line.move(to: CGPoint(x: initial ? 0 : x, y: y)) }
+            line.addLine(to: CGPoint(x: x, y: y))
+            line.addLine(to: CGPoint(x: x, y: next))
+            if x - lastX > 5 {
+                handles.addEllipse(in: CGRect(x: x - 2.5, y: next - 2.5, width: 5, height: 5))
+                lastX = x
+            }
+            y = next
+        }
+        if line.isEmpty { line.move(to: CGPoint(x: 0, y: y)) }
+        line.addLine(to: CGPoint(x: right, y: y))
+        context.stroke(line, with: .color(color), lineWidth: 1.5)
+        line.addLine(to: CGPoint(x: right, y: zero))
+        line.addLine(to: CGPoint(x: 0, y: zero))
+        line.closeSubpath()
+        context.fill(line, with: .color(color.opacity(0.13)))
+        context.fill(handles, with: .color(color))
     }
 }

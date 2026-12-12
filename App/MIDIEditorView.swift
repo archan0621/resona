@@ -110,6 +110,7 @@ struct MIDIEditorView: View {
     @StateObject private var midiInput = MIDIInput()
     @AppStorage("resona.midi.audition") private var audition = true
     @AppStorage("resona.midi.velocityLane") private var showsVelocity = false
+    @AppStorage("resona.midi.laneParameter") private var laneParameter = MIDILaneParameter.velocity
     @State private var scrollX = 0.0
     @State private var editingVelocity = false
     @State private var velocityDrag: MIDIVelocityEdit?
@@ -534,8 +535,14 @@ struct MIDIEditorView: View {
             VStack(spacing: 0) {
                 editorBar
                 pianoRoll
-                if showsVelocity {
-                    MIDIVelocityLane(song: $workspace.composition, scope: rollScope, selected: selectedNotes,
+                if showsVelocity, let kind = laneParameter.controller {
+                    MIDIControllerLane(song: $workspace.composition, parameter: $laneParameter, kind: kind,
+                                       beatWidth: beatWidth, scrollX: scrollX,
+                                       playhead: transport.position / composition.duration * gridWidth,
+                                       recording: take?.controls ?? [], editing: editVelocity)
+                        .id(kind)
+                } else if showsVelocity {
+                    MIDIVelocityLane(song: $workspace.composition, parameter: $laneParameter, scope: rollScope, selected: selectedNotes,
                                      beatWidth: beatWidth, scrollX: scrollX,
                                      playhead: transport.position / composition.duration * gridWidth,
                                      trackColor: rollColor, editing: editVelocity)
@@ -1867,6 +1874,13 @@ struct MIDIEditorView: View {
                 .foregroundStyle(.secondary)
             Text(inspectorTitle)
                 .font(.headline)
+            if showsVelocity {
+                Picker("MIDI Parameter", selection: $laneParameter) {
+                    ForEach(MIDILaneParameter.allCases, id: \.self) { item in
+                        Text(item.rawValue).tag(item)
+                    }
+                }.labelsHidden()
+            }
             Divider()
             if composition.current.accompaniment == nil {
                 quantizeInspector
@@ -2082,10 +2096,18 @@ struct MIDIEditorView: View {
                 Image(systemName: "chart.bar.fill")
                     .foregroundStyle(showsVelocity ? accent : .secondary)
             }
-            .accessibilityLabel("Velocity Lane")
+            .accessibilityLabel("Automation and MIDI Lane")
             .accessibilityValue(showsVelocity ? "On" : "Off")
             .keyboardShortcut("v", modifiers: [.command, .option])
-            .help("Show note velocity (⌥⌘V)")
+            .help("Velocity, pitch bend and modulation (⌥⌘V)")
+            .contextMenu {
+                ForEach(MIDILaneParameter.allCases, id: \.self) { item in
+                    Button(item.rawValue) {
+                        laneParameter = item
+                        showsVelocity = true
+                    }
+                }
+            }
             Spacer(minLength: 0)
             Button("Quantize", action: quantizeSelected)
                 .disabled(!canQuantize)
@@ -2501,7 +2523,7 @@ struct MIDIEditorView: View {
                 var rectangle = noteRect(note).insetBy(dx: 0, dy: 2)
                 rectangle.size.width = max(2, rectangle.width - 1)
                 let intensity = 0.45 + Double(note.velocity) / 127 * 0.5
-                let colorByVelocity = showsVelocity || editorTool == .velocity || velocityDrag != nil
+                let colorByVelocity = (showsVelocity && laneParameter == .velocity) || editorTool == .velocity || velocityDrag != nil
                 let base = colorByVelocity ? MIDIVelocityLane.color(note.velocity) : color.opacity(intensity)
                 context.fill(Path(roundedRect: rectangle, cornerRadius: 3),
                              with: .color(selectedNotes.contains(note.id) && !colorByVelocity ? .orange : base))
