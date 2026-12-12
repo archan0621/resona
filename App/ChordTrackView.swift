@@ -412,10 +412,87 @@ struct TempoTrackView: View {
 
     private var cursor: Int { min(max(0, playhead), song.endTick - 1) }
 
-    private var points: [MIDITempoPoint] {
-        let source = drag?.preview ?? song
-        if source.tempoEvents.first?.tick == 0 { return source.tempoEvents }
-        return [MIDITempoPoint(tick: 0, bpm: source.bpm)] + source.tempoEvents
+    private struct DrawingKey: Equatable {
+        let viewport: ArrangementViewport
+        let bpm: Int
+        let events: [MIDITempoPoint]
+        let focus: Int?
+        let lockedScale: ClosedRange<Int>?
+    }
+
+    private struct Drawing {
+        let scale: ClosedRange<Int>
+        var trace = Path()
+        var handles = [MIDITempoPoint]()
+        var labels = [MIDITempoPoint]()
+        var nodes = [CurveHandle]()
+        var ramps = [Transition]()
+    }
+
+    // The playhead and its BPM change every frame. Reuse the stationary geometry.
+    private final class DrawingCache {
+        var last: (key: DrawingKey, drawing: Drawing)?
+    }
+    @State private var cache = DrawingCache()
+
+    private func drawing(for source: MIDIComposition) -> Drawing {
+        let key = DrawingKey(viewport: view, bpm: source.bpm, events: source.tempoEvents,
+                             focus: drag?.tick, lockedScale: drag?.scale)
+        if let last = cache.last, last.key == key { return last.drawing }
+        let scale: ClosedRange<Int>
+        if let last = cache.last, last.key.bpm == key.bpm, last.key.events == key.events,
+           last.key.lockedScale == key.lockedScale {
+            scale = last.drawing.scale
+        } else {
+            scale = self.scale(for: source.tempoEvents)
+        }
+        var result = Drawing(scale: scale)
+        let events = source.tempoEvents
+        // Include exactly one predecessor so a ramp or held value can enter from the left.
+        var low = 0
+        var high = events.count
+        while low < high {
+            let mid = (low + high) / 2
+            if view.xForTick(events[mid].tick) < 0 { low = mid + 1 } else { high = mid }
+        }
+        var index = max(0, low - 1)
+        var previous = MIDITempoPoint(tick: 0, bpm: source.bpm)
+        if index < events.count, low > 0 || events[index].tick == 0 {
+            previous = events[index]
+            index += 1
+        }
+        var left = view.xForTick(previous.tick)
+        var lastHandle = -Double.infinity
+        let focusX = key.focus.map { view.xForTick($0) }.flatMap { (0...view.width).contains($0) ? $0 : nil }
+        while left <= view.width {
+            let next = index < events.count ? events[index] : nil
+            let right = next.map { view.xForTick($0.tick) } ?? view.width
+            // Thin the controls only. Every tempo transition remains in the trace.
+            if left >= 0 {
+                let nearFocus = focusX.map { abs(left - $0) < 18 } ?? false
+                if previous.tick == key.focus || (!nearFocus && left - lastHandle >= 18) {
+                    result.handles.append(previous)
+                    lastHandle = left
+                }
+                if min(view.width, right) - left > 60 { result.labels.append(previous) }
+            }
+            let start = CGPoint(x: left, y: y(previous.exactBPM, in: scale))
+            guard let next else {
+                result.trace.move(to: CGPoint(x: max(0, left), y: start.y))
+                result.trace.addLine(to: CGPoint(x: view.width, y: start.y))
+                break
+            }
+            let end = CGPoint(x: right, y: y(next.exactBPM, in: scale))
+            let segment = Transition(point: next, start: start, end: end)
+            segment.append(to: &result.trace, visibleWidth: view.width)
+            if next.curve != nil { result.ramps.append(segment) }
+            if let node = segment.handle(visibleWidth: view.width) { result.nodes.append(node) }
+            previous = next
+            left = right
+            index += 1
+        }
+        cache.last = (key, result)
+        return result
     }
 
     private func scale(for points: [MIDITempoPoint]) -> ClosedRange<Int> {
@@ -426,15 +503,15 @@ struct TempoTrackView: View {
         return bottom...min(999, (high + 9) / 10 * 10 + 30)
     }
 
-    private func y(_ bpm: Int, in scale: ClosedRange<Int>) -> Double {
-        let fraction = Double(scale.upperBound - bpm) / Double(scale.upperBound - scale.lowerBound)
+    private func y(_ bpm: Double, in scale: ClosedRange<Int>) -> Double {
+        let fraction = (Double(scale.upperBound) - bpm) / Double(scale.upperBound - scale.lowerBound)
         return min(height - inset, max(inset, inset + fraction * (height - 2 * inset)))
     }
 
     var body: some View {
-        let events = points
-        let range = scale(for: events)
         let source = drag?.preview ?? song
+        let chart = drawing(for: source)
+        let range = chart.scale
         let current = drag?.curve == nil ? (drag?.tick ?? cursor) : cursor
         let tempo = source.tempoMap.bpm(at: current)
         HStack(spacing: 0) {
@@ -464,7 +541,7 @@ struct TempoTrackView: View {
             }
             .controlSize(.small).padding(.horizontal, 10).frame(width: 185, height: height)
             .background(Color(white: 0.18))
-            lane(events, scale: range)
+            lane(chart)
         }
         .font(.caption)
         .frame(height: height)
@@ -480,16 +557,8 @@ struct TempoTrackView: View {
         }
     }
 
-    private func lane(_ events: [MIDITempoPoint], scale: ClosedRange<Int>) -> some View {
-        let visible = events.filter { (0...view.width).contains(view.xForTick($0.tick)) }
-        let transitions = zip(events, events.dropFirst()).compactMap { (from, to) -> Transition? in
-            let left = view.xForTick(from.tick)
-            let right = view.xForTick(to.tick)
-            guard left < view.width, right >= 0, right > left else { return nil }
-            return Transition(point: to, start: CGPoint(x: left, y: y(from.bpm, in: scale)),
-                              end: CGPoint(x: right, y: y(to.bpm, in: scale)))
-        }
-        let nodes = transitions.compactMap { $0.handle(visibleWidth: view.width) }
+    private func lane(_ chart: Drawing) -> some View {
+        let scale = chart.scale
         return ZStack(alignment: .topLeading) {
             Canvas { context, size in
                 var grid = Path()
@@ -503,26 +572,17 @@ struct TempoTrackView: View {
                     grid.addLine(to: CGPoint(x: size.width, y: line))
                 }
                 context.stroke(grid, with: .color(.white.opacity(0.10)), lineWidth: 1)
-                var curve = Path()
-                for segment in transitions { segment.append(to: &curve, visibleWidth: view.width) }
-                if let last = events.last, view.xForTick(last.tick) < view.width {
-                    let level = y(last.bpm, in: scale)
-                    curve.move(to: CGPoint(x: max(0, view.xForTick(last.tick)), y: level))
-                    curve.addLine(to: CGPoint(x: size.width, y: level))
-                }
-                context.stroke(curve, with: .color(tint), lineWidth: 1.5)
-                for (i, point) in visible.enumerated() {
+                context.stroke(chart.trace, with: .color(tint), lineWidth: 1.5)
+                for point in chart.labels {
                     let x = view.xForTick(point.tick)
-                    let next = i + 1 < visible.count ? view.xForTick(visible[i + 1].tick) : view.width
-                    let level = y(point.bpm, in: scale)
-                    if next - x > 60 {
-                        let label = Text("\(point.bpm)").font(.caption2.monospacedDigit()).foregroundColor(tint)
-                        context.draw(label, at: CGPoint(x: x + 8, y: level + (level < 20 ? 11 : -10)), anchor: .leading)
-                    }
+                    let level = y(point.exactBPM, in: scale)
+                    let label = Text("\(point.bpm)").font(.caption2.monospacedDigit()).foregroundColor(tint)
+                    context.draw(label, at: CGPoint(x: x + 8, y: level + (level < 20 ? 11 : -10)), anchor: .leading)
                 }
             }
-            ForEach(nodes, id: \.point.tick) { node in curveHandle(node) }
-            ForEach(visible, id: \.tick) { point in
+            .allowsHitTesting(false)
+            ForEach(chart.nodes, id: \.point.tick) { node in curveHandle(node) }
+            ForEach(chart.handles, id: \.tick) { point in
                 handle(point, scale: scale)
             }
             Rectangle().fill(.white).frame(width: 1, height: height)
@@ -532,7 +592,7 @@ struct TempoTrackView: View {
         .background(tint.opacity(0.065))
         .clipped()
         .contentShape(Rectangle())
-        .gesture(laneGesture(visible, nodes: nodes, segments: transitions, scale: scale))
+        .gesture(laneGesture(chart.handles, nodes: chart.nodes, segments: chart.ramps, scale: scale))
         .help("Click to add a tempo point. Drag vertically for BPM or horizontally for time. Option-drag to copy.")
     }
 
@@ -604,7 +664,7 @@ struct TempoTrackView: View {
             .accessibilityValue("\(point.bpm) BPM")
             .accessibilityAction { beginEntry(at: point.tick) }
             .help("\(point.bpm) BPM · \(song.meter.position(point.tick)) · Double-click to edit · ⌥ drag to copy · ⇧ drag for fine BPM")
-            .position(x: view.xForTick(point.tick), y: y(point.bpm, in: scale))
+            .position(x: view.xForTick(point.tick), y: y(point.exactBPM, in: scale))
     }
 
     private func curveHandle(_ node: CurveHandle) -> some View {
@@ -663,7 +723,7 @@ struct TempoTrackView: View {
     private func hit(_ location: CGPoint, in points: [MIDITempoPoint],
                      scale: ClosedRange<Int>) -> MIDITempoPoint? {
         func distance(_ point: MIDITempoPoint) -> Double {
-            hypot(view.xForTick(point.tick) - location.x, y(point.bpm, in: scale) - location.y)
+            hypot(view.xForTick(point.tick) - location.x, y(point.exactBPM, in: scale) - location.y)
         }
         guard let point = points.min(by: { distance($0) < distance($1) }), distance(point) <= 10 else { return nil }
         return point
