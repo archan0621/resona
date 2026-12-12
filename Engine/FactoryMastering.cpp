@@ -6,7 +6,7 @@
 #include <numeric>
 
 namespace {
-constexpr double margin = -1.05;
+constexpr double peakGuard = 0.05;
 
 enum FactoryPreset { balance, preserve, quietLift, snap, weight, open, warm, wide, center, dense, switchTest, presetCount };
 
@@ -180,7 +180,7 @@ SourceStats inspectSource(const juce::AudioBuffer<float>& audio, int rate)
     return source;
 }
 
-FactoryPlan makePlan(FactoryPreset preset, const SourceStats& s, int rate)
+FactoryPlan makePlan(FactoryPreset preset, const SourceStats& s, int rate, ResonaFactorySettings settings)
 {
     const auto& tone = s.tone;
     FactoryPlan plan;
@@ -188,7 +188,7 @@ FactoryPlan makePlan(FactoryPreset preset, const SourceStats& s, int rate)
         .lowFrequency = 85, .midFrequency = std::clamp(tone.mudFrequency, 180.0, 360.0),
         .midQ = 0.85, .highFrequency = std::min(5600.0, rate * 0.39),
         .threshold = std::clamp(s.loud + 3, -35.0, -5.0), .ratio = 1, .attackMs = 25, .releaseMs = 145,
-        .ceiling = margin, .stereoWidth = 100
+        .ceiling = settings.ceiling - peakGuard, .stereoWidth = 100
     };
     auto& dsp = plan.dsp;
     plan.presenceFrequency = std::min(2450.0, rate * 0.34);
@@ -201,12 +201,14 @@ FactoryPlan makePlan(FactoryPreset preset, const SourceStats& s, int rate)
     switch (preset) {
     case balance:
         dsp.midGain = -1.1 - bodyCorrection;
-        dsp.highGain = std::clamp((0.09 - tone.highShare) * 26, 0.0, 1.8);
+        dsp.highGain = std::clamp((0.09 - tone.highShare) * 26, -1.8, 1.8);
+        dsp.lowGain = -std::clamp((tone.subShare - 0.18) * 8, 0.0, 2.0);
         dsp.threshold = std::clamp(s.loud - 0.5, -42.0, -5.0);
         dsp.ratio = 1.55;
         plan.presenceFrequency = 1150;
         plan.presenceGain = 1.9;
         plan.dynamicLow = lowVariation * 0.75;
+        plan.dynamicHigh = edgeVariation * 0.75;
         plan.bassSide = 0.82;
         break;
     case preserve:
@@ -333,6 +335,34 @@ FactoryPlan makePlan(FactoryPreset preset, const SourceStats& s, int rate)
     }
     dsp.midFrequency = std::min(dsp.midFrequency, rate * 0.39);
     plan.presenceFrequency = std::min(plan.presenceFrequency, rate * 0.39);
+    if (settings.overrideTarget)
+        plan.target = settings.targetLUFS;
+
+    // Scale colour and dynamics independently of the final loudness target.
+    // Width is a gain ratio, so scale its distance from unity in dB.
+    const auto intensity = settings.intensity;
+    dsp.lowGain = std::clamp(dsp.lowGain * intensity, -12.0, 12.0);
+    dsp.midGain = std::clamp(dsp.midGain * intensity, -12.0, 12.0);
+    dsp.highGain = std::clamp(dsp.highGain * intensity, -12.0, 12.0);
+    plan.presenceGain *= intensity;
+    plan.dynamicLow *= intensity;
+    plan.dynamicHigh *= intensity;
+    plan.attackAccent *= intensity;
+    plan.sustainCut *= intensity;
+    plan.saturationMix *= intensity;
+    plan.bodySideGain *= intensity;
+    plan.airSideGain *= intensity;
+    plan.upperSide = std::pow(plan.upperSide, intensity);
+    plan.bassSide = std::pow(plan.bassSide, intensity);
+    plan.maxLift = std::min(15.0, plan.maxLift * intensity);
+
+    // Leave already loud, low-crest material more room to breathe. A loudness
+    // override never grants unbounded limiter drive to reach its target.
+    const auto denseLevel = std::clamp((s.meter.integrated + 14) / 5, 0.0, 1.0);
+    const auto lowCrest = std::clamp((10 - s.transientCrest) / 5, 0.0, 1.0);
+    const auto dynamics = intensity * (1 - 0.45 * denseLevel * lowCrest);
+    dsp.ratio = 1 + (dsp.ratio - 1) * dynamics;
+    plan.limiterHeadroom = std::min(3.0, plan.limiterHeadroom * dynamics);
 
     if (plan.maxLift > 0.1 && (preset == open || preset == quietLift)) {
         // Lift details across several quiet level bands, with the strongest lift below
@@ -564,7 +594,7 @@ struct ResonaFactorySession {
 ResonaFactorySession* resonaOpenFactorySession(const char* path, ResonaFactoryInfo& info)
 {
     info = {};
-    const auto wav = openWav(path);
+    const auto wav = path && *path ? openWav(path) : nullptr;
     if (!wav || wav->numChannels > 2 || wav->sampleRate < 8000 || wav->sampleRate > 192000) {
         info.error = "Choose a mono or stereo WAV from 8 to 192 kHz.";
         return nullptr;
@@ -590,6 +620,8 @@ ResonaFactorySession* resonaOpenFactorySession(const char* path, ResonaFactoryIn
         return nullptr;
     }
     info.recommended = recommend(session->stats);
+    info.quietContrast = session->stats.quietContrast;
+    info.highShare = session->stats.tone.highShare;
     return session.release();
 }
 
@@ -600,15 +632,41 @@ void resonaCloseFactorySession(ResonaFactorySession* session)
 
 ResonaFactoryRender resonaRenderFactory(const ResonaFactorySession* session, int profile, const char* outputPath)
 {
+    return resonaRenderFactoryConfigured(session, profile, outputPath, {});
+}
+
+std::string resonaValidateFactorySettings(ResonaFactorySettings settings)
+{
+    if (!(settings.intensity >= 0.5 && settings.intensity <= 1.5))
+        return "Choose an intensity between 50% and 150%.";
+    if (!(settings.ceiling >= -3 && settings.ceiling <= -1))
+        return "Choose a peak ceiling between −3 and −1 dBTP.";
+    if (settings.overrideTarget && !(settings.targetLUFS >= -18 && settings.targetLUFS <= -8))
+        return "Choose a loudness target between −18 and −8 LUFS.";
+    return {};
+}
+
+ResonaFactoryRender resonaRenderFactoryConfigured(const ResonaFactorySession* session, int profile,
+                                                  const char* outputPath, ResonaFactorySettings settings)
+{
     ResonaFactoryRender result;
     if (!session || profile < 0 || profile >= presetCount) {
         result.error = "Choose an available preset.";
         return result;
     }
+    if (!outputPath || !*outputPath) {
+        result.error = "Choose a destination for the master.";
+        return result;
+    }
+    result.error = resonaValidateFactorySettings(settings);
+    if (!result.error.empty())
+        return result;
     const juce::ScopedNoDenormals noDenormals;
     const auto rate = session->rate;
     const auto& stats = session->stats;
-    const auto plan = makePlan(static_cast<FactoryPreset>(profile), stats, rate);
+    const auto plan = makePlan(static_cast<FactoryPreset>(profile), stats, rate, settings);
+    const auto margin = plan.dsp.ceiling;
+    result.targetLUFS = plan.target;
     juce::AudioBuffer<float> render;
     render.makeCopyOf(session->source);
 
@@ -641,11 +699,16 @@ ResonaFactoryRender resonaRenderFactory(const ResonaFactorySession* session, int
         result.error = "Couldn’t verify the master’s true peak.";
         return result;
     }
-    if (result.output.truePeak > margin) {
-        render.applyGain(amplitude(margin - result.output.truePeak));
+    // A sample limiter may miss intersample peaks. Correct the measured result
+    // with broadband trim, without putting the audio through a second limiter.
+    const auto correction = std::min({0.0, margin - result.output.truePeak,
+                                      plan.target - result.output.integrated});
+    if (correction < -0.001) {
+        render.applyGain(amplitude(correction));
         result.output = measureMasteringLoudness(render, rate);
     }
-    if (!std::isfinite(result.output.truePeak) || result.output.truePeak > -1.0) {
+    if (!std::isfinite(result.output.truePeak) || !std::isfinite(result.output.integrated)
+        || result.output.truePeak > settings.ceiling) {
         result.error = "The master failed the final true-peak check.";
         return result;
     }

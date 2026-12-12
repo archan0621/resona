@@ -1,6 +1,26 @@
 import Foundation
 import ResonaEngine
 
+struct FactorySettings: Equatable, Sendable {
+    var intensity: Double = 1
+    var targetLUFS: Double? = nil
+    var ceiling: Double = -1
+
+    fileprivate var engineSettings: ResonaFactorySettings {
+        var settings = ResonaFactorySettings()
+        settings.intensity = intensity
+        settings.ceiling = ceiling
+        settings.overrideTarget = targetLUFS != nil
+        settings.targetLUFS = targetLUFS ?? 0
+        return settings
+    }
+
+    var validationError: String? {
+        let error = String(resonaValidateFactorySettings(engineSettings))
+        return error.isEmpty ? nil : error
+    }
+}
+
 enum FactoryPreset: Int32, CaseIterable, Identifiable, Sendable {
     case balance, preserve, quietLift, snap, weight, open, warm, wide, center, dense
     case switchTest
@@ -52,25 +72,36 @@ struct FactoryPreview: Sendable {
     let lowCut: Double
     let highCut: Double
     let sideScale: Double
+    private(set) var targetLUFS: Double = .nan
 }
 
 struct FactoryAudition: Sendable {
+    let settings: FactorySettings
     let sourceLoudness: Double
+    let sourceTruePeak: Double
+    let sourceRange: Double
     let recommended: FactoryPreset
+    let recommendationReason: String
     let previews: [FactoryPreset: FactoryPreview]
     private let files: FactoryPreviewFiles
 
     static func prepare(source: URL, estimatedPCMBytes: Int64,
+                        settings: FactorySettings = .init(),
                         progress: @MainActor @Sendable (Int) -> Void) async throws -> FactoryAudition {
+        try Task.checkCancellation()
         let sourceSession = try await Task.detached(priority: .userInitiated) {
-            try FactoryRenderSession(source: source)
+            try FactoryRenderSession(source: source, settings: settings)
         }.value
         // The audition only keeps the rendered files. Release JUCE's source buffer
         // after the batch has drained, even when a render failed.
         defer { sourceSession.close() }
+        try Task.checkCancellation()
         let previews = try await sourceSession.renderAll(estimatedPCMBytes: estimatedPCMBytes, progress: progress)
-        return FactoryAudition(sourceLoudness: sourceSession.sourceLoudness,
-                               recommended: sourceSession.recommended, previews: previews, files: sourceSession.files)
+        try Task.checkCancellation()
+        return FactoryAudition(settings: settings, sourceLoudness: sourceSession.sourceLoudness,
+                               sourceTruePeak: sourceSession.sourceTruePeak, sourceRange: sourceSession.sourceRange,
+                               recommended: sourceSession.recommended, recommendationReason: sourceSession.recommendationReason,
+                               previews: previews, files: sourceSession.files)
     }
 }
 
@@ -91,11 +122,17 @@ private final class FactoryPreviewFiles: Sendable {
 private final class FactoryRenderSession: @unchecked Sendable {
     // The handle is read by workers and closed by prepare only after all workers have returned.
     private var handle: OpaquePointer?
+    private let settings: FactorySettings
     let files: FactoryPreviewFiles
     let sourceLoudness: Double
+    let sourceTruePeak: Double
+    let sourceRange: Double
     let recommended: FactoryPreset
+    let recommendationReason: String
 
-    init(source: URL) throws {
+    init(source: URL, settings: FactorySettings) throws {
+        if let error = settings.validationError { throw FactoryError(errorDescription: error) }
+        self.settings = settings
         let files = try FactoryPreviewFiles()
 
         let access = source.startAccessingSecurityScopedResource()
@@ -108,7 +145,21 @@ private final class FactoryRenderSession: @unchecked Sendable {
         handle = session
         self.files = files
         sourceLoudness = info.source.integrated
+        sourceTruePeak = info.source.truePeak
+        sourceRange = info.source.range
         recommended = FactoryPreset(rawValue: info.recommended) ?? .balance
+        switch recommended {
+        case .quietLift:
+            recommendationReason = String(format: "Quieter passages sit %.1f dB below louder sections. Lift their detail gently.", info.quietContrast)
+        case .preserve:
+            recommendationReason = String(format: "At %.1f LUFS with compact peaks, the mix needs little extra compression.", info.source.integrated)
+        case .open:
+            recommendationReason = String(format: "Low mids dominate and only %.1f%% of measured energy is above 3.1 kHz. Add air.", info.highShare * 100)
+        case .warm:
+            recommendationReason = String(format: "The upper bands carry %.1f%% of measured energy with sharp bursts. Soften the highs.", info.highShare * 100)
+        default:
+            recommendationReason = "No strong tonal or dynamic imbalance stood out. Start with gentle peak control and clearer mids."
+        }
     }
 
     deinit {
@@ -125,13 +176,16 @@ private final class FactoryRenderSession: @unchecked Sendable {
     private func render(_ preset: FactoryPreset) throws -> FactoryPreview {
         guard let handle else { throw FactoryError(errorDescription: "The render session is closed.") }
         let output = files.directory.appendingPathComponent(preset.title + ".wav")
-        let result = output.path.withCString { resonaRenderFactory(handle, preset.rawValue, $0) }
+        let result = output.path.withCString {
+            resonaRenderFactoryConfigured(handle, preset.rawValue, $0, settings.engineSettings)
+        }
         let error = String(result.error)
         guard error.isEmpty else { throw FactoryError(errorDescription: error) }
         return FactoryPreview(
             url: output, loudness: result.output.integrated, truePeak: result.output.truePeak,
             range: result.output.range, peakReduction: result.limiterReduction, quietLift: result.quietLift,
-            lowCut: result.dynamicLowCut, highCut: result.dynamicHighCut, sideScale: result.highSideScale
+            lowCut: result.dynamicLowCut, highCut: result.dynamicHighCut, sideScale: result.highSideScale,
+            targetLUFS: result.targetLUFS
         )
     }
 
@@ -149,21 +203,32 @@ private final class FactoryRenderSession: @unchecked Sendable {
         return try await withThrowingTaskGroup(of: (FactoryPreset, FactoryPreview).self) { group in
             for preset in presets {
                 group.addTask {
-                    let preview = try await withCheckedThrowingContinuation { continuation in
-                        workers.addOperation {
-                            do {
-                                continuation.resume(returning: try self.render(preset))
-                            } catch {
-                                continuation.resume(throwing: error)
+                    try Task.checkCancellation()
+                    // The queue runs outside the Swift task. Signal cancellation
+                    // without dropping a block that must resume its continuation.
+                    let cancellation = Progress(totalUnitCount: 1)
+                    let preview: FactoryPreview = try await withTaskCancellationHandler {
+                        try await withCheckedThrowingContinuation { continuation in
+                            workers.addOperation {
+                                do {
+                                    guard !cancellation.isCancelled else { throw CancellationError() }
+                                    continuation.resume(returning: try self.render(preset))
+                                } catch {
+                                    continuation.resume(throwing: error)
+                                }
                             }
                         }
+                    } onCancel: {
+                        cancellation.cancel()
                     }
+                    try Task.checkCancellation()
                     return (preset, preview)
                 }
             }
 
             var previews: [FactoryPreset: FactoryPreview] = [:]
             for try await (preset, preview) in group {
+                try Task.checkCancellation()
                 previews[preset] = preview
                 await progress(previews.count)
             }
