@@ -21,6 +21,8 @@ struct MIDIEditorView: View {
     @State private var recordingTrack: MIDITrack?
     @State private var take: MIDITake?
     @State private var importing = false
+    @State private var readingAudio = false
+    @State private var editingStem = false
     @State private var renamingTrack = false
     @State private var trackTitle = ""
     @State private var didRestore = false
@@ -107,7 +109,7 @@ struct MIDIEditorView: View {
               let end = notes.map({ $0.startTick + $0.durationTicks }).max() else { return nil }
         return composition.excerpt(in: start..<end, including: selectedNotes)
     }
-    private var minimumBars: Int { composition.tracks.map(\.length).max() ?? 1 }
+    private var minimumBars: Int { composition.requiredBars(at: composition.bpm) }
 
     private func activate(_ index: Int) {
         preview.stop()
@@ -122,7 +124,8 @@ struct MIDIEditorView: View {
 
     private var projectActions: ProjectActions {
         ProjectActions(new: newProject, open: openProject, save: { _ = saveProject() },
-                       saveAs: { _ = saveProject(asCopy: true) }, importMIDI: { importing = true })
+                       saveAs: { _ = saveProject(asCopy: true) }, importMIDI: { importing = true },
+                       importAudio: { chooseAudio() })
     }
 
     private func confirmReplacement() -> Bool {
@@ -223,6 +226,7 @@ struct MIDIEditorView: View {
             Button("Save Project As…") { _ = saveProject(asCopy: true) }
             Divider()
             Button("Import MIDI…") { importing = true }
+            Button("Import Audio Files…") { chooseAudio() }
         } label: {
             Label(project.title + (project.hasChanges(composition) ? " •" : ""), systemImage: "folder")
                 .lineLimit(1)
@@ -230,6 +234,40 @@ struct MIDIEditorView: View {
         .frame(minWidth: 96, maxWidth: 164)
         .disabled(take != nil || rendering)
         .help("New, open, or save a project")
+    }
+
+    private func chooseAudio(replacing id: UUID? = nil) {
+        guard !readingAudio, take == nil, !rendering else { return }
+        let panel = NSOpenPanel()
+        panel.title = id == nil ? "Import Audio Files" : "Relink Audio File"
+        panel.allowedContentTypes = [.audio]
+        panel.allowsMultipleSelection = id == nil
+        guard panel.runModal() == .OK else { return }
+        importAudio(panel.urls, replacing: id)
+    }
+
+    private func importAudio(_ urls: [URL], replacing id: UUID? = nil) {
+        guard !urls.isEmpty, !readingAudio, !rendering, take == nil else { return }
+        transport.pause()
+        let tick = transport.tick(bpm: composition.bpm)
+        errorMessage = nil
+        readingAudio = true
+        Task {
+            defer { readingAudio = false }
+            do {
+                let audio = try await Task.detached(priority: .userInitiated) {
+                    try urls.map { try AudioStem.read($0, at: tick) }
+                }.value
+                try composition.addStems(audio, replacing: id)
+                isFocused = false
+                cycle = nil
+                if id == nil {
+                    arrangementStart = 0
+                    arrangementZoom = 0
+                    zoomRecall = nil
+                }
+            } catch { errorMessage = error.localizedDescription }
+        }
     }
 
     private func importFile(_ url: URL) {
@@ -242,7 +280,7 @@ struct MIDIEditorView: View {
             arrangementZoom = 0
             arrangementStart = 0
             zoomRecall = nil
-            if composition.tracks.count == 1 && composition.notes.isEmpty {
+            if composition.stems.isEmpty && composition.tracks.count == 1 && composition.notes.isEmpty {
                 composition = imported
                 activate(0)
             } else {
@@ -294,7 +332,13 @@ struct MIDIEditorView: View {
         .background(surface)
         .foregroundStyle(.white)
         .frame(minWidth: showsLibrary ? 960 : 740, minHeight: 520)
-        .focusedSceneValue(\.projectActions, take == nil && !rendering ? projectActions : nil)
+        .disabled(readingAudio)
+        .overlay {
+            if readingAudio {
+                ProgressView("Reading audio files…").padding(20).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+            }
+        }
+        .focusedSceneValue(\.projectActions, take == nil && !rendering && !readingAudio ? projectActions : nil)
         .onAppear {
             workspace.undoManager = undoManager
             restoreDraft()
@@ -317,7 +361,7 @@ struct MIDIEditorView: View {
             catch { errorMessage = error.localizedDescription }
         }
         .onChange(of: composition) { previous, value in
-            if drag == nil && resizingRegionFrom == nil && !editingVelocity { checkpoint() }
+            if drag == nil && resizingRegionFrom == nil && !editingVelocity && !editingStem { checkpoint() }
             do { try transport.synchronize(from: previous, to: value) }
             catch { errorMessage = error.localizedDescription }
         }
@@ -384,12 +428,17 @@ struct MIDIEditorView: View {
                     .help("Instrument Library (Y when the keyboard is closed)")
                 projectMenu.frame(maxWidth: compact ? 100 : 164)
                 if !compact {
-                    Button { importing = true } label: {
+                    Menu {
+                        Button("Import MIDI…") { importing = true }
+                        Button("Import Audio Files…") { chooseAudio() }
+                    } label: {
                         Image(systemName: "square.and.arrow.down")
                     }
-                    .accessibilityLabel("Import MIDI")
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .accessibilityLabel("Import")
                     .disabled(take != nil)
-                    .help("Import MIDI as new tracks (⌘I)")
+                    .help("Import MIDI (⌘I) or audio files (⇧⌘I)")
                 }
                 Spacer(minLength: 0)
                 playbackButtons
@@ -398,8 +447,9 @@ struct MIDIEditorView: View {
                 Spacer(minLength: 0)
                 Menu {
                     Button("MIDI File…") { exportMIDI(composition, filename: "Resona MIDI") }
+                        .disabled(composition.tracks.allSatisfy { $0.notes.isEmpty })
                     Button("Audio WAV…", action: exportWAV)
-                        .disabled(composition.audibleTracks.isEmpty)
+                        .disabled(!composition.hasAudibleContent)
                 } label: {
                     Image(systemName: "square.and.arrow.up")
                 }
@@ -407,7 +457,7 @@ struct MIDIEditorView: View {
                 .help("Export MIDI or WAV")
                 .menuIndicator(.hidden)
                 .fixedSize()
-                .disabled(take != nil || composition.tracks.allSatisfy { $0.notes.isEmpty } || rendering)
+                .disabled(take != nil || (composition.stems.isEmpty && composition.tracks.allSatisfy { $0.notes.isEmpty }) || rendering)
                 Button {
                     if showsLivePiano { closeKeyboard() } else { showsLivePiano = true }
                 } label: { Image(systemName: "pianokeys") }
@@ -429,6 +479,7 @@ struct MIDIEditorView: View {
         }
         .frame(height: 60)
         .background(MIDIKeyInput { event in
+            guard !readingAudio else { return false }
             let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
             if event.type == .keyDown, !(event.window?.firstResponder is NSTextView),
                modifiers == .option || modifiers == [.option, .shift],
@@ -475,7 +526,7 @@ struct MIDIEditorView: View {
             .keyboardShortcut(.space, modifiers: [])
             .accessibilityLabel(transport.isPlaying ? "Stop" : "Play")
             .help(transport.isPlaying ? "Stop (Space)" : "Play (Space)")
-            .disabled(!transport.isPlaying && !metronome && composition.audibleTracks.isEmpty || rendering)
+            .disabled(!transport.isPlaying && !metronome && !composition.hasAudibleContent || rendering)
             Button(action: toggleRecord) {
                 controlIcon("circle.fill", active: take == nil ? nil : .red)
                     .foregroundStyle(take == nil ? Color.red : .white)
@@ -550,7 +601,14 @@ struct MIDIEditorView: View {
             .frame(width: 82, alignment: .leading)
             .foregroundStyle(take == nil ? accent : Color.red)
             Divider().frame(height: 28)
-            Stepper("\(composition.bpm) BPM", value: $workspace.composition.bpm, in: 4...999)
+            Stepper("\(composition.bpm) BPM", value: Binding(get: { composition.bpm }, set: { tempo in
+                let required = composition.requiredBars(at: tempo)
+                guard required <= 1024 else { errorMessage = AudioStem.Failure.tooLong.localizedDescription; return }
+                var song = composition
+                song.bpm = tempo
+                song.bars = max(song.bars, required)
+                composition = song
+            }), in: 4...999)
                 .disabled(take != nil)
                 .font(.system(.caption, design: .monospaced))
                 .fixedSize()
@@ -630,6 +688,9 @@ struct MIDIEditorView: View {
                             ForEach(composition.tracks.indices, id: \.self) { index in
                                 trackRow(index, view: view).id(composition.tracks[index].id)
                             }
+                            ForEach(composition.stems) { stem in
+                                audioRow(stem, view: view).id(stem.id)
+                            }
                         }
                     }
                     .background {
@@ -644,6 +705,9 @@ struct MIDIEditorView: View {
                         }
                         .padding(.leading, 185)
                         .allowsHitTesting(false)
+                    }
+                    .onChange(of: composition.stems.count) { old, new in
+                        if new > old, let id = composition.stems.last?.id { rows.scrollTo(id, anchor: .bottom) }
                     }
                     .onChange(of: composition.active) { _, _ in rows.scrollTo(composition.current.id) }
                     .onChange(of: composition.current.id) { _, id in rows.scrollTo(id) }
@@ -678,6 +742,33 @@ struct MIDIEditorView: View {
             })
         }
         .background(surface)
+        .dropDestination(for: URL.self) { urls, _ in
+            guard !urls.isEmpty, !readingAudio, !rendering, take == nil,
+                  urls.allSatisfy({ $0.isFileURL && UTType(filenameExtension: $0.pathExtension)?.conforms(to: .audio) == true }) else {
+                return false
+            }
+            importAudio(urls)
+            return true
+        }
+    }
+
+    private func audioRow(_ stem: AudioStem, view: ArrangementViewport) -> some View {
+        let binding = Binding<AudioStem>(
+            get: { composition.stems.first { $0.id == stem.id } ?? stem },
+            set: { value in
+                if let index = composition.stems.firstIndex(where: { $0.id == stem.id }) {
+                    composition.stems[index] = value
+                }
+            })
+        let number = composition.tracks.count + (composition.stems.firstIndex { $0.id == stem.id } ?? 0) + 1
+        return AudioStemRow(stem: binding, number: number, bpm: composition.bpm, view: view, height: laneHeight,
+                            step: arrangementSnap.step(barWidth: view.barWidth, division: snapTicks),
+                            editing: { started in
+                                editingStem = started
+                                workspace.editing(started)
+                                if !started { checkpoint() }
+                            }, relink: { chooseAudio(replacing: stem.id) },
+                            remove: { composition.stems.removeAll { $0.id == stem.id } })
     }
 
     private func arrangementControls(_ view: ArrangementViewport) -> some View {

@@ -8,7 +8,7 @@ struct MIDIProject: Codable, Equatable {
     let composition: MIDIComposition
 
     init(_ song: MIDIComposition) {
-        version = 1
+        version = song.stems.isEmpty ? 1 : 2
         composition = song
     }
 
@@ -36,7 +36,7 @@ struct MIDIProject: Codable, Equatable {
     }
 
     fileprivate func validate() throws {
-        guard version == 1 else { throw Failure.unsupported }
+        guard version == (composition.stems.isEmpty ? 1 : 2) else { throw Failure.unsupported }
         let song = composition
         guard (4...999).contains(song.bpm), (1...1024).contains(song.bars),
               Set(song.stems.map(\.id)).count == song.stems.count,
@@ -208,6 +208,7 @@ struct ProjectActions: FocusedValueKey {
     let save: () -> Void
     let saveAs: () -> Void
     let importMIDI: () -> Void
+    let importAudio: () -> Void
 }
 
 extension FocusedValues {
@@ -235,6 +236,8 @@ struct ProjectCommands: Commands {
             Divider()
             Button("Import MIDI…") { actions?.importMIDI() }
                 .keyboardShortcut("i").disabled(actions == nil)
+            Button("Import Audio Files…") { actions?.importAudio() }
+                .keyboardShortcut("i", modifiers: [.command, .shift]).disabled(actions == nil)
         }
     }
 }

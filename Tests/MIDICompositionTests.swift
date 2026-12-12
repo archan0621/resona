@@ -1182,3 +1182,72 @@ extension MIDICompositionTests {
         XCTAssertFalse(transport.isPlaying)
     }
 }
+
+extension MIDICompositionTests {
+    @MainActor
+    func testStemDiskSaveRecoveryAndRelinkPreservesMixAndTiming() throws {
+        let source = try writeStem()
+        let replacement = try writeStem(rate: 48000, frequency: 330)
+        let project = source.deletingPathExtension().appendingPathExtension("resona")
+        let recovery = source.deletingPathExtension().appendingPathExtension("json")
+        defer {
+            for url in [source, replacement, project, recovery] { try? FileManager.default.removeItem(at: url) }
+        }
+        var song = MIDIComposition(bars: 1)
+        var stem = try AudioStem.read(source, at: 960)
+        stem.pan = 0.35
+        stem.volume = 0.6
+        try song.addStems([stem])
+        let session = MIDIProjectSession()
+        XCTAssertTrue(session.hasChanges(song))
+        try session.write(song, to: project, replacing: true)
+        XCTAssertFalse(session.hasChanges(song))
+        let opened = try MIDIProjectSession().open(project)
+        XCTAssertEqual(opened, song)
+        let output = try bounceSamples(opened)
+        XCTAssertGreaterThan(output[44500..<60000].map(abs).max() ?? 0, 0.01)
+        try session.checkpoint(song, at: recovery)
+        let restored = try MIDIProjectSession().recover(from: recovery)
+        XCTAssertEqual(restored, song)
+        XCTAssertEqual(try restored.stems[0].open().length, 22050)
+        try FileManager.default.removeItem(at: source)
+        XCTAssertThrowsError(try restored.stems[0].open())
+        try song.addStems([AudioStem.read(replacement, at: 0)], replacing: stem.id)
+        XCTAssertTrue(session.hasChanges(song))
+        XCTAssertEqual(song.stems.count, 1)
+        XCTAssertEqual(song.stems[0].id, stem.id)
+        XCTAssertEqual(song.stems[0].startTick, 960)
+        XCTAssertEqual(song.stems[0].volume, 0.6)
+        XCTAssertEqual(song.stems[0].pan, 0.35)
+        XCTAssertEqual(try song.stems[0].open().length, 24000)
+        let relinked = try bounceSamples(song)
+        XCTAssertGreaterThan(relinked[44500..<60000].map(abs).max() ?? 0, 0.01)
+        XCTAssertLessThan(relinked[0..<43000].map(abs).max() ?? 1, 0.0001)
+    }
+
+    @MainActor
+    func testStemBatchUndoAndRejectionOfOverflowingImports() throws {
+        let url = try writeStem()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let stem = try AudioStem.read(url, at: 1800)
+        var other = try AudioStem.read(url, at: 1800)
+        let original = MIDIComposition(bars: 1)
+        let workspace = MIDIWorkspace(original)
+        let manager = UndoManager()
+        manager.groupsByEvent = false
+        workspace.undoManager = manager
+        manager.beginUndoGrouping()
+        try workspace.composition.addStems([stem, other])
+        manager.endUndoGrouping()
+        XCTAssertEqual(workspace.composition.bars, 2)
+        XCTAssertEqual(workspace.composition.stems.count, 2)
+        manager.undo()
+        XCTAssertEqual(workspace.composition, original)
+        other.startTick = 1024 * 1920 - 1
+        XCTAssertThrowsError(try workspace.composition.addStems([stem, other]))
+        XCTAssertEqual(workspace.composition, original)
+        var invalid = original
+        invalid.stems = [other]
+        XCTAssertThrowsError(try MIDIProject(invalid).data())
+    }
+}
