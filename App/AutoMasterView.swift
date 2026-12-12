@@ -3,76 +3,74 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct AutoMasterView: View {
-    @State private var source: WavSelection?
+    @State private var source: MasterSource?
     @State private var session: FactoryAudition?
-    @State private var selected: FactoryPreset?
-    @State private var hearingOriginal = true
-    @State private var matchLoudness = true
+    @State private var mix = MasterComparison()
+    @State private var settings = FactorySettings()
     @State private var work: String?
     @State private var renderProgress: Int?
-    @State private var scrubPosition: Double?
-    @State private var resumeAfterScrub = false
+    @State private var job: Task<Void, Never>?
     @State private var error: String?
     @State private var savedMessage: String?
+    @State private var isPicking = false
+    @State private var isTargeted = false
     @State private var isExporting = false
     @State private var exportItem: MasteredWav?
     @State private var exportName = ""
     @StateObject private var transport = AuditionTransport()
-    private let timer = Timer.publish(every: 0.12, on: .main, in: .common).autoconnect()
-
-    private var previews: [FactoryPreset: FactoryPreview] { session?.previews ?? [:] }
+    private let timer = Timer.publish(every: 1 / 30, on: .main, in: .common).autoconnect()
+    private let mint = Color(red: 0.35, green: 0.89, blue: 0.78)
+    private let surface = Color(red: 0.075, green: 0.087, blue: 0.111)
+    private let panel = Color(red: 0.116, green: 0.132, blue: 0.163)
+    private var pending: Bool { session.map { settings != $0.settings } ?? false }
+    private var busy: Bool { work != nil || isExporting }
+    private var blind: Bool { mix.blind != nil }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                Text("Auto Master")
-                    .font(.largeTitle.bold())
-                    .accessibilityAddTraits(.isHeader)
-
-                WavInput(title: "Source WAV", selection: $source) { reset() }
-                    .disabled(work != nil || isExporting)
-
-                if let renderProgress {
-                    let total = FactoryPreset.allCases.count
-                    ProgressView(value: Double(renderProgress), total: Double(total)) {
-                        Text("Preparing presets \(renderProgress) / \(total)")
+        GeometryReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    header
+                    if work != nil { progress }
+                    if let error {
+                        Label(error, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange).textSelection(.enabled)
+                    } else if let savedMessage {
+                        Label(savedMessage, systemImage: "checkmark.circle").foregroundStyle(mint)
                     }
-                } else if let work {
-                    ProgressView(work)
-                }
-
-                if session != nil {
-                    audition
-                    presets
-                    if let selected, let preview = previews[selected] {
-                        result(selected, preview)
+                    if let session, let source {
+                        monitor(source.waveform)
+                        if let pair = mix.blind {
+                            blindPanel(pair)
+                        } else if let preview = session.previews[mix.master] {
+                            controls(session, preview, width: proxy.size.width)
+                        }
+                    } else if work == nil {
+                        dropZone
                     }
                 }
-
-                if let savedMessage {
-                    Label(savedMessage, systemImage: "checkmark.circle").foregroundStyle(.secondary)
-                }
-                if let error {
-                    Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.red)
-                    if let source, session == nil, work == nil {
-                        Button("Retry") { analyze(source) }
-                    }
-                }
+                .padding(22)
+                .frame(maxWidth: 1440)
+                .frame(maxWidth: .infinity)
             }
-            .padding(28)
-            .frame(maxWidth: 980)
-            .frame(maxWidth: .infinity, alignment: .top)
         }
-        .onChange(of: source?.loadID) { _, _ in
-            if let source { analyze(source) }
+        .background(surface)
+        .environment(\.colorScheme, .dark)
+        .tint(mint)
+        .overlay { if isTargeted && !busy && !blind { RoundedRectangle(cornerRadius: 10).stroke(mint, lineWidth: 3) } }
+        .dropDestination(for: URL.self) { urls, _ in
+            guard !busy, !blind, urls.count == 1, let url = urls.first, url.isFileURL else { return false }
+            render(url)
+            return true
+        } isTargeted: { isTargeted = $0 }
+        .fileImporter(isPresented: $isPicking, allowedContentTypes: [.wav]) { result in
+            switch result {
+            case .success(let url): render(url)
+            case .failure(let failure): error = failure.localizedDescription
+            }
         }
-        .onChange(of: matchLoudness) { _, _ in updatePlaybackLevel() }
-        .onReceive(timer) { _ in transport.update() }
-        .onDisappear {
-            transport.pause()
-            resumeAfterScrub = false
-            scrubPosition = nil
-        }
+        .onReceive(timer) { _ in if transport.isPlaying { transport.update() } }
+        .onDisappear { transport.pause() }
         .fileExporter(isPresented: $isExporting, item: exportItem, contentTypes: [.wav],
                       defaultFilename: exportName) { result in
             exportItem = nil
@@ -80,224 +78,411 @@ struct AutoMasterView: View {
             case .success(let url): savedMessage = "Saved \(url.lastPathComponent)"
             case .failure(let failure): error = failure.localizedDescription
             }
-        } onCancellation: {
-            exportItem = nil
-        }
+        } onCancellation: { exportItem = nil }
     }
 
-    private var audition: some View {
-        GroupBox("Listen") {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    Button {
-                        togglePlayback()
-                    } label: {
-                        Image(systemName: transport.isPlaying ? "pause.fill" : "play.fill")
-                            .frame(width: 18)
-                    }
-                    .accessibilityLabel(transport.isPlaying ? "Pause" : "Play")
-                    .disabled(transport.duration <= 0 || scrubPosition != nil)
-
-                    Slider(value: Binding(
-                        get: { scrubPosition ?? transport.position },
-                        set: { time in
-                            if scrubPosition != nil {
-                                scrubPosition = time
-                            } else {
-                                seek(time)
-                            }
-                        }
-                    ), in: 0...max(0.001, transport.duration), onEditingChanged: scrub)
-                        .accessibilityLabel("Playback position")
-                        .disabled(transport.duration <= 0)
-                    Text("\(clock(scrubPosition ?? transport.position)) / \(clock(transport.duration))")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
+    private var header: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "waveform.path").font(.title2).foregroundStyle(mint)
+            Text("Auto Master").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+            if let source {
+                Divider().frame(height: 28)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(source.url.lastPathComponent).lineLimit(1).truncationMode(.middle).fontWeight(.medium)
+                    let info = source.info
+                    Text("\(info.sampleRate / 1_000, format: .number) kHz  ·  \(info.bitsPerSample)-bit  ·  \(info.channelCount == 1 ? "Mono" : "Stereo")")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
-
-                HStack(spacing: 12) {
-                    let master = selected == .switchTest ? session?.recommended : selected
-                    Button("Original") { listenOriginal() }
-                        .tint(hearingOriginal ? .accentColor : nil)
-                        .accessibilityAddTraits(hearingOriginal ? .isSelected : [])
-                    Button(master?.title ?? "Master") {
-                        if let master { choose(master) }
-                    }
-                    .tint(!hearingOriginal && selected == master ? .accentColor : nil)
-                    .accessibilityAddTraits(!hearingOriginal && selected == master ? .isSelected : [])
-                    .disabled(master == nil)
-                    Button("Switch Test") { choose(.switchTest) }
-                        .tint(!hearingOriginal && selected == .switchTest ? .accentColor : nil)
-                        .accessibilityAddTraits(!hearingOriginal && selected == .switchTest ? .isSelected : [])
-                        .help(FactoryPreset.switchTest.description)
-                    Text(hearingOriginal ? "Listening to original" : "Listening to \(selected?.title ?? "master")")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Toggle("Match loudness", isOn: $matchLoudness)
-                        .toggleStyle(.checkbox)
-                }
-            }
-            .padding(6)
-        }
-    }
-
-    private var presets: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Presets").font(.headline)
                 Spacer()
-                if let recommended = session?.recommended {
-                    Button("Recommended · \(recommended.title)") { choose(recommended) }
-                        .disabled(work != nil || isExporting)
+                Button("Replace WAV…") { isPicking = true }.disabled(busy || blind)
+                if !blind, let preview = session?.previews[mix.master] {
+                    Button { export(mix.master, preview) } label: {
+                        Label("Export \(mix.master.title)…", systemImage: "square.and.arrow.up")
+                            .fontWeight(.semibold).foregroundStyle(surface)
+                    }
+                    .buttonStyle(.borderedProminent).controlSize(.large)
+                    .disabled(busy || pending)
+                    .help("Export the full 24-bit master at its rendered level. Loop and monitor gain are ignored.")
                 }
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 178), spacing: 10)], alignment: .leading, spacing: 10) {
-                ForEach(FactoryPreset.masteringPresets) { preset in
-                    Button {
-                        choose(preset)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(preset.title).font(.headline)
-                            Text(preset.description).font(.caption).foregroundStyle(.secondary)
-                        }
-                        .padding(10)
-                        .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
-                        .background(preset == selected ? Color.accentColor.opacity(0.15) : Color.secondary.opacity(0.08),
-                                    in: RoundedRectangle(cornerRadius: 8))
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(selected == preset ? .isSelected : [])
-                    .disabled(work != nil || isExporting)
+        }
+        .frame(minHeight: 36)
+    }
+
+    private var dropZone: some View {
+        VStack(spacing: 16) {
+            Spacer()
+            HStack(spacing: 4) {
+                ForEach(0..<49, id: \.self) { i in
+                    let x = Double(i) / 48
+                    let size = sin(.pi * x) * (0.4 + 0.6 * abs(sin(x * 15) * cos(x * 31)))
+                    Capsule().fill(mint.opacity(0.5 + size * 0.5)).frame(width: 3, height: 5 + 80 * size)
                 }
+            }.accessibilityHidden(true)
+            Text("Drop a WAV here").font(.title.bold())
+            Text("Compare ten masters at matched loudness, then fine-tune your favorite.")
+                .foregroundStyle(.secondary)
+            Button("Choose WAV…") { isPicking = true }
+                .accessibilityLabel("Choose Source WAV")
+                .buttonStyle(.borderedProminent).foregroundStyle(surface).controlSize(.large)
+            Text("Mono or stereo   ·   8–192 kHz   ·   24-bit WAV output")
+                .foregroundStyle(.secondary).font(.caption)
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, minHeight: 340)
+        .background(panel, in: RoundedRectangle(cornerRadius: 14))
+        .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(mint.opacity(0.3), style: StrokeStyle(lineWidth: 1, dash: [6, 5])) }
+    }
+
+    private var progress: some View {
+        HStack(spacing: 12) {
+            if let count = renderProgress {
+                let total = FactoryPreset.allCases.count
+                Text("Rendering \(count) / \(total)").monospacedDigit()
+                ProgressView(value: Double(count), total: Double(total))
+            } else {
+                ProgressView().controlSize(.small)
+                Text(work ?? "")
+                Spacer()
+            }
+            if let job {
+                Button("Cancel") {
+                    job.cancel()
+                    renderProgress = nil
+                    work = "Stopping after current renders…"
+                }.disabled(job.isCancelled)
             }
         }
     }
 
-    private func result(_ preset: FactoryPreset, _ preview: FactoryPreview) -> some View {
-        GroupBox(preset.title + " · Rendered WAV") {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("\(reading(preview.loudness, "LUFS")) · \(reading(preview.truePeak, "dBTP")) peak · \(reading(preview.range, "LU")) loudness range")
-                    .monospacedDigit()
-                let summary = processingSummary(preview)
-                if !summary.isEmpty {
-                    Text(summary)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+    private func monitor(_ data: MasterWaveformData) -> some View {
+        VStack(spacing: 10) {
+            MasterWaveform(data: data, position: transport.position, loop: transport.loopRange,
+                            seek: seek, selectLoop: setLoop)
+                .frame(height: 112)
+            HStack(spacing: 10) {
+                Button { playback { try transport.toggle() } } label: {
+                    Image(systemName: transport.isPlaying ? "pause.fill" : "play.fill").frame(width: 19, height: 19)
                 }
-                if preset == .switchTest {
-                    Text(preset.description)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                .accessibilityLabel(transport.isPlaying ? "Pause" : "Play")
+                .keyboardShortcut(.space, modifiers: [])
+                Text("\(clock(transport.position)) / \(clock(data.duration))")
+                    .monospacedDigit().foregroundStyle(.secondary)
+                Button { setLoop(transport.loopRange == nil ? data.focus : nil) } label: {
+                    Label(transport.loopRange == nil ? "Focus loop" : "Clear loop", systemImage: "repeat")
+                        .foregroundStyle(transport.loopRange == nil ? Color.primary : .orange)
+                }
+                .help("Loop a sustained high-energy passage, or drag across the waveform to choose a range")
+                Spacer(minLength: 0)
+                if blind {
+                    Label("Level matched", systemImage: "checkmark").foregroundStyle(mint)
                 } else {
-                    Button("Export \(preset.title) WAV…") { export(preset, preview) }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(work != nil || isExporting)
+                    monitorButtons
                 }
             }
-            .padding(6)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    private func reset() {
-        transport.reset()
-        selected = nil
-        session = nil
-        hearingOriginal = true
-        error = nil
-        savedMessage = nil
-        scrubPosition = nil
-        resumeAfterScrub = false
-    }
-
-    private func analyze(_ input: WavSelection) {
-        error = nil
-        work = "Analyzing source WAV…"
-        Task {
-            defer {
-                renderProgress = nil
-                work = nil
+            if let pair = mix.revealed {
+                HStack {
+                    Text("A   \(pair.a.title)      B   \(pair.b.title)")
+                    Spacer()
+                    Button("Dismiss") { mix.dismissReveal() }
+                }.font(.callout).foregroundStyle(mint)
             }
-            do {
-                let pcmBytes = input.info.sampleCount * Int64(input.info.channelCount) * 4
-                let prepared = try await NativeAudioJobs.shared.run {
-                    try await FactoryAudition.prepare(source: input.url, estimatedPCMBytes: pcmBytes) { count in
-                        renderProgress = count
+        }
+        .padding(12).background(panel, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var monitorButtons: some View {
+        Group {
+            auditionButton("Original", active: mix.listening == .original, key: "a", useB: false)
+            auditionButton(mix.master.title, active: mix.listening == .preset(mix.master), key: "b", useB: true)
+            Toggle("Match loudness", isOn: $mix.matchLoudness).toggleStyle(.checkbox)
+                .onChange(of: mix.matchLoudness) { syncMonitor() }
+            Menu {
+                Button("Blind A/B with Original") { compare(with: .original) }
+                Menu("Blind A/B with Preset") {
+                    ForEach(FactoryPreset.masteringPresets.filter { $0 != mix.master }) { preset in
+                        Button(preset.title) { compare(with: .preset(preset)) }
                     }
                 }
-                renderProgress = nil
-                work = "Preparing synchronized playback…"
-                try await transport.prepare(source: input.url, previews: prepared.previews)
-                session = prepared
-                choose(prepared.recommended)
-            } catch {
-                self.error = error.localizedDescription
+                Divider()
+                Button("Switch Test") { choose(.switchTest) }
+            } label: { Label("Compare", systemImage: "ear") }
+            .fixedSize().disabled(busy || pending)
+        }
+    }
+
+    private func auditionButton(_ title: String, active: Bool, key: KeyEquivalent, useB: Bool) -> some View {
+        Button {
+            mix.listenToB(useB)
+            syncMonitor()
+        } label: {
+            Text(title).fontWeight(.semibold).padding(.horizontal, 10).frame(minHeight: 26)
+                .foregroundStyle(active ? surface : .primary)
+                .background(active ? mint : Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).keyboardShortcut(key, modifiers: [])
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    private func blindPanel(_ pair: MasterComparison.Pair) -> some View {
+        VStack(spacing: 16) {
+            Text("Blind A/B").font(.title2.bold())
+            Text("Switch with A and B. Select your favorite before revealing the names.").foregroundStyle(.secondary)
+            HStack(spacing: 16) {
+                auditionButton("A", active: mix.listening == pair.a, key: "a", useB: false)
+                auditionButton("B", active: mix.listening == pair.b, key: "b", useB: true)
+                Button("Reveal") { mix.reveal(); syncMonitor() }.controlSize(.large)
+            }
+            Text("Picking a preset makes it the export choice. Picking the original keeps the previous master.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(32).frame(maxWidth: .infinity)
+        .background(panel, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    @ViewBuilder private func controls(_ session: FactoryAudition, _ preview: FactoryPreview, width: CGFloat) -> some View {
+        if width > 1000 {
+            HStack(alignment: .top, spacing: 14) {
+                styles(session, columns: width > 1190 ? 3 : 2)
+                output(session, preview).frame(width: min(382, width * 0.34))
+            }
+        } else {
+            output(session, preview)
+            styles(session, columns: 3)
+        }
+    }
+
+    private func styles(_ session: FactoryAudition, columns: Int) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Sound").font(.headline)
+                Spacer()
+                Button { choose(session.recommended) } label: {
+                    Label("Recommended · " + session.recommended.title, systemImage: "sparkles")
+                        .foregroundStyle(mint)
+                }.buttonStyle(.plain)
+            }
+            Text(session.recommendationReason).font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: columns), spacing: 8) {
+                ForEach(FactoryPreset.masteringPresets) { preset in
+                    presetButton(preset)
+                }
+            }
+            if mix.listening == .preset(.switchTest) {
+                Label("Switch test playing. Select a master or Original to return.", systemImage: "speaker.wave.2")
+                    .foregroundStyle(.orange)
             }
         }
+        .padding(16)
+        .background(panel, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func presetButton(_ preset: FactoryPreset) -> some View {
+        let selected = mix.master == preset
+        let active = mix.listening == .preset(preset)
+        let shape = RoundedRectangle(cornerRadius: 7)
+        return Button { choose(preset) } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 7) {
+                    Image(systemName: preset.icon).frame(width: 16)
+                    Text(preset.title).fontWeight(.semibold)
+                    Spacer()
+                    if active { Image(systemName: "speaker.wave.2.fill").font(.caption) }
+                }.foregroundStyle(selected ? mint : .primary)
+                Text(preset.description).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .multilineTextAlignment(.leading)
+            }
+            .padding(.horizontal, 11).padding(.vertical, 10)
+            .frame(maxWidth: .infinity, minHeight: 72, alignment: .topLeading)
+            .background(selected ? mint.opacity(0.11) : Color.white.opacity(0.045), in: shape)
+            .overlay(shape.strokeBorder(selected ? mint.opacity(0.8) : Color.white.opacity(0.055)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(preset.title).accessibilityHint(preset.description)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .contextMenu {
+            Button("Compare Blind with \(mix.master.title)") { compare(with: .preset(preset)) }
+                .disabled(selected || busy || pending)
+        }
+    }
+
+    private func output(_ session: FactoryAudition, _ preview: FactoryPreview) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Output").font(.headline)
+                Spacer()
+                Text("24-bit WAV").font(.caption).foregroundStyle(.secondary)
+            }
+            Grid(alignment: .trailing, horizontalSpacing: 10, verticalSpacing: 6) {
+                GridRow {
+                    Color.clear.frame(height: 1)
+                    Text("Original").foregroundStyle(.secondary)
+                    Text(mix.master.title).foregroundStyle(mint)
+                }
+                metric("Loudness", unit: "LUFS", source: session.sourceLoudness, result: preview.loudness)
+                metric("True peak", unit: "dBTP", source: session.sourceTruePeak, result: preview.truePeak)
+                metric("Range", unit: "LU", source: session.sourceRange, result: preview.range)
+            }
+            .font(.callout.monospacedDigit())
+            let summary = processingSummary(preview)
+            if !summary.isEmpty {
+                Text(summary).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if preview.loudness < preview.targetLUFS - 0.5 {
+                Label("Below the \(reading(preview.targetLUFS, "LUFS")) target to limit peak reduction.", systemImage: "info.circle")
+                    .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
+            Divider()
+            VStack(spacing: 9) {
+                HStack {
+                    Text("Intensity")
+                    Spacer()
+                    Text("\(Int((settings.intensity * 100).rounded()))%").monospacedDigit()
+                }
+                Slider(value: $settings.intensity, in: 0.5...1.5, step: 0.05)
+                    .accessibilityLabel("Mastering intensity")
+                HStack {
+                    Text("Target loudness")
+                    Spacer()
+                    Menu(settings.targetLUFS.map { reading($0, "LUFS") } ?? "Preset") {
+                        Button("Preset") { settings.targetLUFS = nil }
+                        ForEach(-18 ... -8, id: \.self) { target in
+                            Button("\(target) LUFS") { settings.targetLUFS = Double(target) }
+                        }
+                    }.fixedSize().accessibilityLabel("Target loudness")
+                }
+                HStack {
+                    Text("Peak ceiling")
+                    Spacer()
+                    Text(reading(settings.ceiling, "dBTP")).monospacedDigit()
+                }
+                Slider(value: $settings.ceiling, in: -3 ... -1, step: 0.1)
+                    .accessibilityLabel("Peak ceiling")
+                HStack {
+                    Button("Reset") { settings = FactorySettings() }
+                        .disabled(settings == FactorySettings())
+                    Spacer()
+                    if pending { Button("Revert") { settings = session.settings } }
+                    Button("Apply") { if let source { render(source.url, adjusting: true) } }
+                        .disabled(!pending)
+                }
+            }.controlSize(.small).disabled(busy)
+            if pending {
+                Text("Apply to render all presets. You’re hearing the previous render.")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+        }
+        .padding(16).background(panel, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func metric(_ title: String, unit: String, source: Double, result: Double) -> some View {
+        GridRow {
+            Text(title).frame(maxWidth: .infinity, alignment: .leading)
+            Text(reading(source, unit)).foregroundStyle(.secondary)
+            Text(reading(result, unit)).foregroundStyle(mint)
+        }
+    }
+
+    private func compare(with track: AuditionTrack) {
+        guard !busy, !pending else { return }
+        transport.pause()
+        mix.setReference(track)
+        mix.startBlind()
+        savedMessage = nil
+        syncMonitor()
     }
 
     private func choose(_ preset: FactoryPreset) {
-        guard let preview = previews[preset] else { return }
-        error = nil
+        mix.choose(preset)
         savedMessage = nil
-        selected = preset
-        hearingOriginal = false
-        transport.select(.preset(preset), level: playbackLevel(preview.loudness))
+        syncMonitor()
     }
 
-    private func listenOriginal() {
+    private func syncMonitor() {
         guard let session else { return }
-        hearingOriginal = true
-        transport.select(.original, level: playbackLevel(session.sourceLoudness))
+        let level = mix.level(original: session.sourceLoudness, loudness: session.previews.mapValues(\.loudness))
+        transport.select(mix.listening, level: level)
     }
 
-    private func togglePlayback() {
-        do {
-            try transport.toggle()
-        } catch {
-            self.error = error.localizedDescription
-        }
+    private func playback(_ action: () throws -> Void) {
+        do { try action() }
+        catch { self.error = error.localizedDescription }
     }
 
     private func seek(_ time: Double) {
-        do {
-            try transport.seek(time)
-        } catch {
-            self.error = error.localizedDescription
+        playback {
+            let outside = transport.loopRange.map { !$0.contains(time) } ?? false
+            try transport.seek(time, clearingLoop: outside)
         }
     }
 
-    private func scrub(_ editing: Bool) {
-        if editing {
-            resumeAfterScrub = transport.isPlaying
-            transport.pause()
-            scrubPosition = transport.position
-        } else if let time = scrubPosition {
-            scrubPosition = nil
-            seek(time)
-            if resumeAfterScrub && time < transport.duration {
-                togglePlayback()
+    private func setLoop(_ range: Range<Double>?) {
+        playback { try transport.setLoop(range) }
+    }
+
+    private func render(_ url: URL, adjusting: Bool = false) {
+        guard !busy, !blind else { return }
+        error = nil
+        savedMessage = nil
+        work = "Analyzing \(url.lastPathComponent)…"
+        let options = adjusting ? settings : FactorySettings()
+        job = Task {
+            defer {
+                renderProgress = nil
+                work = nil
+                job = nil
             }
-            resumeAfterScrub = false
+            do {
+                try await NativeAudioJobs.shared.run {
+                    let input: MasterSource
+                    if adjusting, let source { input = source }
+                    else { input = try await MasterSource.load(url) }
+                    let pcmBytes = input.info.sampleCount * Int64(input.info.channelCount) * 4
+                    work = "Analyzing loudness and tonal balance…"
+                    let prepared = try await FactoryAudition.prepare(source: input.snapshot, estimatedPCMBytes: pcmBytes,
+                                                                     settings: options) { count in
+                        if !Task.isCancelled { renderProgress = count }
+                    }
+                    try Task.checkCancellation()
+                    renderProgress = nil
+                    work = "Connecting synchronized playback…"
+                    job = nil
+                    let previous = try await transport.prepare(source: input.snapshot, previews: prepared.previews)
+                    // Menu and view closures may keep old values alive after the graph swap.
+                    let oldSession = session
+                    let oldSource = source
+                    source = input
+                    session = prepared
+                    Task.detached(priority: .utility) {
+                        oldSession?.discardPreviews()
+                        if oldSource !== input { oldSource?.discardSnapshot() }
+                    }
+                    settings = options
+                    if !adjusting {
+                        mix = MasterComparison()
+                        mix.choose(prepared.recommended)
+                    }
+                    syncMonitor()
+                    if adjusting {
+                        try transport.seek(previous.position)
+                        try transport.setLoop(previous.loop)
+                        if previous.playing { try transport.toggle() }
+                    }
+                }
+            } catch is CancellationError {
+                savedMessage = nil
+            } catch { self.error = error.localizedDescription }
         }
-    }
-
-    private func playbackLevel(_ lufs: Double) -> Float {
-        guard matchLoudness, let session else { return 1 }
-        let target = min(session.sourceLoudness, FactoryPreset.masteringPresets.compactMap { previews[$0]?.loudness }.min()
-                         ?? session.sourceLoudness)
-        return Float(pow(10, min(0, target - lufs) / 20))
-    }
-
-    private func updatePlaybackLevel() {
-        let loudness = hearingOriginal ? session?.sourceLoudness : selected.flatMap { previews[$0]?.loudness }
-        if let loudness { transport.setLevel(playbackLevel(loudness)) }
     }
 
     private func export(_ preset: FactoryPreset, _ preview: FactoryPreview) {
         guard let source, let session else { return }
+        error = nil
+        savedMessage = nil
         work = "Preparing WAV…"
         Task {
             defer { work = nil }
@@ -331,5 +516,23 @@ struct AutoMasterView: View {
     private func clock(_ duration: Double) -> String {
         let seconds = Int(max(0, duration))
         return String(format: "%d:%02d", seconds / 60, seconds % 60)
+    }
+}
+
+private extension FactoryPreset {
+    var icon: String {
+        switch self {
+        case .balance: "slider.horizontal.3"
+        case .preserve: "leaf"
+        case .quietLift: "speaker.wave.1"
+        case .snap: "bolt"
+        case .weight: "waveform.path"
+        case .open: "sun.max"
+        case .warm: "flame"
+        case .wide: "arrow.left.and.right"
+        case .center: "arrow.right.and.line.vertical.and.arrow.left"
+        case .dense: "square.stack.3d.up"
+        case .switchTest: "phone"
+        }
     }
 }
