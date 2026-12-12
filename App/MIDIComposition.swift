@@ -71,6 +71,23 @@ struct MIDITrack: Codable, Equatable, Identifiable, Sendable {
     var equalizer: ChannelEQ?
     var sourceChannel: UInt8?
     var controlEvents: [MIDIControlPoint]?
+    // Track-local edits such as filling gaps need the owning project's bar length.
+    var gridMeter: MIDIMeter?
+    var meter: MIDIMeter {
+        get { gridMeter ?? .common }
+        set { gridMeter = newValue == .common ? nil : newValue }
+    }
+
+    func onGrid(_ value: MIDIMeter) -> MIDITrack {
+        guard meter != value else { return self }
+        var part = self
+        if regionLayout == nil && !isPlaceholder {
+            part.regionLayout = regions
+            part.regionBars = nil
+        }
+        part.meter = value
+        return part
+    }
 
     static let voices: [(UInt8, String)] = [
         (0, "Grand Piano"), (4, "Electric Piano"), (19, "Church Organ"),
@@ -101,9 +118,9 @@ struct MIDITrack: Codable, Equatable, Identifiable, Sendable {
 
     var minimumBars: Int {
         let end = max(notes.map { $0.startTick + $0.durationTicks }.max() ?? 0, controls.last?.tick ?? 0)
-        return max(1, (end + MIDIComposition.ticksPerBar - 1) / MIDIComposition.ticksPerBar)
+        return max(1, (end + meter.barTicks - 1) / meter.barTicks)
     }
-    var length: Int { max(minimumBars, regions.last?.range.upperBound ?? 1) }
+    var length: Int { max(minimumBars, regions.last?.range(in: meter).upperBound ?? 1) }
 
     var hasPlayingNotes: Bool {
         notes.contains { !isSilenced($0) }
@@ -120,12 +137,20 @@ struct MIDIComposition: Codable, Equatable, Sendable {
     static let gridTicks = 120
     var bpm: Int
     var bars: Int
-    var tracks: [MIDITrack]
+    private(set) var meter: MIDIMeter
+    var endTick: Int { bars * meter.barTicks }
+    var tracks: [MIDITrack] {
+        didSet {
+            for i in tracks.indices where tracks[i].meter != meter {
+                tracks[i].meter = meter
+            }
+        }
+    }
     var stems: [AudioStem] = []
     var keyChanges: [KeyChange] = []
     var chords: [ChordBlock] = [] {
         didSet {
-            guard chords != oldValue, ChordBlock.valid(chords, limit: 1024 * Self.ticksPerBar) else { return }
+            guard chords != oldValue, ChordBlock.valid(chords, limit: 1024 * MIDIMeter.maxBarTicks) else { return }
             for index in tracks.indices {
                 if let pattern = tracks[index].accompaniment {
                     tracks[index].follow(chords, using: pattern)
@@ -137,24 +162,26 @@ struct MIDIComposition: Codable, Equatable, Sendable {
     var outputEQ: ChannelEQ?
     var active = 0
 
-    init(bpm: Int = 120, bars: Int = 16, notes: [MIDINote] = []) {
+    init(bpm: Int = 120, bars: Int = 16, notes: [MIDINote] = [], meter: MIDIMeter = .common) {
+        self.meter = meter
         self.bpm = bpm
         self.bars = bars
-        tracks = [MIDITrack(notes: notes)]
+        tracks = [MIDITrack(notes: notes, gridMeter: meter == .common ? nil : meter)]
     }
 
     init(from decoder: Decoder) throws {
-        enum Keys: CodingKey { case bpm, bars, tracks, active, notes, regionBars, stems, outputVolume, outputEQ, chords, keyChanges }
+        enum Keys: CodingKey { case bpm, bars, meter, tracks, active, notes, regionBars, stems, outputVolume, outputEQ, chords, keyChanges }
         let data = try decoder.container(keyedBy: Keys.self)
+        meter = try data.decodeIfPresent(MIDIMeter.self, forKey: .meter) ?? .common
         outputEQ = try data.decodeIfPresent(ChannelEQ.self, forKey: .outputEQ)
         outputVolume = try data.decodeIfPresent(Float.self, forKey: .outputVolume) ?? 1
         stems = try data.decodeIfPresent([AudioStem].self, forKey: .stems) ?? []
         chords = try data.decodeIfPresent([ChordBlock].self, forKey: .chords) ?? []
-        guard ChordBlock.valid(chords, limit: 1024 * Self.ticksPerBar) else { throw MIDIProject.Failure.invalid }
+        guard ChordBlock.valid(chords, limit: 1024 * MIDIMeter.maxBarTicks) else { throw MIDIProject.Failure.invalid }
         bpm = try data.decode(Int.self, forKey: .bpm)
         bars = try data.decode(Int.self, forKey: .bars)
         keyChanges = try data.decodeIfPresent([KeyChange].self, forKey: .keyChanges) ?? []
-        guard (1...1024).contains(bars), KeyChange.valid(keyChanges, limit: bars * Self.ticksPerBar) else {
+        guard (1...1024).contains(bars), KeyChange.valid(keyChanges, limit: bars * meter.barTicks) else {
             throw MIDIProject.Failure.invalid
         }
         if let saved = try data.decodeIfPresent([MIDITrack].self, forKey: .tracks), !saved.isEmpty {
@@ -164,6 +191,29 @@ struct MIDIComposition: Codable, Equatable, Sendable {
             tracks = [MIDITrack(notes: try data.decode([MIDINote].self, forKey: .notes),
                                 regionBars: try data.decodeIfPresent(Int.self, forKey: .regionBars))]
         }
+        for index in tracks.indices { tracks[index].meter = meter }
+    }
+
+    // Changing the time grid must not move events or shorten an existing region.
+    @discardableResult
+    mutating func changeMeter(_ value: MIDIMeter) -> Bool {
+        guard value != meter else { return true }
+        var next = self
+        next.meter = value
+        next.tracks = tracks.map { $0.onGrid(value) }
+        next.bars = max(bars, next.requiredBars(at: bpm))
+        guard next.bars <= 1024 else { return false }
+        self = next
+        return true
+    }
+
+    mutating func appendMIDI(_ imported: MIDIComposition) throws {
+        let count = (imported.endTick + meter.barTicks - 1) / meter.barTicks
+        guard count <= 1024 else { throw ImportError.tooLong }
+        guard tracks.count + imported.tracks.count < 65535 else { throw ImportError.tooManyTracks }
+        let parts = imported.tracks.map { $0.onGrid(meter) }
+        bars = max(bars, count)
+        tracks += parts
     }
 
     var current: MIDITrack {
@@ -186,20 +236,20 @@ struct MIDIComposition: Codable, Equatable, Sendable {
     }
 
     var duration: TimeInterval {
-        Double(bars * 4 * Self.ticksPerBeat) * 60 / Double(bpm * Self.ticksPerBeat)
+        Double(endTick) * 60 / Double(bpm * Self.ticksPerBeat)
     }
 
     func excerpt(in ticks: Range<Int>, including ids: Set<UUID>? = nil) -> MIDIComposition? {
         let start = max(0, ticks.lowerBound)
-        let end = min(bars * Self.ticksPerBar, ticks.upperBound)
+        let end = min(endTick, ticks.upperBound)
         guard start < end else { return nil }
 
         let excerptNotes = current.clipped(to: start..<end, including: ids)
         guard !excerptNotes.isEmpty || (ids == nil && current.playbackControls.contains {
             (start..<end).contains($0.tick)
         }) else { return nil }
-        let excerptBars = (end - start + Self.ticksPerBar - 1) / Self.ticksPerBar
-        var result = MIDIComposition(bpm: bpm, bars: excerptBars, notes: excerptNotes)
+        let excerptBars = (end - start + meter.barTicks - 1) / meter.barTicks
+        var result = MIDIComposition(bpm: bpm, bars: excerptBars, notes: excerptNotes, meter: meter)
         result.keyChanges = keys(in: start..<end)
         result.current.name = current.name
         result.current.program = current.program
@@ -215,7 +265,7 @@ struct MIDIComposition: Codable, Equatable, Sendable {
         let output = parts.isEmpty ? [current] : parts
         var data = Data("MThd".utf8)
         data.append(bigEndian: 6, bytes: 4)
-        let end = endTick ?? bars * Self.ticksPerBar
+        let end = endTick ?? self.endTick
         let changes = keyChanges.filter { $0.tick < end }
         let conductor = output.count > 1 || changes.contains { $0.tick > 0 }
         data.append(bigEndian: conductor ? 1 : 0, bytes: 2)
@@ -223,7 +273,8 @@ struct MIDIComposition: Codable, Equatable, Sendable {
         data.append(bigEndian: Self.ticksPerBeat, bytes: 2)
         let tempo = 60_000_000 / bpm
         let meta: [UInt8] = [0, 0xFF, 0x51, 3, UInt8(tempo >> 16), UInt8((tempo >> 8) & 255),
-                             UInt8(tempo & 255), 0, 0xFF, 0x58, 4, 4, 2, 24, 8]
+                             UInt8(tempo & 255), 0, 0xFF, 0x58, 4, UInt8(meter.numerator),
+                             UInt8(meter.denominator.trailingZeroBitCount), UInt8(96 / meter.denominator), 8]
         var metadata = Data(meta)
         var last = 0
         for change in changes {
@@ -395,8 +446,8 @@ struct PlaybackWindow {
     let padding: Int
     let looping: Bool
 
-    init(end: Int, start: Int, cycle: Range<Int>?, leadInBeats: Int) {
-        let origin = start - leadInBeats * MIDIComposition.ticksPerBeat
+    init(end: Int, start: Int, cycle: Range<Int>?, leadInBeats: Int, meter: MIDIMeter = .common) {
+        let origin = start - leadInBeats * meter.beatTicks
         range = cycle ?? max(0, origin)..<end
         padding = cycle == nil ? max(0, -origin) : 0
         looping = cycle != nil
@@ -538,14 +589,14 @@ final class MIDITransport: ObservableObject {
 
     func synchronize(from old: MIDIComposition, to song: MIDIComposition) throws {
         let retime = old.bpm != song.bpm
-        let resize = old.bars != song.bars
+        let resize = old.endTick != song.endTick
         guard isPlaying else {
             if retime || resize { seek(to: tick(bpm: old.bpm), in: song) }
             return
         }
         guard var window, let sequencer, let engine else { return }
         let previousWindow = window
-        let end = song.bars * MIDIComposition.ticksPerBar
+        let end = song.endTick
         if resize {
             let current = tick(bpm: old.bpm)
             guard current < end, startTick < end, !window.looping || window.range.upperBound <= end else {
@@ -553,14 +604,26 @@ final class MIDITransport: ObservableObject {
                 return
             }
             if !window.looping {
-                if let clickTrack, end > clickEnd {
+                if let clickTrack, old.meter == song.meter, end > clickEnd {
                     Self.writeClicks(clickTrack, from: clickEnd, to: end,
-                                     origin: window.range.lowerBound - window.padding)
+                                     origin: window.range.lowerBound - window.padding, meter: song.meter)
                     clickEnd = end
                 }
-                window = PlaybackWindow(end: end, start: startTick, cycle: nil, leadInBeats: countInBeats)
+                window = PlaybackWindow(end: end, start: startTick, cycle: nil, leadInBeats: countInBeats, meter: countInMeter)
                 self.window = window
             }
+        }
+        if old.meter != song.meter, let clickTrack {
+            let origin = window.range.lowerBound - window.padding
+            clickTrack.enumerateEvents(in: AVMakeBeatRange(0, .greatestFiniteMagnitude)) { _, _, remove in
+                remove.pointee = true
+            }
+            if origin < startTick {
+                Self.writeClicks(clickTrack, from: origin, to: startTick, origin: origin, meter: countInMeter)
+            }
+            Self.writeClicks(clickTrack, from: startTick, to: window.range.upperBound, origin: origin, meter: song.meter)
+            clickTrack.lengthInBeats = Double(window.range.upperBound - origin) / Double(MIDIComposition.ticksPerBeat)
+            clickEnd = end
         }
         if retime || resize {
             // The sequencer stays on its original beat grid. Its rate changes wall-clock speed.
@@ -772,6 +835,7 @@ final class MIDITransport: ObservableObject {
     private var clickTrack: AVMusicTrack?
     private var clickEnd = 0
     private var countInBeats = 0
+    private var countInMeter = MIDIMeter.common
     private var leadTime: TimeInterval = 0
     private var initialTempo = 120
     private var startTick = 0
@@ -782,14 +846,15 @@ final class MIDITransport: ObservableObject {
         secondsPerBeat = 60 / Double(song.bpm)
         let seconds = secondsPerBeat / Double(MIDIComposition.ticksPerBeat)
         startOffset = Double(startTick) * seconds
-        leadTime = Double(countInBeats) * secondsPerBeat
+        leadTime = Double(countInBeats * countInMeter.beatTicks) * seconds
         duration = song.duration
         if let window, window.looping { loopDuration = Double(window.range.count) * seconds }
     }
 
     var remainingBeats: Int {
         guard isPlaying, countInBeats > 0, let sequencer else { return 0 }
-        return max(0, countInBeats - Int(max(0, sequencer.currentPositionInBeats)))
+        let elapsed = max(0, sequencer.currentPositionInBeats) * Double(MIDIComposition.ticksPerBeat)
+        return max(0, countInBeats - Int(elapsed / Double(countInMeter.beatTicks)))
     }
 
     func setMetronome(_ enabled: Bool) {
@@ -824,7 +889,7 @@ final class MIDITransport: ObservableObject {
 
     func seek(to tick: Int, in song: MIDIComposition) {
         stop()
-        let clamped = max(0, min(tick, song.bars * MIDIComposition.ticksPerBar - 1))
+        let clamped = max(0, min(tick, song.endTick - 1))
         position = Double(clamped) * 60 / Double(song.bpm * MIDIComposition.ticksPerBeat)
     }
 
@@ -834,7 +899,7 @@ final class MIDITransport: ObservableObject {
 
     func play(_ composition: MIDIComposition, cycle: Range<Int>? = nil,
               metronome: Bool = false, countIn: Int = 0) throws {
-        let end = composition.bars * MIDIComposition.ticksPerBar
+        let end = composition.endTick
         let cursor = tick(bpm: composition.bpm)
         let start = cycle?.lowerBound ?? (cursor >= end ? 0 : cursor)
         stop()
@@ -843,8 +908,9 @@ final class MIDITransport: ObservableObject {
         }
         initialTempo = composition.bpm
         startTick = start
-        countInBeats = cycle == nil ? max(0, min(countIn, 8)) : 0
-        window = PlaybackWindow(end: end, start: start, cycle: cycle, leadInBeats: countInBeats)
+        countInMeter = composition.meter
+        countInBeats = cycle == nil ? max(0, min(countIn, 32)) : 0
+        window = PlaybackWindow(end: end, start: start, cycle: cycle, leadInBeats: countInBeats, meter: composition.meter)
         setClock(composition)
         position = max(0, startOffset - leadTime)
         let (engine, sequencer, instruments) = try Self.makeGraph(composition, cycle: cycle, start: start,
@@ -852,13 +918,13 @@ final class MIDITransport: ObservableObject {
                                                                   includeEmpty: true)
         musicTracks = Dictionary(uniqueKeysWithValues: zip(composition.tracks.map(\.id), sequencer.tracks))
         let players = try StemPlayer.attach(to: engine, song: composition,
-                                            origin: start - countInBeats * MIDIComposition.ticksPerBeat,
+                                            origin: start - countInBeats * countInMeter.beatTicks,
                                             cycle: cycle, levels: levels)
         levels.apply(composition)
         levels.monitor(engine)
         clickEnd = end
         clickTrack = try Self.addClick(to: sequencer, engine: engine, range: cycle ?? start..<end,
-                                       loop: cycle != nil, countIn: countInBeats)
+                                       loop: cycle != nil, countIn: countInBeats, meter: composition.meter)
         setMetronome(metronome)
         self.instruments = instruments
         try engine.start()
@@ -957,15 +1023,16 @@ final class MIDITransport: ObservableObject {
 
     // Only the live transport attaches this track. Offline renders use the instrument graph alone.
     nonisolated static func addClick(to sequencer: AVAudioSequencer, engine: AVAudioEngine,
-                                     range: Range<Int>, loop: Bool, countIn: Int) throws -> AVMusicTrack {
+                                     range: Range<Int>, loop: Bool, countIn: Int,
+                                     meter: MIDIMeter = .common) throws -> AVMusicTrack {
         let sampler = try attachInstrument(MIDITrack(drums: true), to: engine)
         sampler.volume = 0.65
         let click = sequencer.createAndAppendTrack()
         click.destinationAudioUnit = sampler
         let unit = MIDIComposition.ticksPerBeat
-        let lead = countIn * unit
+        let lead = countIn * meter.beatTicks
         let origin = range.lowerBound - lead
-        writeClicks(click, from: origin, to: range.upperBound, origin: origin)
+        writeClicks(click, from: origin, to: range.upperBound, origin: origin, meter: meter)
         click.lengthInBeats = Double(range.count + lead) / Double(unit)
         if loop {
             click.loopRange = AVMakeBeatRange(0, click.lengthInBeats)
@@ -975,14 +1042,14 @@ final class MIDITransport: ObservableObject {
         return click
     }
 
-    nonisolated private static func writeClicks(_ click: AVMusicTrack, from start: Int, to end: Int, origin: Int) {
-        let unit = MIDIComposition.ticksPerBeat
+    nonisolated private static func writeClicks(_ click: AVMusicTrack, from start: Int, to end: Int, origin: Int, meter: MIDIMeter) {
+        let unit = meter.beatTicks
         let firstBeat = Int(ceil(Double(start) / Double(unit)))
         for beat in firstBeat..<Int(ceil(Double(end) / Double(unit))) {
-            let strong = beat.isMultiple(of: 4)
+            let strong = beat.isMultiple(of: meter.numerator)
             let event = AVMIDINoteEvent(channel: 0, key: strong ? 76 : 77,
                                         velocity: strong ? 110 : 84, duration: 0.06)
-            click.addEvent(event, at: Double(beat * unit - origin) / Double(unit))
+            click.addEvent(event, at: Double(beat * unit - origin) / Double(MIDIComposition.ticksPerBeat))
         }
     }
 
@@ -995,9 +1062,9 @@ final class MIDITransport: ObservableObject {
         engine.mainMixerNode.outputVolume = composition.outputVolume
         let sequencer = AVAudioSequencer(audioEngine: engine)
         sequencer.tempoTrack.addEvent(AVExtendedTempoEvent(tempo: Double(composition.bpm)), at: 0)
-        let end = composition.bars * MIDIComposition.ticksPerBar
+        let end = composition.endTick
         guard (0..<end).contains(start) else { throw MIDIComposerError.renderingFailed }
-        let window = PlaybackWindow(end: end, start: start, cycle: cycle, leadInBeats: leadInBeats)
+        let window = PlaybackWindow(end: end, start: start, cycle: cycle, leadInBeats: leadInBeats, meter: composition.meter)
         for part in composition.tracks where includeEmpty || !part.notes.isEmpty {
             let sampler = try attachInstrument(part, to: engine, levels: levels)
             instruments[part.id] = sampler
@@ -1140,12 +1207,14 @@ private nonisolated func loadVoice(_ part: MIDITrack, into sampler: AVAudioUnitS
 
 extension MIDIComposition {
     enum ImportError: LocalizedError {
-        case empty, unsupported, tooLong
+        case empty, unsupported, unsupportedMeter, tooLong, tooManyTracks
 
         var errorDescription: String? {
             switch self {
             case .empty: "No notes, pitch bend or modulation events were found."
             case .unsupported: "Choose a format 0 or 1 Standard MIDI file."
+            case .unsupportedMeter: "This MIDI file uses a changing or unsupported time signature."
+            case .tooManyTracks: "This file would exceed the project's MIDI track limit."
             case .tooLong: "The file exceeds the 1024-bar editing limit."
             }
         }
@@ -1156,6 +1225,9 @@ extension MIDIComposition {
               data.dropFirst(8).starts(with: [0, 0]) || data.dropFirst(8).starts(with: [0, 1])
         else { throw ImportError.unsupported }
         let sequence = AVAudioSequencer(audioEngine: AVAudioEngine())
+        let signatures = try data.midiSignatures()
+        let meter = signatures.meter
+        let maxQuarters = Double(1024 * meter.barTicks) / Double(ticksPerBeat)
         try sequence.load(from: data, options: [])
         let range = AVMakeBeatRange(0, .greatestFiniteMagnitude)
         var tempo: Int?
@@ -1172,11 +1244,11 @@ extension MIDIComposition {
         for (index, track) in sequence.tracks.enumerated() {
             var channels = [UInt32: MIDITrack]()
             var controls = [UInt32: [MIDIControlPoint]]()
-            guard (0...4096).contains(track.lengthInBeats) else { throw ImportError.tooLong }
+            guard (0...maxQuarters).contains(track.lengthInBeats) else { throw ImportError.tooLong }
             var invalid = false
             track.enumerateEvents(in: range) { event, time, _ in
                 let beat = time.pointee
-                guard (0...4096).contains(beat) else { invalid = true; return }
+                guard (0...maxQuarters).contains(beat) else { invalid = true; return }
                 let start = Int((beat * ppq).rounded())
                 if let bend = event as? AVMIDIPitchBendEvent, bend.value < 16384 {
                     controls[bend.channel, default: []].append(
@@ -1201,8 +1273,8 @@ extension MIDIComposition {
                     }
                 }
                 guard let note = event as? AVMIDINoteEvent, note.velocity > 0 else { return }
-                guard (0...4096).contains(note.duration),
-                      beat + note.duration <= 4096 else { invalid = true; return }
+                guard (0...maxQuarters).contains(note.duration),
+                      beat + note.duration <= maxQuarters else { invalid = true; return }
                 let end = Int(((beat + note.duration) * ppq).rounded())
                 let value = MIDINote(pitch: Int(note.key), startTick: start,
                                      durationTicks: max(1, end - start), velocity: Int(note.velocity))
@@ -1211,6 +1283,7 @@ extension MIDIComposition {
             if invalid { throw ImportError.tooLong }
             for key in Set(channels.keys).union(controls.keys).sorted() {
                 var part = channels[key] ?? MIDITrack()
+                part.meter = meter
                 part.controls = controls[key] ?? []
                 guard !part.notes.isEmpty || !part.controls.isEmpty else { continue }
                 if let title = titles[index] { part.rename(title) }
@@ -1222,7 +1295,7 @@ extension MIDIComposition {
                     if part.variation == 0 || part.voice == nil { part.variation = nil }
                     if part.drums && part.voice == nil { part.program = 0 }
                 }
-                bars = max(bars, part.minimumBars, Int(ceil(track.lengthInBeats / 4)))
+                bars = max(bars, part.minimumBars, Int(ceil(track.lengthInBeats * ppq / Double(meter.barTicks))))
                 parts.append(part)
             }
         }
@@ -1237,11 +1310,12 @@ extension MIDIComposition {
                 parts[i].controls = points + parts[i].controls
             }
         }
+        guard parts.count < 65535 else { throw ImportError.tooManyTracks }
         guard bars <= 1024 else { throw ImportError.tooLong }
-        let keys = data.midiKeys()
-        if let last = keys.last { bars = max(bars, last.tick / ticksPerBar + 1) }
+        let keys = signatures.keys
+        if let last = keys.last { bars = max(bars, last.tick / meter.barTicks + 1) }
         guard bars <= 1024 else { throw ImportError.tooLong }
-        var result = MIDIComposition(bpm: tempo ?? 120, bars: bars)
+        var result = MIDIComposition(bpm: tempo ?? 120, bars: bars, meter: meter)
         result.keyChanges = keys
         result.tracks = parts
         return result
@@ -1255,6 +1329,8 @@ struct MIDITake {
     private var held: [Int: Int] = [:]
     private var deferred: Set<Int> = []
     private var sustaining = false
+
+    init(endTick: Int) { self.endTick = endTick }
 
     init(bars: Int) {
         endTick = bars * MIDIComposition.ticksPerBar
@@ -1330,7 +1406,7 @@ extension MIDIComposition {
             resizeNotes(originals, anchor: anchor, edge: .end, mode: .relative, ticks: ticks, across: across)
             return
         }
-        let end = bars * Self.ticksPerBar
+        let end = endTick
         var delta = ticks
         var transpose = semitones
         for note in originals.values {
@@ -1415,7 +1491,7 @@ final class MIDIWorkspace: ObservableObject {
     }
 
     private func registerChange(from original: MIDIComposition) {
-        guard original.keyChanges != composition.keyChanges || original.chords != composition.chords || original.bpm != composition.bpm || original.bars != composition.bars ||
+        guard original.meter != composition.meter || original.keyChanges != composition.keyChanges || original.chords != composition.chords || original.bpm != composition.bpm || original.bars != composition.bars ||
                 original.tracks != composition.tracks || original.stems != composition.stems ||
                 original.outputVolume != composition.outputVolume || original.outputEQ != composition.outputEQ else { return }
         undoManager?.registerUndo(withTarget: self) { workspace in
