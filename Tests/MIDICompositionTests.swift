@@ -3722,3 +3722,109 @@ extension MIDICompositionTests {
         XCTAssertEqual(track.expandedControls, expression)
     }
 }
+
+extension MIDICompositionTests {
+    func testTempoCurveRebuildsOnBaseTempoAndExactOpeningChanges() {
+        let target = MIDITempoPoint(tick: 960, bpm: 240, curve: MIDITempoCurve(division: 16))
+        var song = MIDIComposition(bpm: 120, bars: 1)
+        song.tempoEvents = [target]
+        let original = song
+        XCTAssertEqual(original.tempoMap.microseconds(at: 480), 333_333)
+        song.bpm = 60
+        XCTAssertEqual(song.tempoMap.microseconds(at: 480), 400_000)
+        XCTAssertGreaterThan(song.duration, original.duration)
+        XCTAssertEqual(original.tempoMap.microseconds(at: 480), 333_333)
+
+        song.tempoEvents.insert(.init(tick: 0, microseconds: 1_000_123), at: 0)
+        let precise = song.tempoMap
+        song.bpm = 60
+        XCTAssertEqual(song.tempoMap, precise)
+        song.bpm = 120
+        XCTAssertEqual(song.tempoEvents, [target])
+        XCTAssertEqual(song.tempoMap, original.tempoMap)
+        song.tempoEvents.removeAll()
+        XCTAssertEqual(song.tempoMap.seconds(at: 1920), 2, accuracy: 1e-12)
+    }
+
+    @MainActor
+    func testCurveOnlyUndoRedoRestoresCompiledTimingAndSerializedAnchors() throws {
+        var song = MIDIComposition(bpm: 60, bars: 1)
+        song.tempoEvents = [.init(tick: 960, bpm: 240, curve: MIDITempoCurve())]
+        let workspace = MIDIWorkspace(song)
+        let manager = UndoManager()
+        manager.groupsByEvent = false
+        workspace.undoManager = manager
+        manager.beginUndoGrouping()
+        workspace.composition.tempoEvents[0].curve?.bend = -1
+        manager.endUndoGrouping()
+        let edited = workspace.composition
+        // Halfway through this bend the tempo is 60 + (240 - 60) / 4 = 105 BPM.
+        XCTAssertEqual(edited.tempoMap.microseconds(at: 480), 571_429)
+        XCTAssertNotEqual(edited.tempoMap, song.tempoMap)
+        manager.undo()
+        XCTAssertEqual(workspace.composition, song)
+        XCTAssertEqual(workspace.composition.tempoMap.microseconds(at: 480), 400_000)
+        manager.redo()
+        XCTAssertEqual(workspace.composition, edited)
+
+        let data = try JSONEncoder().encode(workspace.composition)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertNil(json["tempoMap"])
+        XCTAssertNil(json["segments"])
+        let anchors = try XCTUnwrap(json["tempoEvents"] as? [[String: Any]])
+        XCTAssertEqual(anchors.count, 1)
+        XCTAssertNotNil(anchors.first?["curve"])
+        // A stale derived value in an external document cannot override the anchors.
+        json["tempoMap"] = ["segments": []] as [String: [Int]]
+        let reopened = try JSONDecoder().decode(MIDIComposition.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertEqual(reopened.tempoMap, edited.tempoMap)
+        XCTAssertEqual(reopened.duration, edited.duration, accuracy: 1e-12)
+    }
+
+    func testDenseFractionalTempoCurveRoundTripsNegativePrerollAndPartialTail() throws {
+        var song = MIDIComposition(bpm: 120, bars: 8, meter: MIDIMeter(7, 8))
+        song.tempoEvents = [
+            .init(tick: 0, microseconds: 500_123),
+            .init(tick: 9607, microseconds: 333_443, curve: MIDITempoCurve(bend: -1, division: 128))
+        ]
+        let map = song.tempoMap
+        XCTAssertEqual(map.seconds(at: -960), -1.000246, accuracy: 1e-12)
+        XCTAssertEqual(map.microseconds(at: 9606), map.microseconds(at: 9600))
+        XCTAssertEqual(map.microseconds(at: 9607), 333_443)
+        let opening = 60_000_000.0 / 500_123
+        let closing = 60_000_000.0 / 333_443
+        let u = 4800.0 / 9607
+        let expected = Int((60_000_000.0 / (opening + (closing - opening) * u * u)).rounded())
+        XCTAssertEqual(map.microseconds(at: 4800), expected)
+        let samples = map.changes(in: 0..<9608)
+        XCTAssertGreaterThan(samples.count, 600)
+        XCTAssertEqual(samples.suffix(2).map(\.tick), [9600, 9607])
+        let window = PlaybackWindow(end: song.endTick, start: 127, cycle: nil,
+                                    leadInBeats: 7, meter: song.meter, song: song)
+        XCTAssertEqual(window.padding, 1553)
+        XCTAssertEqual(window.beat(at: -1553), 0, accuracy: 1e-12)
+        for sample in samples {
+            let tick = Double(sample.tick)
+            XCTAssertEqual(window.tick(atBeat: window.beat(at: sample.tick)), tick, accuracy: 1e-8)
+            for value in [tick - 0.125, tick, tick + 0.125] {
+                XCTAssertEqual(map.tick(at: map.seconds(at: value)), value, accuracy: 1e-8)
+            }
+        }
+        XCTAssertEqual(try MIDIProject.read(MIDIProject(song).data()).composition.tempoMap, map)
+    }
+
+    func testSubstepAndFlatCurvesKeepAnchorsAndRestartSamplingAtOffGridTick() {
+        let curve = MIDITempoCurve(division: 16)
+        let map = MIDITempoMap(bpm: 120, events: [
+            .init(tick: 7, bpm: 90, curve: curve),
+            .init(tick: 251, bpm: 90, curve: curve),
+            .init(tick: 491, bpm: 150, curve: curve)
+        ])
+        XCTAssertEqual(map.microseconds(at: 6), 500_000)
+        XCTAssertEqual(map.changes(in: 0..<492).map(\.tick), [7, 251, 371, 491])
+        XCTAssertEqual(map.bpm(at: 370), 90)
+        XCTAssertEqual(map.bpm(at: 371), 120)
+        XCTAssertEqual(map.changes(in: 251..<491), [MIDITempoPoint(tick: 120, bpm: 120)])
+        XCTAssertTrue(map.changes(in: 371..<371).isEmpty)
+    }
+}
