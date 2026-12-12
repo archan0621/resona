@@ -183,3 +183,51 @@ extension MIDIComposition {
         return selection
     }
 }
+
+extension MIDIComposition {
+    // Join across empty space, never across an intervening unselected region.
+    // Validate every instrument first so a rejected lane leaves the others alone.
+    private func joinRanges(_ keys: Set<RegionKey>) -> [Int: ClosedRange<Int>]? {
+        guard keys.count >= 2 else { return nil }
+        let grouped = Dictionary(grouping: keys, by: \.track)
+        var ranges = [Int: ClosedRange<Int>]()
+        for (index, part) in tracks.enumerated() {
+            guard let items = grouped[part.id] else { continue }
+            let ids = Set(items.map(\.region))
+            let layout = part.regions
+            let indices = layout.indices.filter { ids.contains(layout[$0].id) }
+            guard let first = indices.first, let last = indices.last,
+                  indices.count == items.count, last - first + 1 == items.count,
+                  indices.allSatisfy({ layout[$0].isMuted == layout[first].isMuted }) else { return nil }
+            ranges[index] = first...last
+        }
+        guard ranges.count == grouped.count, ranges.values.contains(where: { $0.count > 1 }) else { return nil }
+        return ranges
+    }
+
+    func canJoinRegions(_ keys: Set<RegionKey>) -> Bool { joinRanges(keys) != nil }
+
+    @discardableResult
+    mutating func joinRegions(_ keys: Set<RegionKey>) -> Set<RegionKey>? {
+        guard let ranges = joinRanges(keys) else { return nil }
+        var selection = Set<RegionKey>()
+        for (index, range) in ranges {
+            var part = tracks[index]
+            var joined = part.regions[range.lowerBound]
+            selection.insert(RegionKey(track: part.id, region: joined.id))
+            guard range.count > 1 else { continue }
+            // A single loop period cannot describe independent source regions.
+            // Materialize the selected passes before replacing their boundaries.
+            for block in part.regions[range] where block.loopPeriod != nil {
+                part.makeLoopEditable(block.id)
+            }
+            var layout = part.regions
+            joined.loopPeriod = nil
+            joined.durationTicks = layout[range.upperBound].endTick - joined.startTick
+            layout.replaceSubrange(range, with: [joined])
+            part.regionLayout = layout
+            tracks[index] = part
+        }
+        return selection
+    }
+}

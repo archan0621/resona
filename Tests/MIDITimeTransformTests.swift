@@ -337,3 +337,64 @@ extension MIDITimeTransformTests {
         XCTAssertEqual(midi.notes.first?.startTick, 1920)
     }
 }
+
+extension MIDITimeTransformTests {
+    func testJoinRegionsFlattensOnlySelectedLoopsAndRetainsMutedExpression() throws {
+        let first = MIDIRegion(start: 0, bars: 1)
+        let second = MIDIRegion(start: 3, bars: 1)
+        let untouched = MIDIRegion(start: 4, bars: 1)
+        var song = MIDIComposition(bars: 6, notes: [
+            MIDINote(pitch: 60, startTick: 0),
+            MIDINote(pitch: 64, startTick: 5760),
+            MIDINote(pitch: 67, startTick: 7680)
+        ])
+        song.current.regionLayout = [first, second, untouched]
+        song.current.controls = [
+            .init(tick: 120, kind: .bend, value: 900), .init(tick: 360, kind: .bend, value: 0),
+            .init(tick: 5760, kind: .modulation, value: 77), .init(tick: 6000, kind: .modulation, value: 0)
+        ]
+        song.current.setLoop(first.id, until: 3840, limit: 6)
+        song.current.setLoop(untouched.id, until: 11520, limit: 6)
+        let keys = [first, second].map { RegionKey(track: song.current.id, region: $0.id) }
+        song.setRegionsMuted(Set(keys), muted: true)
+        let original = song.current
+        XCTAssertTrue(song.canJoinRegions(Set(keys)))
+        let selection = try XCTUnwrap(song.joinRegions(Set(keys)))
+        XCTAssertEqual(selection, [keys[0]])
+        XCTAssertEqual(song.current.regions.count, 2)
+        XCTAssertTrue(song.current.regions[0].isMuted)
+        XCTAssertEqual(song.current.regions[0].ticks, 0..<7680)
+        XCTAssertEqual(song.current.loopedRegions.map(\.id), [untouched.id])
+        XCTAssertEqual(song.current.controls, original.expandedControls)
+        XCTAssertEqual(song.current.playbackNotes.map(\.startTick), [7680, 9600])
+        song.setRegionsMuted(selection, muted: false)
+        XCTAssertEqual(song.current.playbackNotes.map(\.startTick), [0, 1920, 5760, 7680, 9600])
+        XCTAssertEqual(song.current.playbackControls, original.expandedControls)
+        XCTAssertEqual(try MIDIProject.read(MIDIProject(song).data()).composition, song)
+    }
+
+    func testJoinRegionsIsAtomicAcrossTracksAndRejectsMixedMuteStates() throws {
+        var song = MIDIComposition(bars: 3)
+        song.tracks.append(MIDITrack())
+        for index in song.tracks.indices {
+            song.tracks[index].regionLayout = (0...2).map { MIDIRegion(start: $0, bars: 1) }
+        }
+        let keys = song.tracks.map { part in part.regions.map { RegionKey(track: part.id, region: $0.id) } }
+        let original = song
+        let gapped: Set = [keys[0][0], keys[0][1], keys[1][0], keys[1][2]]
+        XCTAssertFalse(song.canJoinRegions(gapped))
+        XCTAssertNil(song.joinRegions(gapped))
+        XCTAssertEqual(song, original)
+        let valid: Set = [keys[0][0], keys[0][1], keys[1][0], keys[1][1]]
+        song.setRegionsMuted([keys[1][1]], muted: true)
+        let mixed = song
+        XCTAssertNil(song.joinRegions(valid))
+        XCTAssertEqual(song, mixed)
+        song.setRegionsMuted([keys[1][0]], muted: true)
+        let joined = try XCTUnwrap(song.joinRegions(valid))
+        XCTAssertEqual(joined, [keys[0][0], keys[1][0]])
+        XCTAssertEqual(song.tracks.map { $0.regions.count }, [2, 2])
+        XCTAssertTrue(song.tracks[1].regions[0].isMuted)
+        XCTAssertFalse(song.tracks[0].regions[0].isMuted)
+    }
+}
