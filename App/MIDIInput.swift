@@ -7,8 +7,9 @@ struct MIDIInputMessage: Sendable {
     let group: UInt8
     let action: Action
 
-    enum Action: Sendable {
+    enum Action: Sendable, Equatable {
         case note(UInt8, UInt8), pedal(Bool), reset
+        case pitchBend(Int), modulation(Int), resetControllers
     }
 
     init?(_ message: MIDIUniversalMessage) {
@@ -20,11 +21,16 @@ struct MIDIInputMessage: Sendable {
         case .noteOn, .noteOff:
             guard voice.note.number < 128, voice.note.velocity < 128 else { return nil }
             action = .note(voice.note.number, voice.status == .noteOn ? voice.note.velocity : 0)
+        case .pitchBend:
+            guard voice.pitchBend < 16384 else { return nil }
+            action = .pitchBend(Int(voice.pitchBend) - 8192)
         case .controlChange:
+            guard voice.controlChange.data < 128 else { return nil }
             switch voice.controlChange.index {
+            case 1: action = .modulation(Int(voice.controlChange.data))
             case 64: action = .pedal(voice.controlChange.data >= 64)
             case 120, 123: action = .reset
-            case 121: action = .pedal(false)
+            case 121: action = .resetControllers
             default: return nil
             }
         default: return nil
@@ -69,6 +75,10 @@ struct MIDIHeldKeys {
             let previous = !pedals.isEmpty
             if down { pedals.insert(origin) } else { pedals.remove(origin) }
             return previous == !pedals.isEmpty ? [] : [.pedal(!pedals.isEmpty)]
+        case .pitchBend, .modulation:
+            return []
+        case .resetControllers:
+            return route(.pedal(false), from: origin)
         case .reset:
             var events = [MIDITake.Event]()
             for pitch in notes[origin] ?? [] { events += route(.note(pitch, 0), from: origin) }
