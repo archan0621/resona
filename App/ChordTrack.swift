@@ -177,30 +177,138 @@ enum Accompaniment: String, Codable, CaseIterable, Sendable {
     case pulse = "Quarter Notes"
     case broken = "Arpeggio"
     case bass = "Bass"
+}
+
+struct PlayingStyle: Codable, Equatable, Sendable {
+    enum Complexity: String, Codable, CaseIterable, Sendable {
+        case simple = "Low", normal = "Mid", busy = "High"
+    }
+    var pattern: Accompaniment
+    var intensity = 50
+    var complexity = Complexity.normal
+
+    func append(_ chord: MIDIChord, in span: Range<Int>, to events: inout [MIDINote]) {
+        let tones = chord.pitches
+        let beat = MIDIComposition.ticksPerBeat
+        let step: Int
+        switch pattern {
+        case .sustained: step = complexity == .busy ? beat * 2 : span.count
+        case .pulse: step = beat
+        case .broken: step = beat / 2
+        case .bass: step = beat * 2
+        }
+        let spacing = pattern == .sustained ? step :
+            (complexity == .simple ? step * 2 : complexity == .busy ? step / 2 : step)
+        for (i, tick) in stride(from: span.lowerBound, to: span.upperBound, by: spacing).enumerated() {
+            let pitches: [Int]
+            switch pattern {
+            case .sustained:
+                pitches = complexity == .simple ? [tones[0], tones[tones.count - 1]] : tones
+            case .pulse:
+                pitches = tones
+            case .broken:
+                let index = i % (2 * tones.count - 2)
+                pitches = [complexity == .busy ? tones[min(index, 2 * tones.count - 2 - index)] : tones[i % tones.count]]
+            case .bass:
+                let bass = 36 + chord.bass
+                pitches = [complexity == .busy && i % 2 == 1 ? bass + 12 : bass]
+            }
+            let gate = pattern == .sustained ? spacing : spacing * 7 / 8
+            let accent = i == 0 ? 96 : (tick % beat == 0 ? 86 : 74)
+            let velocity = min(127, max(1, accent + intensity - 50))
+            for pitch in pitches {
+                events.append(MIDINote(pitch: pitch, startTick: tick,
+                                       durationTicks: min(gate, span.upperBound - tick), velocity: velocity))
+            }
+        }
+    }
+}
+
+struct PerformanceMap: Codable, Equatable, Sendable {
+    struct Section: Codable, Equatable, Sendable {
+        var ticks: Range<Int>
+        var style: PlayingStyle
+    }
+    var base: PlayingStyle
+    var sections: [Section] = []
+
+    func valid(limit: Int) -> Bool {
+        var end = 0
+        guard (0...100).contains(base.intensity) else { return false }
+        for section in sections {
+            guard section.ticks.lowerBound >= end, !section.ticks.isEmpty,
+                  section.ticks.upperBound <= limit, (0...100).contains(section.style.intensity) else { return false }
+            end = section.ticks.upperBound
+        }
+        return true
+    }
+
+    func style(at tick: Int?) -> PlayingStyle {
+        guard let tick else { return base }
+        return sections.first { $0.ticks.contains(tick) }?.style ?? base
+    }
+
+    // Change one parameter across a selection without flattening its other variations.
+    mutating func edit(_ span: Range<Int>?, change: (inout PlayingStyle) -> Void) {
+        guard let span else { change(&base); return }
+        var cursor = span.lowerBound
+        var edits = [Section]()
+        for section in sections where section.ticks.overlaps(span) {
+            let overlap = section.ticks.clamped(to: span)
+            if cursor < overlap.lowerBound {
+                edits.append(Section(ticks: cursor..<overlap.lowerBound, style: base))
+            }
+            edits.append(Section(ticks: overlap, style: section.style))
+            cursor = overlap.upperBound
+        }
+        if cursor < span.upperBound { edits.append(Section(ticks: cursor..<span.upperBound, style: base)) }
+        for index in edits.indices { change(&edits[index].style) }
+        replace(span, with: edits)
+    }
+
+    mutating func set(_ style: PlayingStyle?, in span: Range<Int>) {
+        replace(span, with: style.map { [Section(ticks: span, style: $0)] } ?? [])
+    }
+
+    private mutating func replace(_ span: Range<Int>, with edits: [Section]) {
+        guard !span.isEmpty else { return }
+        var pieces = [Section]()
+        for section in sections {
+            guard section.ticks.overlaps(span) else { pieces.append(section); continue }
+            if section.ticks.lowerBound < span.lowerBound {
+                pieces.append(Section(ticks: section.ticks.lowerBound..<span.lowerBound, style: section.style))
+            }
+            if section.ticks.upperBound > span.upperBound {
+                pieces.append(Section(ticks: span.upperBound..<section.ticks.upperBound, style: section.style))
+            }
+        }
+        pieces.append(contentsOf: edits)
+        sections.removeAll()
+        for piece in pieces.sorted(by: { $0.ticks.lowerBound < $1.ticks.lowerBound }) {
+            if let last = sections.last, last.style == piece.style, last.ticks.upperBound == piece.ticks.lowerBound {
+                sections[sections.count - 1].ticks = last.ticks.lowerBound..<piece.ticks.upperBound
+            } else { sections.append(piece) }
+        }
+    }
 
     func events(for blocks: [ChordBlock]) -> [MIDINote] {
         var result = [MIDINote]()
+        var index = 0
         for block in blocks {
-            let tones = block.chord.pitches
-            let beat = MIDIComposition.ticksPerBeat
-            let step = switch self {
-            case .sustained: block.durationTicks
-            case .pulse: beat
-            case .broken: beat / 2
-            case .bass: beat * 2
-            }
-            for (i, tick) in stride(from: block.startTick, to: block.endTick, by: step).enumerated() {
-                let pitches = switch self {
-                case .sustained, .pulse: tones
-                case .broken: [tones[i % tones.count]]
-                case .bass: [36 + block.chord.bass]
+            var cursor = block.startTick
+            while cursor < block.endTick {
+                while index < sections.count && sections[index].ticks.upperBound <= cursor { index += 1 }
+                var style = base
+                var end = block.endTick
+                if index < sections.count {
+                    let section = sections[index]
+                    if section.ticks.contains(cursor) {
+                        style = section.style
+                        end = min(end, section.ticks.upperBound)
+                    } else { end = min(end, section.ticks.lowerBound) }
                 }
-                let gate = self == .sustained ? step : step * 7 / 8
-                let velocity = i == 0 ? 96 : (tick % beat == 0 ? 86 : 74)
-                for pitch in pitches {
-                    result.append(MIDINote(pitch: pitch, startTick: tick,
-                                           durationTicks: min(gate, block.endTick - tick), velocity: velocity))
-                }
+                style.append(block.chord, in: cursor..<end, to: &result)
+                cursor = end
             }
         }
         return result
@@ -208,23 +316,35 @@ enum Accompaniment: String, Codable, CaseIterable, Sendable {
 }
 
 extension MIDITrack {
-    mutating func follow(_ blocks: [ChordBlock], using pattern: Accompaniment) {
-        guard !drums else { return }
+    var playingMap: PerformanceMap? {
+        accompaniment.map { performance ?? PerformanceMap(base: PlayingStyle(pattern: $0)) }
+    }
+
+    mutating func perform(_ map: PerformanceMap, over blocks: [ChordBlock]) {
+        guard !drums, map.valid(limit: 1024 * MIDIComposition.ticksPerBar) else { return }
         let regionID = regionLayout?.first?.id ?? UUID()
         regionLayout = nil
         regionBars = nil
-        notes = pattern.events(for: blocks)
+        notes = map.events(for: blocks)
         if let first = blocks.first, let last = blocks.last {
             regionLayout = [MIDIRegion(id: regionID, startTick: first.startTick,
                                        durationTicks: last.endTick - first.startTick)]
         } else {
             regionLayout = []
         }
-        accompaniment = pattern
+        accompaniment = map.base.pattern
+        performance = map.sections.isEmpty && map.base == PlayingStyle(pattern: map.base.pattern) ? nil : map
+    }
+
+    mutating func follow(_ blocks: [ChordBlock], using pattern: Accompaniment) {
+        var map = playingMap ?? PerformanceMap(base: PlayingStyle(pattern: pattern))
+        map.base.pattern = pattern
+        perform(map, over: blocks)
     }
 
     func matchesAccompaniment(_ blocks: [ChordBlock]) -> Bool {
-        guard let accompaniment else { return true }
+        guard let accompaniment else { return performance == nil }
+        if let performance, performance.base.pattern != accompaniment { return false }
         guard !drums else { return false }
         var expected = self
         expected.follow(blocks, using: accompaniment)

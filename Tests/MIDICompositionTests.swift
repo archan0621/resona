@@ -1985,4 +1985,59 @@ extension MIDICompositionTests {
         song.tracks[1].accompaniment = .sustained
         XCTAssertThrowsError(try MIDIProject(song).data())
     }
+
+    func testPerformanceSectionsSplitMergeAndReset() throws {
+        let base = PlayingStyle(pattern: .sustained)
+        let bass = PlayingStyle(pattern: .bass, intensity: 20, complexity: .busy)
+        let arp = PlayingStyle(pattern: .broken, intensity: 100, complexity: .busy)
+        var map = PerformanceMap(base: base)
+        map.set(bass, in: 480..<3360)
+        map.set(arp, in: 960..<1920)
+        XCTAssertEqual(map.sections.map(\.ticks), [480..<960, 960..<1920, 1920..<3360])
+        XCTAssertEqual(map.style(at: 1920), bass)
+        let blocks = try XCTUnwrap(ChordBlock.progression("C/E", startingAt: 0, length: 3840))
+        let events = map.events(for: blocks)
+        XCTAssertEqual(events.filter { $0.startTick < 480 }.map(\.durationTicks), [480, 480, 480])
+        let run = events.filter { (960..<1920).contains($0.startTick) }
+        XCTAssertEqual(run.map(\.pitch), [40, 48, 55, 48, 40, 48, 55, 48])
+        XCTAssertEqual(run.first?.velocity, 127)
+        XCTAssertEqual(events.first { $0.startTick == 480 }?.velocity, 66)
+        XCTAssertEqual(events.first { $0.startTick == 2400 }?.pitch, 52)
+        var mixed = map
+        mixed.edit(0..<3360) { $0.intensity = 27 }
+        XCTAssertEqual(mixed.sections.map(\.style.pattern), [.sustained, .bass, .broken, .bass])
+        XCTAssertTrue(mixed.sections.allSatisfy { $0.style.intensity == 27 })
+        XCTAssertEqual(mixed.base, base)
+        map.set(bass, in: 960..<1920)
+        XCTAssertEqual(map.sections.map(\.ticks), [480..<3360])
+        map.set(nil, in: 0..<3840)
+        XCTAssertTrue(map.sections.isEmpty)
+        XCTAssertEqual(map.events(for: blocks).count, 3)
+    }
+
+    func testPerformanceSurvivesChordsProjectDuplicationAndMIDIExport() throws {
+        var song = MIDIComposition(bars: 4)
+        song.chords = try XCTUnwrap(ChordBlock.progression("C Dm G7 C", startingAt: 0, length: 1920))
+        song.addAccompaniment(.pulse)
+        var map = try XCTUnwrap(song.current.playingMap)
+        map.base.intensity = 30
+        map.set(PlayingStyle(pattern: .broken, intensity: 62, complexity: .simple), in: 1920..<3840)
+        song.current.perform(map, over: song.chords)
+        song.duplicateTrack(song.active)
+        song.chords[1].chord = try XCTUnwrap(MIDIChord(symbol: "Am"))
+        XCTAssertEqual(song.current.performance, map)
+        XCTAssertEqual(song.notes.filter { (1920..<3840).contains($0.startTick) }.map(\.pitch), [57, 60, 64, 57])
+        XCTAssertEqual(try MIDIProject.read(MIDIProject(song).data()).composition, song)
+        let imported = try MIDIComposition.readMIDI(song.midiData())
+        XCTAssertEqual(imported.notes.first?.velocity, 76)
+        XCTAssertEqual(imported.notes.first { $0.startTick == 1920 }?.velocity, 108)
+        song.current.notes[0].pitch += 1
+        XCTAssertNil(song.current.performance)
+        song.chords = []
+        XCTAssertEqual(song.requiredBars(at: 120), 4)
+        song.deleteTrack(song.active)
+        XCTAssertEqual(song.requiredBars(at: 120), 2)
+        song.tracks[1].performance?.base.intensity = 101
+        XCTAssertThrowsError(try MIDIProject(song).data())
+    }
 }

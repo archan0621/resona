@@ -196,7 +196,9 @@ extension MIDIComposition {
         let audioEnd = stems.compactMap { stem in
             stem.regions.map { $0.startTick + $0.duration(stem.framesPerTick(tempo)) }.max()
         }.max() ?? 0
-        return max(tracks.map(\.length).max() ?? 1, (max(audioEnd, chords.last?.endTick ?? 0) + unit - 1) / unit)
+        let performanceEnd = tracks.compactMap { $0.performance?.sections.last?.ticks.upperBound }.max() ?? 0
+        let end = max(audioEnd, performanceEnd, chords.last?.endTick ?? 0)
+        return max(tracks.map(\.length).max() ?? 1, (end + unit - 1) / unit)
     }
 
     enum AudioAction { case split(Int), duplicate, restore, delete }

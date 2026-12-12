@@ -34,7 +34,10 @@ struct MIDITrack: Codable, Equatable, Identifiable, Sendable {
     var regionLayout: [MIDIRegion]? {
         didSet { if accompaniment != nil && regionLayout != oldValue { accompaniment = nil } }
     }
-    var accompaniment: Accompaniment?
+    var accompaniment: Accompaniment? {
+        didSet { if accompaniment == nil { performance = nil } }
+    }
+    var performance: PerformanceMap?
     var program: UInt8 = 0
     var drums = false {
         didSet { if drums { accompaniment = nil } }
@@ -870,6 +873,7 @@ extension MIDIComposition {
             return duplicate
         }
         copy.accompaniment = tracks[index].accompaniment
+        copy.performance = tracks[index].performance
         tracks.insert(copy, at: index + 1)
         active = index + 1
     }
