@@ -122,18 +122,18 @@ struct MIDIMarkerTrackView: View {
     private var header: some View {
         let previous = firstIndex(at: cursor) - 1
         let next = firstIndex(at: cursor + 1)
-        return HStack(spacing: 7) {
+        return HStack(spacing: 5) {
             Image(systemName: "flag.fill").foregroundStyle(accent)
-            Text("Marker").fontWeight(.semibold)
+            Text("Marker").fontWeight(.semibold).fixedSize()
             Spacer(minLength: 0)
             Button { if previous >= 0 { seek(song.markers[previous].tick) } } label: {
-                Image(systemName: "chevron.left")
+                Image(systemName: "chevron.left").frame(width: 18, height: 18).contentShape(Rectangle())
             }
-            .disabled(previous < 0).accessibilityLabel("Previous Marker").help("Go to previous marker")
+            .buttonStyle(.borderless).disabled(previous < 0).accessibilityLabel("Previous Marker").help("Go to previous marker")
             Button { if next < song.markers.count { seek(song.markers[next].tick) } } label: {
-                Image(systemName: "chevron.right")
+                Image(systemName: "chevron.right").frame(width: 18, height: 18).contentShape(Rectangle())
             }
-            .disabled(next >= song.markers.count).accessibilityLabel("Next Marker").help("Go to next marker")
+            .buttonStyle(.borderless).disabled(next >= song.markers.count).accessibilityLabel("Next Marker").help("Go to next marker")
             Button { add(at: cursor) } label: { Image(systemName: "plus") }
                 .accessibilityLabel("Add Marker at Playhead").help("Add a marker at the playhead")
         }

@@ -56,6 +56,8 @@
 		9839D43AD8CDA3D1D07874EA /* MIDITempoOperationsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1BFDE390A22BF6A070474FD /* MIDITempoOperationsView.swift */; };
 		DED1E2D14651DC959F9B6391 /* TempoTrackView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C42DB347748E3032CC668138 /* TempoTrackView.swift */; };
 		93F929DF00816EF094540704 /* MIDISignatureTrackView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F55FEC68F3088281F5D0808 /* MIDISignatureTrackView.swift */; };
+		B4D65080299F4459A2D79656 /* MIDIMarkerTrackView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B09E082FB5B54D11B5FC5B4F /* MIDIMarkerTrackView.swift */; };
+		A971A7F735BA4D32AE9FC00B /* MIDIMarker.swift in Sources */ = {isa = PBXBuildFile; fileRef = BFD6E27BEB764B599F595033 /* MIDIMarker.swift */; };
 		A10101010101010101010131 /* MIDIKeySignature.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010132 /* MIDIKeySignature.swift */; };
 		A1010101010101010101012F /* QuantizeInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010130 /* QuantizeInspector.swift */; };
 		A1010101010101010101012D /* MIDIQuantization.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1010101010101010101012E /* MIDIQuantization.swift */; };
@@ -203,6 +205,8 @@
 		E1BFDE390A22BF6A070474FD /* MIDITempoOperationsView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDITempoOperationsView.swift; sourceTree = "<group>"; };
 		C42DB347748E3032CC668138 /* TempoTrackView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TempoTrackView.swift; sourceTree = "<group>"; };
 		9F55FEC68F3088281F5D0808 /* MIDISignatureTrackView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDISignatureTrackView.swift; sourceTree = "<group>"; };
+		B09E082FB5B54D11B5FC5B4F /* MIDIMarkerTrackView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIMarkerTrackView.swift; sourceTree = "<group>"; };
+		BFD6E27BEB764B599F595033 /* MIDIMarker.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIMarker.swift; sourceTree = "<group>"; };
 		A10101010101010101010132 /* MIDIKeySignature.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIKeySignature.swift; sourceTree = "<group>"; };
 		A10101010101010101010130 /* QuantizeInspector.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = QuantizeInspector.swift; sourceTree = "<group>"; };
 		A1010101010101010101012E /* MIDIQuantization.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIQuantization.swift; sourceTree = "<group>"; };
@@ -303,6 +307,8 @@
 				E1BFDE390A22BF6A070474FD /* MIDITempoOperationsView.swift */,
 				C42DB347748E3032CC668138 /* TempoTrackView.swift */,
 				9F55FEC68F3088281F5D0808 /* MIDISignatureTrackView.swift */,
+				B09E082FB5B54D11B5FC5B4F /* MIDIMarkerTrackView.swift */,
+				BFD6E27BEB764B599F595033 /* MIDIMarker.swift */,
 				A10101010101010101010132 /* MIDIKeySignature.swift */,
 				A10101010101010101010130 /* QuantizeInspector.swift */,
 				A1010101010101010101012E /* MIDIQuantization.swift */,
@@ -578,6 +584,8 @@
 				9839D43AD8CDA3D1D07874EA /* MIDITempoOperationsView.swift in Sources */,
 				DED1E2D14651DC959F9B6391 /* TempoTrackView.swift in Sources */,
 				93F929DF00816EF094540704 /* MIDISignatureTrackView.swift in Sources */,
+				B4D65080299F4459A2D79656 /* MIDIMarkerTrackView.swift in Sources */,
+				A971A7F735BA4D32AE9FC00B /* MIDIMarker.swift in Sources */,
 				A10101010101010101010131 /* MIDIKeySignature.swift in Sources */,
 				A1010101010101010101012F /* QuantizeInspector.swift in Sources */,
 				A1010101010101010101012D /* MIDIQuantization.swift in Sources */,
