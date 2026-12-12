@@ -1471,3 +1471,107 @@ extension MIDICompositionTests {
         XCTAssertEqual(song.monitorMix.volume, 0)
     }
 }
+
+extension MIDICompositionTests {
+    @MainActor
+    func testChannelEQResponseMatchesWAVAndBypassAtTwoFrequencies() throws {
+        var eq = ChannelEQ()
+        eq.bands[3].gain = -12
+        var output = ChannelEQ()
+        output.gain = -3
+        let frequencies = [500.0, 1000.0]
+        let curve = EQResponse.shared.measure(eq, frequencies: frequencies)
+        let master = EQResponse.shared.measure(output, frequencies: frequencies)
+        XCTAssertEqual(curve.count, 2)
+        XCTAssertEqual(master.count, 2)
+        guard curve.count == 2, master.count == 2 else { return }
+        XCTAssertEqual(curve[0], -12, accuracy: 0.01)
+        XCTAssertEqual(master[0], -3, accuracy: 0.01)
+        for (index, hz) in frequencies.enumerated() {
+            let url = try writeStem(frequency: hz)
+            defer { try? FileManager.default.removeItem(at: url) }
+            var song = MIDIComposition(bars: 1)
+            try song.addStems([AudioStem.read(url, at: 0)])
+            func rms(_ song: MIDIComposition) throws -> Double {
+                let audio = try bounceSamples(song)
+                return sqrt(audio[4410..<17640].reduce(0.0) { $0 + Double($1 * $1) } / 13230)
+            }
+            let initial = try rms(song)
+            song.stems[0].equalizer = eq
+            song.outputEQ = output
+            let saved = try MIDIProject.read(MIDIProject(song).data()).composition
+            XCTAssertEqual(saved, song)
+            let measured = try rms(saved)
+            XCTAssertEqual(20 * log10(measured / initial), curve[index] + master[index], accuracy: 0.1)
+            song.stems[0].equalizer?.bypassed = true
+            song.outputEQ = nil
+            XCTAssertEqual(try rms(song), initial, accuracy: 0.00001)
+        }
+    }
+
+    @MainActor
+    func testChannelEQTracksLiveAndRejectsMalformedBands() async throws {
+        let url = try writeStem(frequency: 500)
+        defer { try? FileManager.default.removeItem(at: url) }
+        var song = MIDIComposition(bars: 1)
+        try song.addStems([AudioStem.read(url, at: 0)])
+        let transport = MIDITransport()
+        try transport.play(song, cycle: 0..<480)
+        defer { transport.stop() }
+        try await Task.sleep(for: .milliseconds(350))
+        transport.update()
+        let before = transport.levels.master.left
+        let original = song
+        var eq = ChannelEQ()
+        eq.bands[3].gain = -12
+        song.stems[0].equalizer = eq
+        try transport.synchronize(from: original, to: song)
+        for _ in 0..<18 {
+            try await Task.sleep(for: .milliseconds(45))
+            transport.update()
+        }
+        XCTAssertTrue(transport.isPlaying)
+        XCTAssertGreaterThan(before, 0.25)
+        XCTAssertEqual(transport.levels.master.left / before, 0.25, accuracy: 0.08)
+        song.current.equalizer = eq
+        XCTAssertEqual(try MIDIProject.read(MIDIProject(song).data()).composition, song)
+        song.current.equalizer?.bands.removeLast()
+        XCTAssertThrowsError(try MIDIProject(song).data())
+        song.current.equalizer = nil
+        song.stems[0].equalizer?.bands[3].width = 0
+        XCTAssertThrowsError(try MIDIProject(song).data())
+        song.stems[0].equalizer = nil
+        song.outputEQ = eq
+        song.outputEQ?.bands[0].frequency = 22050
+        XCTAssertThrowsError(try MIDIProject(song).data())
+    }
+}
+
+extension MIDICompositionTests {
+    @MainActor
+    func testInstrumentEQAttenuatesRenderedNotesAndKeyboard() async throws {
+        var song = MIDIComposition(bars: 1, notes: [MIDINote(pitch: 60, startTick: 0)])
+        let dry = try bounceSamples(song)
+        var eq = ChannelEQ()
+        eq.gain = -12
+        song.current.equalizer = eq
+        let wet = try bounceSamples(song)
+        func power(_ samples: [Float]) -> Double { samples.reduce(0.0) { $0 + Double($1 * $1) } }
+        XCTAssertEqual(10 * log10(power(wet) / power(dry)), -12, accuracy: 0.6)
+        let player = MIDILivePiano()
+        defer { player.close() }
+        try player.prepare(song.current, mix: song.monitorMix)
+        try player.noteOn(60, velocity: 100)
+        try await Task.sleep(for: .milliseconds(350))
+        player.levels.update()
+        let attenuated = player.levels.master.left
+        player.close()
+        song.current.equalizer?.bypassed = true
+        try player.prepare(song.current, mix: song.monitorMix)
+        try player.noteOn(60, velocity: 100)
+        try await Task.sleep(for: .milliseconds(350))
+        player.levels.update()
+        XCTAssertGreaterThan(attenuated, 0.0001)
+        XCTAssertEqual(20 * log10(attenuated / player.levels.master.left), -12, accuracy: 1)
+    }
+}

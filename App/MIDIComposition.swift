@@ -31,6 +31,7 @@ struct MIDITrack: Codable, Equatable, Identifiable, Sendable {
     var solo = false
     var volume: Float = 1
     var pan: Float = 0
+    var equalizer: ChannelEQ?
 
     static let voices: [(UInt8, String)] = [
         (0, "Grand Piano"), (4, "Electric Piano"), (19, "Church Organ"),
@@ -74,6 +75,7 @@ struct MIDIComposition: Codable, Equatable, Sendable {
     var tracks: [MIDITrack]
     var stems: [AudioStem] = []
     var outputVolume: Float = 1
+    var outputEQ: ChannelEQ?
     var active = 0
 
     init(bpm: Int = 120, bars: Int = 16, notes: [MIDINote] = []) {
@@ -83,8 +85,9 @@ struct MIDIComposition: Codable, Equatable, Sendable {
     }
 
     init(from decoder: Decoder) throws {
-        enum Keys: CodingKey { case bpm, bars, tracks, active, notes, regionBars, stems, outputVolume }
+        enum Keys: CodingKey { case bpm, bars, tracks, active, notes, regionBars, stems, outputVolume, outputEQ }
         let data = try decoder.container(keyedBy: Keys.self)
+        outputEQ = try data.decodeIfPresent(ChannelEQ.self, forKey: .outputEQ)
         outputVolume = try data.decodeIfPresent(Float.self, forKey: .outputVolume) ?? 1
         stems = try data.decodeIfPresent([AudioStem].self, forKey: .stems) ?? []
         bpm = try data.decode(Int.self, forKey: .bpm)
@@ -316,6 +319,7 @@ final class MIDITransport: ObservableObject {
             pause()
             throw error
         }
+        levels.apply(song)
         engine?.mainMixerNode.outputVolume = song.outputVolume
         Self.mix(song, instruments: instruments)
         StemPlayer.mix(players, song: song)
@@ -396,6 +400,7 @@ final class MIDITransport: ObservableObject {
         let players = try StemPlayer.attach(to: engine, song: composition,
                                             origin: start - countInBeats * MIDIComposition.ticksPerBeat,
                                             cycle: cycle, levels: levels)
+        levels.apply(composition)
         levels.monitor(engine)
         clickTrack = try Self.addClick(to: sequencer, engine: engine, range: cycle ?? start..<end,
                                        loop: cycle != nil, countIn: countInBeats)
@@ -443,8 +448,10 @@ final class MIDITransport: ObservableObject {
     }
 
     nonisolated static func renderWAV(_ composition: MIDIComposition, to url: URL) throws {
-        let (engine, sequencer, _) = try makeGraph(composition)
-        let players = try StemPlayer.attach(to: engine, song: composition)
+        let channels = MixerLevels(offline: true)
+        let (engine, sequencer, _) = try makeGraph(composition, levels: channels)
+        let players = try StemPlayer.attach(to: engine, song: composition, levels: channels)
+        channels.apply(composition)
         let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 2)!
         try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 4096)
         try engine.start()
@@ -550,16 +557,20 @@ struct InstrumentMix: Equatable {
     let volume: Float
     let pan: Float
     let output: Float
+    let equalizer: ChannelEQ?
+    let outputEQ: ChannelEQ?
 
-    init(_ part: MIDITrack, soloing: Bool = false, output: Float = 1) {
+    init(_ part: MIDITrack, soloing: Bool = false, output: Float = 1, outputEQ: ChannelEQ? = nil) {
         volume = part.muted || (soloing && !part.solo) ? 0 : part.volume
         pan = part.pan
         self.output = output
+        equalizer = part.equalizer
+        self.outputEQ = outputEQ
     }
 }
 
 extension MIDIComposition {
-    var monitorMix: InstrumentMix { InstrumentMix(current, soloing: soloing, output: outputVolume) }
+    var monitorMix: InstrumentMix { InstrumentMix(current, soloing: soloing, output: outputVolume, outputEQ: outputEQ) }
 }
 
 @MainActor
@@ -583,6 +594,7 @@ final class MIDILivePiano {
 
     func apply(_ mix: InstrumentMix) {
         guard let graph else { return }
+        if let trackID { levels.apply(mix, to: trackID) }
         graph.sampler.volume = mix.volume
         graph.sampler.pan = mix.pan
         graph.engine.mainMixerNode.outputVolume = mix.output
@@ -895,7 +907,7 @@ final class MIDIWorkspace: ObservableObject {
     private func registerChange(from original: MIDIComposition) {
         guard original.bpm != composition.bpm || original.bars != composition.bars ||
                 original.tracks != composition.tracks || original.stems != composition.stems ||
-                original.outputVolume != composition.outputVolume else { return }
+                original.outputVolume != composition.outputVolume || original.outputEQ != composition.outputEQ else { return }
         undoManager?.registerUndo(withTarget: self) { workspace in
             workspace.gestureStart = nil
             workspace.composition = original

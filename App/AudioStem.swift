@@ -12,6 +12,7 @@ struct AudioStem: Codable, Equatable, Identifiable, Sendable {
     var regions: [AudioRegion]
     var volume: Float = 1
     var pan: Float = 0
+    var equalizer: ChannelEQ?
     var muted = false
     var solo = false
 
@@ -86,7 +87,7 @@ struct AudioStem: Codable, Equatable, Identifiable, Sendable {
     func isValid(bpm: Int, bars: Int) -> Bool {
         guard (1...Int64(UInt32.max)).contains(frames), (1...768000).contains(rate),
               !bookmark.isEmpty, (1...4096).contains(peaks.count),
-              (0...1).contains(volume), (-1...1).contains(pan),
+              equalizer?.valid != false, (0...1).contains(volume), (-1...1).contains(pan),
               Set(regions.map(\.id)).count == regions.count else { return false }
         return regions.allSatisfy {
             $0.firstFrame >= 0 && $0.endFrame <= frames && $0.firstFrame < $0.endFrame &&
@@ -125,6 +126,7 @@ extension AudioStem {
         frames = try data.decode(Int64.self, forKey: .frames)
         peaks = try data.decode(Data.self, forKey: .peaks)
         volume = try data.decode(Float.self, forKey: .volume)
+        equalizer = try data.decodeIfPresent(ChannelEQ.self, forKey: .equalizer)
         pan = try data.decode(Float.self, forKey: .pan)
         muted = try data.decode(Bool.self, forKey: .muted)
         solo = try data.decode(Bool.self, forKey: .solo)
@@ -259,6 +261,7 @@ extension MIDIComposition {
             }
             replacement.volume = old.volume
             replacement.pan = old.pan
+            replacement.equalizer = old.equalizer
             replacement.muted = old.muted
             replacement.solo = old.solo
             song.stems[index] = replacement

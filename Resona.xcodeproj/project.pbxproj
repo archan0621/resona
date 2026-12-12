@@ -28,6 +28,7 @@
 		A10101010101010101010109 /* MIDIRegion.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1010101010101010101010A /* MIDIRegion.swift */; };
 		A10101010101010101010117 /* MIDIRegionLoop.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010118 /* MIDIRegionLoop.swift */; };
 		A1010101010101010101011B /* AudioStemRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1010101010101010101011C /* AudioStemRow.swift */; };
+		A10101010101010101010121 /* ChannelEQ.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010122 /* ChannelEQ.swift */; };
 		A1010101010101010101011F /* MixerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010120 /* MixerView.swift */; };
 		A1010101010101010101011D /* MixerLevels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1010101010101010101011E /* MixerLevels.swift */; };
 		A10101010101010101010119 /* AudioStem.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1010101010101010101011A /* AudioStem.swift */; };
@@ -116,6 +117,7 @@
 		A1010101010101010101010A /* MIDIRegion.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIRegion.swift; sourceTree = "<group>"; };
 		A10101010101010101010118 /* MIDIRegionLoop.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIRegionLoop.swift; sourceTree = "<group>"; };
 		A1010101010101010101011C /* AudioStemRow.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AudioStemRow.swift; sourceTree = "<group>"; };
+		A10101010101010101010122 /* ChannelEQ.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ChannelEQ.swift; sourceTree = "<group>"; };
 		A10101010101010101010120 /* MixerView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MixerView.swift; sourceTree = "<group>"; };
 		A1010101010101010101011E /* MixerLevels.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MixerLevels.swift; sourceTree = "<group>"; };
 		A1010101010101010101011A /* AudioStem.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AudioStem.swift; sourceTree = "<group>"; };
@@ -179,6 +181,7 @@
 				A1010101010101010101010A /* MIDIRegion.swift */,
 				A10101010101010101010118 /* MIDIRegionLoop.swift */,
 				A1010101010101010101011C /* AudioStemRow.swift */,
+				A10101010101010101010122 /* ChannelEQ.swift */,
 				A10101010101010101010120 /* MixerView.swift */,
 				A1010101010101010101011E /* MixerLevels.swift */,
 				A1010101010101010101011A /* AudioStem.swift */,
@@ -406,6 +409,7 @@
 				A10101010101010101010109 /* MIDIRegion.swift in Sources */,
 				A10101010101010101010117 /* MIDIRegionLoop.swift in Sources */,
 				A1010101010101010101011B /* AudioStemRow.swift in Sources */,
+				A10101010101010101010121 /* ChannelEQ.swift in Sources */,
 				A1010101010101010101011F /* MixerView.swift in Sources */,
 				A1010101010101010101011D /* MixerLevels.swift in Sources */,
 				A10101010101010101010119 /* AudioStem.swift in Sources */,

@@ -24,7 +24,7 @@ struct StereoPeak: Equatable, Sendable {
 private final class PeakReader: Sendable {
     private let pending = OSAllocatedUnfairLock(initialState: StereoPeak())
 
-    func attach(_ node: AVAudioMixerNode) {
+    func attach(_ node: AVAudioNode) {
         node.installTap(onBus: 0, bufferSize: 1024, format: nil) { [pending] buffer, _ in
             let new = StereoPeak(buffer)
             _ = pending.withLockIfAvailable { $0.combine(new) }
@@ -42,22 +42,40 @@ private final class PeakReader: Sendable {
 
 /// Each channel sums all its regions after their gain and pan, before the output fader.
 final class MixerLevels {
-    private var buses = [UUID: AVAudioMixerNode]()
+    private var buses = [UUID: EqualizerBus]()
+    private var stereo: EqualizerBus?
+    private let offline: Bool
+
+    init(offline: Bool = false) { self.offline = offline }
     private var readers = [UUID: PeakReader]()
     private let output = PeakReader()
     private(set) var tracks = [UUID: StereoPeak]()
     private(set) var master = StereoPeak()
 
     func destination(_ id: UUID, in engine: AVAudioEngine) -> AVAudioMixerNode {
-        if let node = buses[id] { return node }
-        let node = AVAudioMixerNode()
-        engine.attach(node)
-        engine.connect(node, to: engine.mainMixerNode, format: nil)
-        buses[id] = node
-        let reader = PeakReader()
-        reader.attach(node)
-        readers[id] = reader
-        return node
+        if let bus = buses[id] { return bus.input }
+        let format = offline ? AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2) : nil
+        let masterBus = stereo ?? EqualizerBus(engine: engine, output: engine.mainMixerNode, format: format)
+        stereo = masterBus
+        let bus = EqualizerBus(engine: engine, output: masterBus.input, format: format)
+        buses[id] = bus
+        if !offline {
+            let reader = PeakReader()
+            reader.attach(bus.unit)
+            readers[id] = reader
+        }
+        return bus.input
+    }
+
+    func apply(_ song: MIDIComposition) {
+        stereo?.update(song.outputEQ)
+        for track in song.tracks { buses[track.id]?.update(track.equalizer) }
+        for stem in song.stems { buses[stem.id]?.update(stem.equalizer) }
+    }
+
+    func apply(_ mix: InstrumentMix, to id: UUID) {
+        stereo?.update(mix.outputEQ)
+        buses[id]?.update(mix.equalizer)
     }
 
     func monitor(_ engine: AVAudioEngine) {
