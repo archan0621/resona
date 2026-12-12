@@ -85,6 +85,7 @@ struct MIDIEditorView: View {
     @State private var arrangementSnap = ArrangementSnap.smart
     @State private var quantization = QuantizeSettings()
     @State private var keyAnalysis: KeyAnalysis?
+    @State private var audioHarmony: AudioHarmonyRequest?
     @State private var snapTicks = MIDIComposition.gridTicks
     @StateObject private var project = MIDIProjectSession()
     @StateObject private var transport = MIDITransport()
@@ -384,13 +385,19 @@ struct MIDIEditorView: View {
         .sheet(item: $keyAnalysis) { analysis in
             KeySignatureEditor(analysis: analysis) { key, tick in
                 composition.setKey(key, at: tick)
-            } guide: { key in
-                quantization.pitches.root = key.root
-                quantization.pitches.scale = key.minor ? .minor : .major
-                quantization.guide = true
-                showsInspector = true
-                showsMixer = false
-                isFocused = false
+            } guide: { useScale($0) }
+        }
+        .sheet(item: $audioHarmony) { input in
+            let existingKey = composition.keyChanges.first { $0.tick == input.region.startTick }?.key
+            AudioHarmonyEditor(request: input, existing: composition.chords, existingKey: existingKey, guide: useScale) { blocks, key in
+                var next = composition
+                if let key { next.setKey(key, at: input.region.startTick) }
+                if !blocks.isEmpty, !next.writeChords(blocks) { return }
+                composition = next
+                if let first = blocks.first {
+                    showsChords = true
+                    selectChord(first)
+                }
             }
         }
         .alert("Replace overlapping chords?", isPresented: $confirmChords) {
@@ -692,6 +699,15 @@ struct MIDIEditorView: View {
         }
         if let chord = selectionChords.first { return ("SELECTION", chord.name) }
         return ("CHORD", composition.current.chord(at: transport.tick(bpm: composition.bpm))?.name ?? "—")
+    }
+
+    private func useScale(_ key: MIDIKeySignature) {
+        quantization.pitches.root = key.root
+        quantization.pitches.scale = key.minor ? .minor : .major
+        quantization.guide = true
+        showsInspector = true
+        showsMixer = false
+        isFocused = false
     }
 
     private var keyDisplay: some View {
@@ -1007,6 +1023,12 @@ struct MIDIEditorView: View {
                                 if !started { checkpoint() }
                             }, selection: audioSelection, select: selectAudio,
                             playhead: transport.tick(bpm: composition.bpm), perform: performAudio,
+                            chordTarget: showsChords ? chordFrame : nil, hovering: $droppingChords,
+                            analyze: { region in
+                                guard take == nil, !readingAudio, !rendering else { return }
+                                selectAudio(region.id)
+                                audioHarmony = AudioHarmonyRequest(stem: stem, region: region, bpm: composition.bpm)
+                            },
                             relink: { chooseAudio(replacing: stem.id) },
                             remove: {
                                 audioSelection = nil

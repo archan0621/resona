@@ -12,9 +12,13 @@ struct AudioStemRow: View {
     let select: (UUID?) -> Void
     let playhead: Int
     let perform: (UUID, MIDIComposition.AudioAction) -> Void
+    let chordTarget: CGRect?
+    @Binding var hovering: Bool
+    let analyze: (AudioRegion) -> Void
     let relink: () -> Void
     let remove: () -> Void
 
+    @State private var origin = CGPoint.zero
     @State private var dragStart: AudioRegion?
     @State private var edit = AudioRegion.Edit.move
     private let blue = Color(red: 0.24, green: 0.65, blue: 1)
@@ -35,7 +39,7 @@ struct AudioStemRow: View {
                     Image(systemName: "waveform").foregroundStyle(blue)
                     Text(stem.name).lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 0)
-                    Menu { actions } label: { Image(systemName: "ellipsis.circle") }
+                    Menu { trackActions } label: { Image(systemName: "ellipsis.circle") }
                         .menuStyle(.borderlessButton)
                         .menuIndicator(.hidden)
                         .fixedSize()
@@ -65,11 +69,12 @@ struct AudioStemRow: View {
                 }
             }
             .frame(width: view.width, height: height)
+            .onGeometryChange(for: CGPoint.self) { $0.frame(in: .global).origin } action: { origin = $0 }
             .coordinateSpace(name: stem.id)
             .clipped()
         }
         .frame(height: height)
-        .contextMenu { actions }
+        .contextMenu { trackActions }
         .overlay(alignment: .bottom) { Divider() }
     }
 
@@ -101,14 +106,27 @@ struct AudioStemRow: View {
                     editing(true)
                 }
                 guard let start = dragStart, let index = stem.regions.firstIndex(where: { $0.id == start.id }) else { return }
+                let location = CGPoint(x: origin.x + value.location.x, y: origin.y + value.location.y)
+                hovering = edit == .move && chordTarget?.contains(location) == true
+                if hovering {
+                    if stem.regions[index] != start { stem.regions[index] = start }
+                    return
+                }
                 let delta = view.tickDelta(value.translation.width, step: step)
                 stem.regions[index] = start.edited(edit, by: delta, scale: scale, frames: stem.frames,
                                                    bars: view.bars, minimum: step)
             }
             .onEnded { _ in
-                if dragStart != nil { dragStart = nil; editing(false) }
+                guard let original = dragStart else { return }
+                let dropped = hovering
+                hovering = false
+                dragStart = nil
+                editing(false)
+                if dropped { analyze(original) }
             })
         .contextMenu {
+            Button("Analyze Chords & Key…") { analyze(part) }
+            Divider()
             Button("Split at Playhead    ⌘T") { perform(part.id, .split(playhead)) }
                 .disabled(playhead <= part.startTick || playhead >= part.startTick + part.duration(scale))
             Button("Repeat Region    ⌘R") { perform(part.id, .duplicate) }
@@ -162,6 +180,14 @@ struct AudioStemRow: View {
                 context.fill(Path(roundedRect: grip, cornerRadius: 1), with: .color(.white.opacity(0.8)))
             }
         }
+    }
+
+    @ViewBuilder
+    private var trackActions: some View {
+        if let region = stem.regions.first(where: { $0.id == selection }) ?? (stem.regions.count == 1 ? stem.regions.first : nil) {
+            Button("Analyze Selected Audio…") { analyze(region) }
+        }
+        actions
     }
 
     @ViewBuilder
