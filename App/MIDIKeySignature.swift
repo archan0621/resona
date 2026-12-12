@@ -1,8 +1,17 @@
 import Foundation
 
+struct MIDIMeterChange: Codable, Hashable, Sendable {
+    let tick: Int
+    let meter: MIDIMeter
+}
+
 struct MIDIMeter: Codable, Hashable, Sendable {
     let numerator: Int
     let denominator: Int
+    let changes: [MIDIMeterChange]
+    private let changeBars: [Int]
+    let changeBeats: [Int]
+    private enum CodingKeys: CodingKey { case numerator, denominator, changes }
 
     static let common = MIDIMeter(4, 4)
     static let presets: [MIDIMeter] = [
@@ -15,31 +24,123 @@ struct MIDIMeter: Codable, Hashable, Sendable {
     var barTicks: Int { numerator * beatTicks }
     var title: String { "\(numerator)/\(denominator)" }
 
+    private func lastIndex(where included: (Int) -> Bool) -> Int? {
+        var low = 0
+        var high = changes.count
+        while low < high {
+            let mid = (low + high) / 2
+            if included(mid) { low = mid + 1 } else { high = mid }
+        }
+        return low == 0 ? nil : low - 1
+    }
+
+    func at(_ tick: Int) -> MIDIMeter {
+        if changes.isEmpty { return self }
+        if let i = lastIndex(where: { changes[$0].tick <= tick }) { return changes[i].meter }
+        return MIDIMeter(numerator, denominator)
+    }
+
+    func bar(at tick: Int) -> Int {
+        if tick < 0 { return (tick + 1) / barTicks - 1 }
+        guard let i = lastIndex(where: { changes[$0].tick <= tick }) else { return tick / barTicks }
+        return changeBars[i] + (tick - changes[i].tick) / changes[i].meter.barTicks
+    }
+
+    func tick(atBar bar: Int) -> Int {
+        guard let i = lastIndex(where: { changeBars[$0] <= bar }) else { return bar * barTicks }
+        return changes[i].tick + (bar - changeBars[i]) * changes[i].meter.barTicks
+    }
+
+    func bars(covering end: Int) -> Int { end <= 0 ? 0 : bar(at: end - 1) + 1 }
+
+    func range(ofBar bar: Int) -> Range<Int> { tick(atBar: bar)..<tick(atBar: bar + 1) }
+
     func position(_ tick: Int) -> String {
-        let beat = tick / beatTicks
-        let offset = tick % beatTicks
-        return "\(beat / numerator + 1).\(beat % numerator + 1)" + (offset == 0 ? "" : " +\(offset)t")
+        let bar = bar(at: tick)
+        let unit = at(tick).beatTicks
+        let local = tick - self.tick(atBar: bar)
+        let offset = local % unit
+        return "\(bar + 1).\(local / unit + 1)" + (offset == 0 ? "" : " +\(offset)t")
+    }
+
+    func excerpt(in range: Range<Int>) -> MIDIMeter {
+        let first = at(range.lowerBound)
+        let points = changes.compactMap { point -> MIDIMeterChange? in
+            guard point.tick > range.lowerBound, point.tick < range.upperBound else { return nil }
+            return MIDIMeterChange(tick: point.tick - range.lowerBound, meter: point.meter)
+        }
+        return MIDIMeter(first.numerator, first.denominator, changes: points)
+    }
+
+    func setting(_ signature: MIDIMeter?, at tick: Int) -> MIDIMeter? {
+        guard tick >= 0, signature?.changes.isEmpty != false else { return nil }
+        if tick == 0 {
+            guard let signature else { return nil }
+            return MIDIMeter(checking: signature.numerator, signature.denominator, changes: changes)
+        }
+        var points = changes
+        let index = points.firstIndex { $0.tick >= tick } ?? points.count
+        if index < points.count, points[index].tick == tick {
+            points.remove(at: index)
+        } else if signature == nil { return nil }
+        if let signature { points.insert(.init(tick: tick, meter: signature), at: index) }
+        return MIDIMeter(checking: numerator, denominator, changes: points)
     }
 
     fileprivate static func valid(_ numerator: Int, _ denominator: Int) -> Bool {
         (1...16).contains(numerator) && [2, 4, 8, 16].contains(denominator)
     }
 
-    init(_ numerator: Int, _ denominator: Int) {
-        precondition(Self.valid(numerator, denominator))
+    init(_ numerator: Int, _ denominator: Int, changes: [MIDIMeterChange] = []) {
+        guard let meter = Self(checking: numerator, denominator, changes: changes) else {
+            preconditionFailure("Invalid time signature timeline")
+        }
+        self = meter
+    }
+
+    fileprivate init?(checking numerator: Int, _ denominator: Int, changes: [MIDIMeterChange]) {
+        guard Self.valid(numerator, denominator), changes.count < 1024 else { return nil }
+        var bars = [Int]()
+        var beats = [Int]()
+        var previous = 0
+        var beat = MIDIComposition.ticksPerBeat * 4 / denominator
+        var length = numerator * beat
+        for change in changes {
+            guard change.meter.changes.isEmpty, change.tick > previous,
+                  change.tick < 1024 * Self.maxBarTicks else { return nil }
+            // An off-grid signature closes the preceding bar early.
+            let bar = (bars.last ?? 0) + (change.tick - previous + length - 1) / length
+            guard bar < 1024 else { return nil }
+            bars.append(bar)
+            beats.append((beats.last ?? 0) + (change.tick - previous + beat - 1) / beat)
+            previous = change.tick
+            length = change.meter.barTicks
+            beat = change.meter.beatTicks
+        }
         self.numerator = numerator
         self.denominator = denominator
+        self.changes = changes
+        changeBars = bars
+        changeBeats = beats
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(numerator, forKey: .numerator)
+        try values.encode(denominator, forKey: .denominator)
+        if !changes.isEmpty { try values.encode(changes, forKey: .changes) }
     }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         let n = try values.decode(Int.self, forKey: .numerator)
         let d = try values.decode(Int.self, forKey: .denominator)
-        guard Self.valid(n, d) else {
+        let changes = try values.decodeIfPresent([MIDIMeterChange].self, forKey: .changes) ?? []
+        guard let meter = Self(checking: n, d, changes: changes) else {
             throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath,
                                                      debugDescription: "Unsupported time signature."))
         }
-        self.init(n, d)
+        self = meter
     }
 }
 
@@ -120,26 +221,32 @@ extension Data {
         input = input.dropFirst(header - 6)
         var keys = [KeyChange]()
         var tempos = [Int: MIDITempoPoint]()
-        var meter: MIDIMeter?
-        var atStart = false
+        var meters = [Int: MIDIMeter]()
         for _ in 0..<count {
             guard read(4) == 0x4D54726B, let size = read(4), size <= input.count else {
                 throw MIDIComposition.ImportError.unsupported
             }
-            let events = try input.prefix(size).signatureEvents(division: division, meter: &meter,
-                                                               atStart: &atStart, tempos: &tempos)
+            let events = try input.prefix(size).signatureEvents(division: division, meters: &meters, tempos: &tempos)
             if keys.isEmpty { keys = events }
             input = input.dropFirst(size)
         }
-        // A later first change would replace the implicit opening 4/4.
-        let resolved = meter ?? .common
-        guard atStart || resolved == .common else { throw MIDIComposition.ImportError.unsupportedMeter }
+        let first = meters.removeValue(forKey: 0) ?? .common
+        var changes = [MIDIMeterChange]()
+        for (tick, signature) in meters.sorted(by: { $0.key < $1.key }) {
+            let previous = changes.last?.meter ?? first
+            let distance = tick - (changes.last?.tick ?? 0)
+            if signature == previous && distance.isMultiple(of: previous.barTicks) { continue }
+            changes.append(.init(tick: tick, meter: signature))
+        }
+        guard let resolved = MIDIMeter(checking: first.numerator, first.denominator, changes: changes) else {
+            throw MIDIComposition.ImportError.tooLong
+        }
         let opening = tempos[0] ?? MIDITempoPoint(tick: 0, bpm: 120)
         if opening.isCanonical { tempos.removeValue(forKey: 0) }
         return (resolved, keys, opening.bpm, tempos.values.sorted { $0.tick < $1.tick })
     }
 
-    private func signatureEvents(division: Int, meter: inout MIDIMeter?, atStart: inout Bool,
+    private func signatureEvents(division: Int, meters: inout [Int: MIDIMeter],
                                  tempos: inout [Int: MIDITempoPoint]) throws -> [KeyChange] {
         var bytes = self[...]
         func projectTick(_ position: Int) throws -> Int {
@@ -195,9 +302,12 @@ extension Data {
                         throw MIDIComposition.ImportError.unsupportedMeter
                     }
                     let signature = MIDIMeter(numerator, 1 << exponent)
-                    if let meter, meter != signature { throw MIDIComposition.ImportError.unsupportedMeter }
-                    meter = signature
-                    if position == 0 { atStart = true }
+                    let tick = try projectTick(position)
+                    if let existing = meters[tick], existing != signature {
+                        throw MIDIComposition.ImportError.unsupportedMeter
+                    }
+                    meters[tick] = signature
+                    guard meters.count <= 1024 else { throw MIDIComposition.ImportError.tooLong }
                 }
                 if type == 0x59, length == 2 {
                     let fifths = Int(Int8(bitPattern: bytes[bytes.startIndex]))

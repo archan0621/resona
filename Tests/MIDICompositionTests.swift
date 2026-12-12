@@ -225,9 +225,17 @@ final class MIDICompositionTests: XCTestCase {
         let later: [UInt8] = [0x81, 0x70] + Array(seven.dropFirst())
         let four: [UInt8] = [0, 0xFF, 0x58, 4, 4, 2, 24, 8]
         XCTAssertEqual(try signatureFile([events]).midiMeter(), .common)
-        XCTAssertEqual(try signatureFile([events, events + seven + later]).midiMeter(), MIDIMeter(7, 8))
+        let reset = MIDIMeterChange(tick: 120, meter: MIDIMeter(7, 8))
+        XCTAssertEqual(try signatureFile([events, events + seven + later]).midiMeter(),
+                       MIDIMeter(7, 8, changes: [reset]))
+        let changed = MIDIMeter(4, 4, changes: [reset])
+        XCTAssertEqual(try signatureFile([four + later]).midiMeter(), changed)
+        XCTAssertEqual(try signatureFile([later]).midiMeter(), changed)
+        XCTAssertEqual(try signatureFile([later, four]).midiMeter(), changed)
+        let downbeat: [UInt8] = [0x9e, 0] + Array(four.dropFirst())
+        XCTAssertEqual(try signatureFile([four + downbeat]).midiMeter(), .common)
         let invalid: [[[UInt8]]] = [
-            [seven, four], [four + later], [later], [[0, 255, 88, 4, 0, 2, 24, 8]],
+            [seven, four], [seven + four], [[0, 255, 88, 4, 0, 2, 24, 8]],
             [[0, 255, 88, 4, 4, 255, 24, 8]], [[0, 255, 88, 2, 4, 2]]
         ]
         for tracks in invalid {
@@ -237,6 +245,79 @@ final class MIDICompositionTests: XCTestCase {
                 }
             }
         }
+    }
+
+    func testMeterTimelineShortBarsEditsAndExcerpts() throws {
+        let meter = MIDIMeter(3, 4, changes: [
+            .init(tick: 1440, meter: MIDIMeter(7, 8)), .init(tick: 3360, meter: MIDIMeter(2, 4))
+        ])
+        XCTAssertEqual((0...5).map { meter.tick(atBar: $0) }, [0, 1440, 3120, 3360, 4320, 5280])
+        XCTAssertEqual(meter.range(ofBar: 2), 3120..<3360)
+        XCTAssertEqual(meter.bar(at: -1), -1)
+        XCTAssertEqual(meter.at(-1), MIDIMeter(3, 4))
+        XCTAssertEqual(meter.position(1710), "2.2 +30t")
+        XCTAssertEqual(meter.position(3359), "3.1 +239t")
+        XCTAssertEqual(meter.position(3360), "4.1")
+        XCTAssertEqual(meter.bars(covering: 0), 0)
+        XCTAssertEqual(meter.bars(covering: 3360), 3)
+        XCTAssertEqual(meter.bars(covering: 3361), 4)
+        XCTAssertEqual(meter.excerpt(in: 1440..<3360), MIDIMeter(7, 8))
+        XCTAssertEqual(meter.excerpt(in: 1920..<4000),
+                       MIDIMeter(7, 8, changes: [.init(tick: 1440, meter: MIDIMeter(2, 4))]))
+        let inserted = try XCTUnwrap(meter.setting(.common, at: 120))
+        XCTAssertEqual(inserted.changes.map(\.tick), [120, 1440, 3360])
+        XCTAssertEqual(inserted.setting(nil, at: 120), meter)
+        XCTAssertEqual(meter.setting(.common, at: 0)?.changes, meter.changes)
+        XCTAssertEqual(meter.setting(.common, at: 1440)?.at(1440), MIDIMeter.common)
+        XCTAssertNil(meter.setting(nil, at: 0))
+        XCTAssertNil(meter.setting(meter, at: 480))
+        XCTAssertNil(MIDIMeter.common.setting(MIDIMeter(2, 4), at: 1024 * 1920))
+        let limit = try XCTUnwrap(MIDIMeter.common.setting(MIDIMeter(2, 4), at: 1023 * 1920))
+        XCTAssertEqual(limit.tick(atBar: 1024), 1023 * 1920 + 960)
+    }
+
+    func testMeterTimelineRejectsMalformedChangesAndKeepsLegacyEncoding() throws {
+        let legacy = try JSONEncoder().encode(MIDIMeter.common)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: legacy) as? [String: Int])
+        XCTAssertEqual(object, ["numerator": 4, "denominator": 4])
+        let nested = MIDIMeter(4, 4, changes: [.init(tick: 480, meter: MIDIMeter(7, 8))])
+        let invalid: [[MIDIMeterChange]] = [
+            [.init(tick: 0, meter: .common)], [.init(tick: -1, meter: .common)],
+            [.init(tick: 120, meter: nested)], [.init(tick: Int.max, meter: .common)],
+            [.init(tick: 240, meter: .common), .init(tick: 120, meter: .common)],
+            [.init(tick: 240, meter: .common), .init(tick: 240, meter: .common)]
+        ]
+        for changes in invalid {
+            var malformed: [String: Any] = ["numerator": 4, "denominator": 4]
+            malformed["changes"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(changes))
+            let data = try JSONSerialization.data(withJSONObject: malformed)
+            XCTAssertThrowsError(try JSONDecoder().decode(MIDIMeter.self, from: data))
+        }
+    }
+
+    func testMeterChangesProjectVersionAndInterleavedMIDIRoundTrip() throws {
+        let meter = MIDIMeter(4, 4, changes: [
+            .init(tick: 720, meter: MIDIMeter(7, 8)), .init(tick: 2400, meter: MIDIMeter(3, 4))
+        ])
+        var song = MIDIComposition(bars: 3, notes: [.init(pitch: 66, startTick: 960)], meter: meter)
+        song.tempoEvents = [.init(tick: 480, bpm: 90), .init(tick: 720, bpm: 135)]
+        song.setKey(.init(fifths: 2, minor: true), at: 720)
+        let data = try MIDIProject(song).data()
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(object["version"] as? Int, 13)
+        XCTAssertEqual(try MIDIProject.read(data).composition, song)
+        object["version"] = 11
+        XCTAssertThrowsError(try MIDIProject.read(JSONSerialization.data(withJSONObject: object)))
+        let imported = try MIDIComposition.readMIDI(song.midiData())
+        XCTAssertEqual(imported.meter, meter)
+        XCTAssertEqual(imported.current.meter, meter)
+        XCTAssertEqual(imported.keyChanges, song.keyChanges)
+        XCTAssertEqual(imported.tempoEvents, song.tempoEvents)
+        XCTAssertEqual(imported.endTick, 3840)
+        let excerpt = try XCTUnwrap(song.excerpt(in: 840..<2600))
+        XCTAssertEqual(excerpt.meter, MIDIMeter(7, 8, changes: [.init(tick: 1560, meter: MIDIMeter(3, 4))]))
+        song.bars = 2
+        XCTAssertThrowsError(try MIDIProject(song).data())
     }
 
     func testSevenEightTempoRoundsToNearestMicrosecondOnExport() throws {

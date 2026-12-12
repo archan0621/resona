@@ -8,7 +8,8 @@ struct MIDIProject: Codable, Equatable {
     let composition: MIDIComposition
 
     init(_ song: MIDIComposition) {
-        if let tempoVersion = Self.tempoVersion(song) { version = tempoVersion }
+        if !song.meter.changes.isEmpty { version = 13 }
+        else if let tempoVersion = Self.tempoVersion(song) { version = tempoVersion }
         else if song.meter != .common { version = 10 }
         else if Self.hasEventMutes(song) { version = 9 }
         else if song.tracks.contains(where: { !$0.controls.isEmpty }) { version = 8 }
@@ -65,9 +66,10 @@ struct MIDIProject: Codable, Equatable {
         let compatibleMutes = Self.hasEventMutes(composition) ? version == 9 : supported
         let compatibleMeter = composition.meter == .common ? compatibleMutes : version == 10
         let compatibleTempo = Self.tempoVersion(composition).map { version == $0 } ?? compatibleMeter
-        guard compatibleTempo else { throw Failure.unsupported }
+        guard composition.meter.changes.isEmpty ? compatibleTempo : version == 13 else { throw Failure.unsupported }
         let song = composition
         guard song.outputEQ?.valid != false, (0...1).contains(song.outputVolume), (1...1024).contains(song.bars),
+              (song.meter.changes.last?.tick ?? 0) < song.endTick,
               MIDITempoPoint.valid(song.tempoEvents, bpm: song.bpm, limit: song.endTick),
               Set(song.stems.map(\.id) + song.tracks.map(\.id)).count == song.stems.count + song.tracks.count,
               song.tracks.indices.contains(song.active), song.tracks.count < 65535,
