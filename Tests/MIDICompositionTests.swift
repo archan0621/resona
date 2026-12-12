@@ -899,3 +899,41 @@ extension MIDICompositionTests {
         XCTAssertEqual(view.snappedTick(at: 90, step: 160), 320)
     }
 }
+
+extension MIDICompositionTests {
+    func testSnappedArrangementRangeAndPlaceholderCreation() throws {
+        let view = ArrangementViewport(bars: 2, width: 384)
+        let range = view.selection(from: 51, to: 117, step: 120)
+        XCTAssertEqual(range, 480..<1200)
+        XCTAssertEqual(view.selection(from: 117, to: 51, step: 120), range)
+        XCTAssertEqual(view.selection(from: -14, to: 405, step: 120), 0..<3840)
+        var track = MIDITrack()
+        let id = try XCTUnwrap(track.createRegion(ticks: range, limit: 2))
+        XCTAssertEqual(track.regions.map(\.ticks), [range])
+        XCTAssertNil(track.createRegion(ticks: 1100..<1400, limit: 2))
+        XCTAssertNotNil(track.createRegion(ticks: 1200..<1320, limit: 2))
+        XCTAssertEqual(track.regions.first?.id, id)
+        XCTAssertNil(track.isolateRegion(600..<1320))
+    }
+
+    @MainActor
+    func testSplitAtSelectionBordersSplitsHeldNotesAndUndoesAsOneEdit() throws {
+        let song = MIDIComposition(notes: [MIDINote(pitch: 62, startTick: 120, durationTicks: 1440, velocity: 83)])
+        let workspace = MIDIWorkspace(song)
+        let manager = UndoManager()
+        manager.groupsByEvent = false
+        workspace.undoManager = manager
+        manager.beginUndoGrouping()
+        let selected = workspace.composition.current.isolateRegion(480..<1200)
+        manager.endUndoGrouping()
+        let part = workspace.composition.current
+        XCTAssertEqual(part.regions.map(\.ticks), [0..<480, 480..<1200, 1200..<1920])
+        XCTAssertEqual(part.regions[1].id, selected)
+        XCTAssertEqual(part.notes.map(\.startTick), [120, 480, 1200])
+        XCTAssertEqual(part.notes.map(\.durationTicks), [360, 720, 360])
+        XCTAssertEqual(part.notes.map(\.velocity), [83, 83, 83])
+        _ = try MIDIProject(workspace.composition).data()
+        manager.undo()
+        XCTAssertEqual(workspace.composition, song)
+    }
+}

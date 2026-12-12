@@ -76,12 +76,6 @@ extension MIDITrack {
         regionLayout = layout
     }
 
-    func canPlace(_ target: Range<Int>, excluding source: UUID? = nil, limit: Int) -> Bool {
-        let unit = MIDIComposition.ticksPerBar
-        return canPlaceTicks((target.lowerBound * unit)..<(target.upperBound * unit),
-                             excluding: source, limit: limit)
-    }
-
     func canPlaceTicks(_ target: Range<Int>, excluding source: UUID? = nil, limit: Int) -> Bool {
         !target.isEmpty && target.lowerBound >= 0 && target.upperBound <= limit * MIDIComposition.ticksPerBar &&
             !regions.contains { $0.id != source && $0.ticks.overlaps(target) }
@@ -89,10 +83,33 @@ extension MIDITrack {
 
     @discardableResult
     mutating func createRegion(_ range: Range<Int>, limit: Int) -> UUID? {
-        guard canPlace(range, limit: limit) else { return nil }
-        let region = MIDIRegion(start: range.lowerBound, bars: range.count)
-        regionLayout = (regions + [region]).sorted { $0.startTick < $1.startTick }
+        let unit = MIDIComposition.ticksPerBar
+        return createRegion(ticks: (range.lowerBound * unit)..<(range.upperBound * unit), limit: limit)
+    }
+
+    func canCreateRegion(ticks: Range<Int>, limit: Int) -> Bool {
+        canPlaceTicks(ticks, excluding: isPlaceholder ? id : nil, limit: limit)
+    }
+
+    @discardableResult
+    mutating func createRegion(ticks: Range<Int>, limit: Int) -> UUID? {
+        guard canCreateRegion(ticks: ticks, limit: limit) else { return nil }
+        let region = MIDIRegion(startTick: ticks.lowerBound, durationTicks: ticks.count)
+        regionLayout = ((isPlaceholder ? [] : regions) + [region]).sorted { $0.startTick < $1.startTick }
         return region.id
+    }
+
+    func enclosingRegion(for ticks: Range<Int>) -> MIDIRegion? {
+        guard !ticks.isEmpty, !isPlaceholder else { return nil }
+        return regions.first { $0.startTick <= ticks.lowerBound && $0.endTick >= ticks.upperBound }
+    }
+
+    @discardableResult
+    mutating func isolateRegion(_ ticks: Range<Int>) -> UUID? {
+        guard let source = enclosingRegion(for: ticks) else { return nil }
+        if ticks.upperBound < source.endTick { splitRegion(atTick: ticks.upperBound) }
+        if ticks.lowerBound > source.startTick { return splitRegion(atTick: ticks.lowerBound) }
+        return source.id
     }
 
     @discardableResult

@@ -40,8 +40,7 @@ struct MIDIEditorView: View {
     @State private var clipboard: MIDIPhrase?
     @State private var pastedSpan: (ids: Set<UUID>, time: Range<Int>)?
     @State private var selectedNotes: Set<UUID> = []
-    @State private var selectedBars: ClosedRange<Int>?
-    @State private var selectedRegionRange: Range<Int>?
+    @State private var selectedTime: Range<Int>?
     @State private var regionSelected = false
     @State private var focusedRegionID: UUID?
     @State private var placement: RegionPlacement?
@@ -95,13 +94,6 @@ struct MIDIEditorView: View {
         focusedRegion?.ticks ?? 0..<(composition.bars * MIDIComposition.ticksPerBar)
     }
 
-    private var selectedBarTicks: Range<Int>? {
-        guard let selectedBars, selectedBars.lowerBound < composition.bars else { return nil }
-        let ticksPerBar = MIDIComposition.ticksPerBar
-        let end = min(selectedBars.upperBound + 1, composition.bars)
-        return (selectedBars.lowerBound * ticksPerBar)..<(end * ticksPerBar)
-    }
-
     private var selectedNoteExcerpt: MIDIComposition? {
         let notes = composition.notes.filter { selectedNotes.contains($0.id) }
         guard let start = notes.map(\.startTick).min(),
@@ -116,8 +108,7 @@ struct MIDIEditorView: View {
         composition.active = index
         focusedRegionID = nil
         selectedNotes.removeAll()
-        selectedBars = nil
-        selectedRegionRange = nil
+        selectedTime = nil
         regionSelected = false
         drag = nil
     }
@@ -324,13 +315,14 @@ struct MIDIEditorView: View {
             catch { errorMessage = error.localizedDescription }
         }
         .onChange(of: composition.bars) { _, bars in
-            selectedBars = nil
+            if let selectedTime, selectedTime.upperBound > bars * MIDIComposition.ticksPerBar {
+                self.selectedTime = nil
+            }
             if let cycle, cycle.upperBound > bars * MIDIComposition.ticksPerBar { self.cycle = nil }
         }
         .onExitCommand {
             selectedNotes.removeAll()
-            selectedBars = nil
-            selectedRegionRange = nil
+            selectedTime = nil
             regionSelected = false
         }
         .onReceive(Timer.publish(every: 0.05, on: .main, in: .common).autoconnect()) { _ in
@@ -580,7 +572,7 @@ struct MIDIEditorView: View {
     }
 
     private func zoomSelection(_ view: ArrangementViewport) {
-        let range = selectedRegionRange ?? selectedBarTicks ?? (regionSelected ? regionTicks : nil)
+        let range = selectedTime ?? (regionSelected ? regionTicks : nil)
             ?? selectedPhrase?.range ?? 0..<(composition.bars * MIDIComposition.ticksPerBar)
         if let recall = zoomRecall, recall.range == range, recall.previous.bars == composition.bars {
             navigate(recall.previous)
@@ -756,25 +748,23 @@ struct MIDIEditorView: View {
                 drawArrangementOverlay(in: &context, size: size, view: view, active: true, ruler: true)
             }
             .contentShape(Rectangle())
-            .gesture(barGesture(view, track: nil))
-            .contextMenu { barActions(composition.active) }
+            .gesture(arrangementGesture(view, track: nil))
+            .contextMenu { timeActions(composition.active) }
             .accessibilityLabel("Arrangement ruler")
             .accessibilityValue("Bars \(view.visible.lowerBound + 1)–\(view.visible.upperBound)")
-            .help("Click to seek · Drag to select bars · Right-click to create or split")
+            .help("Click to seek · Drag to select time · Right-click to create or split")
         }
         .frame(height: Self.arrangementRulerHeight)
         .background(panel)
     }
 
-    private func barGesture(_ view: ArrangementViewport, track: Int?) -> some Gesture {
+    private func arrangementGesture(_ view: ArrangementViewport, track: Int?) -> some Gesture {
         DragGesture(minimumDistance: 0).onChanged { value in
             if let track, composition.active != track { activate(track) }
             if track == nil && abs(value.translation.width) < 3 { return }
-            let first = view.bar(at: value.startLocation.x)
-            let last = view.bar(at: value.location.x)
+            let step = arrangementSnap.step(barWidth: view.barWidth, division: snapTicks)
             regionSelected = false
-            selectedBars = min(first, last)...max(first, last)
-            selectedRegionRange = nil
+            selectedTime = view.selection(from: value.startLocation.x, to: value.location.x, step: step)
             selectedNotes.removeAll()
         }.onEnded { value in
             if track == nil && abs(value.translation.width) < 3 {
@@ -882,8 +872,8 @@ struct MIDIEditorView: View {
                     drawArrangementOverlay(in: &context, size: size, view: view, active: active, ruler: false)
                 }
                 .contentShape(Rectangle())
-                .gesture(barGesture(view, track: index))
-                .contextMenu { barActions(index) }
+                .gesture(arrangementGesture(view, track: index))
+                .contextMenu { timeActions(index) }
                 .accessibilityLabel("Arrangement overview, \(composition.bars) bars")
                 ForEach(part.regions.filter { view.visible.overlaps($0.range) }) { region in
                     regionControl(region, track: index, view: view)
@@ -913,22 +903,27 @@ struct MIDIEditorView: View {
     }
 
     @ViewBuilder
-    private func barActions(_ index: Int) -> some View {
-        if composition.active == index, let ticks = selectedBarTicks, let bars = selectedBars {
-            let range = bars.lowerBound..<(bars.upperBound + 1)
+    private func timeActions(_ index: Int) -> some View {
+        if composition.active == index, let ticks = selectedTime {
             Button("Create MIDI Region") {
-                let id = composition.current.createRegion(range, limit: composition.bars)
+                let id = composition.current.createRegion(ticks: ticks, limit: composition.bars)
                 focusRegion(id, track: index)
             }
-            .disabled(!composition.current.canPlace(range, limit: composition.bars))
-            Button("Split at Bar \(range.lowerBound + 1)") {
-                let id = composition.current.splitRegion(at: range.lowerBound)
+            .disabled(!composition.current.canCreateRegion(ticks: ticks, limit: composition.bars))
+            let source = composition.current.enclosingRegion(for: ticks)
+            Button("Split at Selection Borders") {
+                let id = composition.current.isolateRegion(ticks)
+                focusRegion(id, track: index)
+            }
+            .disabled(source == nil || source?.ticks == ticks)
+            Button("Split at \(beatPosition(ticks.lowerBound))") {
+                let id = composition.current.splitRegion(atTick: ticks.lowerBound)
                 focusRegion(id, track: index)
             }
             .disabled(!composition.current.regions.contains { $0.startTick < ticks.lowerBound && $0.endTick > ticks.lowerBound })
             let excerpt = composition.excerpt(in: ticks)
-            Button("Export Selected Bars as MIDI…") {
-                if let excerpt { exportMIDI(excerpt, filename: "Resona MIDI Range") }
+            Button("Export Selected Range as MIDI…") {
+                if let excerpt { exportMIDI(excerpt, filename: "Resona MIDI Range", endTick: ticks.count) }
             }
             .disabled(excerpt == nil || rendering)
         }
@@ -1048,7 +1043,7 @@ struct MIDIEditorView: View {
             }
         }
         .disabled(rendering || !part.notes.contains { region.ticks.contains($0.startTick) })
-        barActions(track)
+        timeActions(track)
         Divider()
         Button("Delete Region", role: .destructive) {
             composition.tracks[track].removeRegion(region.id)
@@ -1082,7 +1077,16 @@ struct MIDIEditorView: View {
                     .foregroundColor(.white.opacity(0.8)),
                              at: CGPoint(x: x + 5, y: size.height / 2), anchor: .leading)
             }
-            if view.barWidth >= 88 {
+            let step = arrangementSnap.step(barWidth: view.barWidth, division: snapTicks)
+            if step < MIDIComposition.ticksPerBeat && view.tickWidth(step) >= 6 {
+                for tick in stride(from: step, to: MIDIComposition.ticksPerBar, by: step)
+                where !tick.isMultiple(of: MIDIComposition.ticksPerBeat) {
+                    let y = ruler ? size.height - 4 : 0
+                    let line = CGRect(x: x + view.tickWidth(tick), y: y, width: 1, height: size.height - y)
+                    context.fill(Path(line), with: .color(.white.opacity(ruler ? 0.24 : 0.04)))
+                }
+            }
+            if view.barWidth >= 72 {
                 for beat in 1...3 {
                     let bx = x + Double(beat) * view.barWidth / 4
                     let y = ruler ? size.height - 7 : 0
@@ -1137,7 +1141,7 @@ struct MIDIEditorView: View {
     private func drawArrangementOverlay(in context: inout GraphicsContext, size: CGSize,
                                         view: ArrangementViewport, active: Bool, ruler: Bool) {
         let unit = Double(MIDIComposition.ticksPerBar)
-        if active, let range = selectedRegionRange ?? selectedBarTicks {
+        if active, let range = selectedTime {
             let x = view.x(Double(range.lowerBound) / unit)
             let width = Double(range.count) / unit * view.barWidth
             let selection = Path(CGRect(x: x, y: 0, width: width, height: size.height))
@@ -1363,7 +1367,7 @@ struct MIDIEditorView: View {
             let active = CGRect(x: xPosition(for: regionTicks.lowerBound) - scrollX, y: size.height - 2,
                                 width: xPosition(for: regionTicks.count), height: 2)
             context.fill(Path(active), with: .color(accent))
-            if let range = cycle ?? selectedRegionRange {
+            if let range = cycle ?? selectedTime {
                 let band = CGRect(x: xPosition(for: range.lowerBound) - scrollX, y: 0,
                                   width: xPosition(for: range.count), height: size.height)
                 context.fill(Path(band), with: .color((cycle == nil ? accent : .yellow).opacity(0.35)))
@@ -1424,14 +1428,7 @@ struct MIDIEditorView: View {
     private var noteExportMenu: some View {
         phraseMenu
         Divider()
-        let range = selectedRegionRange
-        let section = range.flatMap { composition.excerpt(in: $0) }
-        Button("Export Selected Range as MIDI…") {
-            if let section, let range {
-                exportMIDI(section, filename: "Resona MIDI Section", endTick: range.count)
-            }
-        }
-        .disabled(section == nil || rendering)
+        timeActions(composition.active)
         let excerpt = selectedNoteExcerpt
         Button("Export Selected Notes as MIDI…") {
             if let excerpt { exportMIDI(excerpt, filename: "Resona MIDI Notes") }
@@ -1458,11 +1455,14 @@ struct MIDIEditorView: View {
 
     private var selectionSummary: String {
         if let take { return "Recording · \(take.notes.count) notes" }
-        if let selectedRegionRange { return "\(beatLength(selectedRegionRange.count)) selected" }
-        if let selectedBars {
-            let first = selectedBars.lowerBound + 1
-            let last = selectedBars.upperBound + 1
-            return first == last ? "Bar \(first) selected" : "Bars \(first)–\(last) selected"
+        if let ticks = selectedTime {
+            let unit = MIDIComposition.ticksPerBar
+            if ticks.lowerBound.isMultiple(of: unit), ticks.upperBound.isMultiple(of: unit) {
+                let first = ticks.lowerBound / unit + 1
+                let last = ticks.upperBound / unit
+                return first == last ? "Bar \(first) selected" : "Bars \(first)–\(last) selected"
+            }
+            return "\(beatPosition(ticks.lowerBound)) · \(beatLength(ticks.count)) selected"
         }
         if !selectedNotes.isEmpty { return "\(selectedNotes.count) selected" }
         if regionSelected, let region = focusedRegion {
@@ -1587,7 +1587,7 @@ struct MIDIEditorView: View {
         context.fill(Path(CGRect(x: 0, y: 0, width: regionX, height: gridHeight)), with: .color(.black.opacity(0.22)))
         context.fill(Path(CGRect(x: endX, y: 0, width: max(0, gridWidth - endX), height: gridHeight)),
                      with: .color(.black.opacity(0.22)))
-        if let range = selectedRegionRange {
+        if let range = selectedTime {
             let x = xPosition(for: range.lowerBound)
             let width = xPosition(for: range.count)
             let outline = Path(CGRect(x: x, y: 0, width: width, height: gridHeight))
@@ -1611,8 +1611,7 @@ struct MIDIEditorView: View {
                 if drag == nil {
                     if (NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags).contains(.shift), let note = note(at: value.startLocation) {
                         togglingNote = true
-                        selectedBars = nil
-                        selectedRegionRange = nil
+                        selectedTime = nil
                         regionSelected = false
                         pastedSpan = nil
                         selectedNotes.formSymmetricDifference([note.id])
@@ -1680,20 +1679,18 @@ struct MIDIEditorView: View {
     }
 
     private func selectRegionTime(from start: Double, to end: Double) {
-        selectedBars = nil
         selectedNotes.removeAll()
         let width = xPosition(for: snapTicks)
         let selection = composition.current.snappedSelection(from: start / width, to: end / width,
                                                               step: snapTicks)
         regionSelected = selection != nil
-        selectedRegionRange = selection?.ticks
+        selectedTime = selection?.ticks
         focusedRegionID = selection?.id
     }
 
     private func updateNoteSelection(from start: CGPoint, to end: CGPoint) {
         guard start.y >= 0 else { return }
-        selectedBars = nil
-        selectedRegionRange = nil
+        selectedTime = nil
         regionSelected = false
         let width = abs(end.x - start.x)
         let endY = max(0, end.y)
@@ -1714,8 +1711,7 @@ struct MIDIEditorView: View {
 
     private func beginDrag(at point: CGPoint) {
         guard point.y >= 0 else { return }
-        selectedBars = nil
-        selectedRegionRange = nil
+        selectedTime = nil
         regionSelected = false
         let tick = Int(point.x / beatWidth * Double(MIDIComposition.ticksPerBeat))
         focusedRegionID = composition.current.regions.first { $0.ticks.contains(tick) }?.id
@@ -1759,7 +1755,7 @@ struct MIDIEditorView: View {
     }
 
     private var selectedPhrase: MIDIPhrase? {
-        let time = selectedRegionRange ?? selectedBarTicks ?? (regionSelected ? regionTicks : nil)
+        let time = selectedTime ?? (regionSelected ? regionTicks : nil)
         let span = pastedSpan?.ids == selectedNotes ? pastedSpan?.time : nil
         return MIDIPhrase(composition.current, ids: selectedNotes, time: time, span: span)
     }
@@ -1813,8 +1809,7 @@ struct MIDIEditorView: View {
                 errorMessage = "The notes would extend beyond the 1024-bar project limit."
                 return
             }
-            selectedBars = nil
-            selectedRegionRange = nil
+            selectedTime = nil
             regionSelected = false
             selectedNotes = ids
             pastedSpan = (ids, tick..<(tick + phrase.range.count))
@@ -1824,7 +1819,7 @@ struct MIDIEditorView: View {
     }
 
     private func deleteSelected() {
-        if regionSelected, selectedRegionRange == nil, selectedNotes.isEmpty, let focusedRegion {
+        if regionSelected, selectedTime == nil, selectedNotes.isEmpty, let focusedRegion {
             composition.current.removeRegion(focusedRegion.id)
             activate(composition.active)
             return
@@ -1848,8 +1843,7 @@ struct MIDIEditorView: View {
         guard take == nil else { return }
         let resume = transport.isPlaying
         cycle = nil
-        selectedBars = nil
-        selectedRegionRange = nil
+        selectedTime = nil
         regionSelected = false
         transport.seek(to: tick, in: composition)
         if resume { play() }
@@ -1857,7 +1851,7 @@ struct MIDIEditorView: View {
 
     private func toggleCycle() {
         if cycle == nil {
-            cycle = selectedRegionRange ?? selectedBarTicks ?? regionTicks
+            cycle = selectedTime ?? regionTicks
         } else {
             cycle = nil
         }

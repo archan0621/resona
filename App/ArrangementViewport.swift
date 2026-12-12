@@ -155,6 +155,12 @@ extension ArrangementViewport {
         Int((distance / tickWidth(step)).rounded()) * step
     }
 
+    func selection(from a: Double, to b: Double, step: Int) -> Range<Int> {
+        let first = snappedTick(at: min(a, b), step: step)
+        let last = snappedTick(at: max(a, b), step: step)
+        return first..<(last + step)
+    }
+
     func snappedTick(at x: Double, step: Int) -> Int {
         let unit = MIDIComposition.ticksPerBar
         let tick = Int(floor(position(x) * Double(unit) / Double(step))) * step
