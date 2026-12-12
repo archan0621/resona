@@ -50,3 +50,110 @@ final class MIDIHumanizeTests: XCTestCase {
         }
     }
 }
+
+extension MIDIHumanizeTests {
+    @MainActor
+    func testHumanizeRestoresQuantizedNotesInOneUndoAndRedo() throws {
+        let note = MIDINote(id: try XCTUnwrap(UUID(uuidString: "00000000-0000-0000-0000-000000000001")),
+                            pitch: 61, startTick: 594, durationTicks: 180, velocity: 78)
+        var song = MIDIComposition(notes: [note])
+        let selection = QuantizeSelection(notes: [note.id])
+        XCTAssertEqual(song.correct(.time(TimeQuantizer(step: 120)), selection: selection), 1)
+        XCTAssertEqual(song.correct(.pitch(ScaleQuantizer()), selection: selection), 1)
+        XCTAssertEqual(song.notes[0].originalTick, 594)
+        XCTAssertEqual(song.notes[0].originalPitch, 61)
+        let workspace = MIDIWorkspace(song)
+        let manager = UndoManager()
+        manager.groupsByEvent = false
+        workspace.undoManager = manager
+        var settings = MIDIHumanize(timing: 0, velocity: 20, length: 0, seed: 17)
+        let dynamics = settings.preview(song, ids: [note.id])
+        XCTAssertNotEqual(dynamics.notes[0].velocity, note.velocity)
+        XCTAssertEqual(dynamics.notes[0].originalTick, 594)
+        XCTAssertEqual(dynamics.notes[0].originalPitch, 61)
+        settings.timing = 30
+        let preview = settings.preview(song, ids: [note.id])
+        XCTAssertNotEqual(preview.notes[0].startTick, 600)
+        XCTAssertNil(preview.notes[0].originalTick)
+        XCTAssertEqual(preview.notes[0].originalPitch, 61)
+        XCTAssertEqual(preview.notes[0].id, note.id)
+        XCTAssertEqual(workspace.composition, song)
+        XCTAssertFalse(manager.canUndo)
+        manager.beginUndoGrouping()
+        workspace.composition = preview
+        manager.endUndoGrouping()
+        manager.undo()
+        XCTAssertEqual(workspace.composition, song)
+        XCTAssertFalse(manager.canUndo)
+        manager.redo()
+        XCTAssertEqual(workspace.composition, preview)
+        XCTAssertFalse(manager.canRedo)
+    }
+
+    func testHumanizePartialLoopAndClippedRegionInExport() throws {
+        let piano = MIDINote(id: try XCTUnwrap(UUID(uuidString: "00000000-0000-0000-0000-000000000001")),
+                             pitch: 60, startTick: 600, durationTicks: 180, velocity: 78)
+        let guitar = MIDINote(id: try XCTUnwrap(UUID(uuidString: "00000000-0000-0000-0000-000000000002")),
+                              pitch: 60, startTick: 240, durationTicks: 80, velocity: 99)
+        let other = MIDINote(pitch: 65, startTick: 340, durationTicks: 105)
+        var song = MIDIComposition(bars: 1, notes: [piano])
+        let block = MIDIRegion(startTick: 480, durationTicks: 480)
+        song.current.regionLayout = [block]
+        song.current.setLoop(block.id, until: 1630, limit: 1)
+        song.tracks.append(MIDITrack(notes: [guitar, other],
+                                     regionLayout: [MIDIRegion(startTick: 240, durationTicks: 90),
+                                                    MIDIRegion(startTick: 340, durationTicks: 180)], program: 24))
+        let settings = MIDIHumanize(timing: 30, velocity: 20, length: 30, seed: 17)
+        let result = settings.preview(song, ids: [piano.id, guitar.id])
+        XCTAssertEqual(result.tracks.map(\.regions), song.tracks.map(\.regions))
+        XCTAssertEqual(result.tracks.map(\.id), song.tracks.map(\.id))
+        XCTAssertEqual(result.tracks.flatMap(\.notes).map(\.id), [piano.id, guitar.id, other.id])
+        XCTAssertEqual(result.tracks[1].notes[1], other)
+        XCTAssertEqual(result.tracks[1].notes[0].startTick, 240)
+        XCTAssertEqual(result.tracks[1].notes[0].durationTicks, 90)
+        let repeated = result.current.playbackNotes
+        XCTAssertEqual(repeated.count, 3)
+        let last = try XCTUnwrap(repeated.last)
+        XCTAssertEqual(last.startTick + last.durationTicks, 1630)
+        XCTAssertLessThan(last.durationTicks, result.notes[0].durationTicks)
+        let imported = try MIDIComposition.readMIDI(result.midiData())
+        XCTAssertEqual(imported.tracks.map(\.program), [0, 24])
+        for (rendered, expected) in zip(imported.tracks, result.tracks) {
+            let events = expected.playbackNotes
+            XCTAssertEqual(rendered.notes.map(\.startTick), events.map(\.startTick))
+            XCTAssertEqual(rendered.notes.map(\.durationTicks), events.map(\.durationTicks))
+            XCTAssertEqual(rendered.notes.map(\.pitch), events.map(\.pitch))
+            XCTAssertEqual(rendered.notes.map(\.velocity), events.map(\.velocity))
+        }
+    }
+}
+
+extension MIDIHumanizeTests {
+    func testAuditionCycleContainsBothVariationsAndIsolatesSelection() throws {
+        let a = MIDINote(pitch: 65, startTick: 480, durationTicks: 240)
+        let b = MIDINote(pitch: 69, startTick: 720, durationTicks: 240)
+        let hidden = MIDINote(pitch: 48, startTick: 1800, durationTicks: 60)
+        var song = MIDIComposition(notes: [a, hidden])
+        song.current.muted = true
+        song.tracks.append(MIDITrack(notes: [b], program: 24, volume: 0.6))
+        song.tracks.append(MIDITrack(notes: [MIDINote(pitch: 71, startTick: 0)], solo: true))
+        song.active = 2
+        var edited = song
+        edited.notes = []
+        edited.tracks[0].notes[0].startTick -= 10
+        edited.tracks[1].notes[0].durationTicks += 10
+        XCTAssertNil(MIDITransformLoop(original: song, preview: edited, ids: []))
+        let loop = try XCTUnwrap(MIDITransformLoop(original: song, preview: edited, ids: [a.id, b.id]))
+        XCTAssertEqual(loop.cycle, 0..<1440)
+        for mix in [loop.original, loop.preview] {
+            XCTAssertEqual(mix.tracks.map(\.program), [0, 24])
+            XCTAssertEqual(mix.audibleTracks.flatMap(\.notes).map(\.id), [a.id, b.id])
+            XCTAssertEqual(mix.active, 0)
+            XCTAssertEqual(mix.tracks[1].volume, 0.6)
+        }
+        XCTAssertEqual(loop.original.notes, [a])
+        XCTAssertEqual(loop.preview.notes, [edited.tracks[0].notes[0]])
+        XCTAssertTrue(song.current.solo)
+        XCTAssertTrue(song.tracks[0].muted)
+    }
+}
