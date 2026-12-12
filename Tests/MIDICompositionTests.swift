@@ -318,3 +318,46 @@ extension MIDICompositionTests {
         }
     }
 }
+
+extension MIDICompositionTests {
+    func testRegionSplitMoveCopyAndRoundTrip() throws {
+        let unit = MIDIComposition.ticksPerBar
+        var song = MIDIComposition(bars: 8, notes: [
+            MIDINote(pitch: 60, startTick: unit - 120, durationTicks: 360, velocity: 81),
+            MIDINote(pitch: 64, startTick: unit + 480)
+        ])
+        let right = try XCTUnwrap(song.current.splitRegion(at: 1))
+        XCTAssertEqual(song.current.regions.map(\.range), [0..<1, 1..<2])
+        XCTAssertEqual(song.notes.map(\.durationTicks), [120, 240, 480])
+        let before = song
+        XCTAssertNil(song.current.placeRegion(right, at: 0, copy: false, limit: 8))
+        XCTAssertEqual(song, before)
+        XCTAssertEqual(song.current.placeRegion(right, at: 3, copy: false, limit: 8), right)
+        let copy = try XCTUnwrap(song.current.placeRegion(right, at: 5, copy: true, limit: 8))
+        XCTAssertNotEqual(right, copy)
+        XCTAssertEqual(Set(song.notes.map(\.id)).count, 5)
+        song.current.resizeRegion(right, bars: 8, limit: 8)
+        XCTAssertEqual(song.current.regions.map(\.range), [0..<1, 3..<5, 5..<6])
+        XCTAssertEqual(try JSONDecoder().decode(MIDIComposition.self, from: JSONEncoder().encode(song)), song)
+        let midi = try MIDIComposition.readMIDI(song.midiData())
+        XCTAssertEqual(midi.notes.map(\.startTick), [unit - 120, unit*3, unit*3+480, unit*5, unit*5+480])
+        let section = try XCTUnwrap(song.excerpt(in: (unit*5)..<(unit*6)))
+        XCTAssertEqual(section.notes.map(\.startTick), [0, 480])
+        XCTAssertEqual(section.notes.map(\.velocity), [81, 96])
+        song.current.removeRegion(right)
+        XCTAssertEqual(song.notes.count, 3)
+        XCTAssertEqual(song.current.regions.map(\.range), [0..<1, 5..<6])
+    }
+
+    func testEmptyRegionsAndGapEdits() throws {
+        var track = MIDITrack()
+        track.removeRegion(track.id)
+        XCTAssertTrue(track.regions.isEmpty)
+        let empty = try XCTUnwrap(track.createRegion(2..<4, limit: 8))
+        XCTAssertNil(track.createRegion(3..<5, limit: 8))
+        track.notes.append(MIDINote(pitch: 64, startTick: 120))
+        XCTAssertEqual(track.regions.map(\.range), [0..<1, 2..<4])
+        track.removeRegion(empty)
+        XCTAssertEqual(track.notes.count, 1)
+    }
+}

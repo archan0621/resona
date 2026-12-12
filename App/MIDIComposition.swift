@@ -11,8 +11,11 @@ struct MIDINote: Codable, Equatable, Identifiable, Sendable {
 
 struct MIDITrack: Codable, Equatable, Identifiable, Sendable {
     var id = UUID()
-    var notes: [MIDINote] = []
+    var notes: [MIDINote] = [] {
+        didSet { reconcileRegions() }
+    }
     var regionBars: Int?
+    var regionLayout: [MIDIRegion]?
     var program: UInt8 = 0
     var drums = false
     var muted = false
@@ -48,7 +51,7 @@ struct MIDITrack: Codable, Equatable, Identifiable, Sendable {
         let end = notes.map { $0.startTick + $0.durationTicks }.max() ?? 0
         return max(1, (end + MIDIComposition.ticksPerBar - 1) / MIDIComposition.ticksPerBar)
     }
-    var length: Int { max(minimumBars, regionBars ?? 1) }
+    var length: Int { max(minimumBars, regions.last?.end ?? 1) }
 }
 
 struct MIDIComposition: Codable, Equatable, Sendable {
@@ -94,7 +97,9 @@ struct MIDIComposition: Codable, Equatable, Sendable {
         return tracks.filter { !$0.muted && (!soloing || $0.solo) && !$0.notes.isEmpty }
     }
     mutating func resizeRegion(to requestedBars: Int) {
-        current.regionBars = min(bars, max(current.minimumBars, requestedBars))
+        if let first = current.regions.first {
+            current.resizeRegion(first.id, bars: requestedBars, limit: bars)
+        }
     }
 
     var duration: TimeInterval {
@@ -603,6 +608,7 @@ extension MIDIComposition {
     mutating func duplicateTrack(_ index: Int) {
         var copy = tracks[index]
         copy.id = UUID()
+        copy.regionLayout = copy.regionLayout?.map { MIDIRegion(start: $0.start, bars: $0.bars) }
         copy.notes = copy.notes.map { note in
             var duplicate = note
             duplicate.id = UUID()
