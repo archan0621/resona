@@ -56,6 +56,8 @@ struct MIDITrack: Codable, Equatable, Identifiable, Sendable {
     var volume: Float = 1
     var pan: Float = 0
     var equalizer: ChannelEQ?
+    var sourceChannel: UInt8?
+    var controlEvents: [MIDIControlPoint]?
 
     static let voices: [(UInt8, String)] = [
         (0, "Grand Piano"), (4, "Electric Piano"), (19, "Church Organ"),
@@ -84,7 +86,7 @@ struct MIDITrack: Codable, Equatable, Identifiable, Sendable {
     }
 
     var minimumBars: Int {
-        let end = notes.map { $0.startTick + $0.durationTicks }.max() ?? 0
+        let end = max(notes.map { $0.startTick + $0.durationTicks }.max() ?? 0, controls.last?.tick ?? 0)
         return max(1, (end + MIDIComposition.ticksPerBar - 1) / MIDIComposition.ticksPerBar)
     }
     var length: Int { max(minimumBars, regions.last?.range.upperBound ?? 1) }

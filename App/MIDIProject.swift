@@ -8,7 +8,8 @@ struct MIDIProject: Codable, Equatable {
     let composition: MIDIComposition
 
     init(_ song: MIDIComposition) {
-        if !song.keyChanges.isEmpty { version = 7 }
+        if song.tracks.contains(where: { !$0.controls.isEmpty }) { version = 8 }
+        else if !song.keyChanges.isEmpty { version = 7 }
         else if song.tracks.contains(where: { $0.performance != nil }) { version = 6 }
         else if song.tracks.contains(where: { $0.accompaniment != nil }) { version = 5 }
         else { version = song.chords.isEmpty ? (song.stems.isEmpty ? 1 : 3) : 4 }
@@ -43,7 +44,9 @@ struct MIDIProject: Codable, Equatable {
         let linked = composition.tracks.contains { $0.accompaniment != nil }
         let linkedVersion = composition.tracks.contains { $0.performance != nil } ? 6 : 5
         let compatible = linked ? version == linkedVersion : (composition.chords.isEmpty ? legacy : version == 4)
-        guard composition.keyChanges.isEmpty ? compatible : version == 7 else { throw Failure.unsupported }
+        let hasControls = composition.tracks.contains { !$0.controls.isEmpty }
+        let earlier = composition.keyChanges.isEmpty ? compatible : version == 7
+        guard hasControls ? version == 8 : earlier else { throw Failure.unsupported }
         let song = composition
         guard song.outputEQ?.valid != false, (0...1).contains(song.outputVolume), (4...999).contains(song.bpm), (1...1024).contains(song.bars),
               Set(song.stems.map(\.id) + song.tracks.map(\.id)).count == song.stems.count + song.tracks.count,
@@ -55,7 +58,7 @@ struct MIDIProject: Codable, Equatable {
         let audioIDs = song.stems.flatMap { $0.regions.map(\.id) }
         guard Set(audioIDs).count == audioIDs.count else { throw Failure.invalid }
         for track in song.tracks {
-            guard track.performance?.valid(limit: end) != false,
+            guard track.validControls(limit: end), track.performance?.valid(limit: end) != false,
                   track.matchesAccompaniment(song.chords), track.equalizer?.valid != false, track.program < 128, (track.variation ?? 0) < 128, (0...1).contains(track.volume), (-1...1).contains(track.pan),
                   Set(track.notes.map(\.id)).count == track.notes.count else { throw Failure.invalid }
             for note in track.notes {

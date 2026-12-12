@@ -39,6 +39,7 @@
 		A10101010101010101010153 /* MIDINoteSplice.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010154 /* MIDINoteSplice.swift */; };
 		A10101010101010101010195 /* MIDIStepRhythm.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010196 /* MIDIStepRhythm.swift */; };
 		A10101010101010101010191 /* MIDIExpression.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010192 /* MIDIExpression.swift */; };
+		A101010101010101010101C1 /* MIDIControlPoint.swift in Sources */ = {isa = PBXBuildFile; fileRef = A101010101010101010101C2 /* MIDIControlPoint.swift */; };
 		A10101010101010101010187 /* MIDIKeybed.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010188 /* MIDIKeybed.swift */; };
 		A10101010101010101010183 /* MIDIPianoPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010184 /* MIDIPianoPanel.swift */; };
 		A10101010101010101010179 /* MIDITimeTransform.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010180 /* MIDITimeTransform.swift */; };
@@ -78,6 +79,7 @@
 		A10101010101010101010105 /* MIDICompositionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010106 /* MIDICompositionTests.swift */; };
 		A10101010101010101010197 /* MIDIStepRhythmTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010198 /* MIDIStepRhythmTests.swift */; };
 		A10101010101010101010193 /* MIDIExpressionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010194 /* MIDIExpressionTests.swift */; };
+		A101010101010101010101C3 /* MIDIControlPointTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A101010101010101010101C4 /* MIDIControlPointTests.swift */; };
 		A10101010101010101010189 /* MIDIKeybedTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010190 /* MIDIKeybedTests.swift */; };
 		A10101010101010101010181 /* MIDITimeTransformTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010182 /* MIDITimeTransformTests.swift */; };
 		A10101010101010101010177 /* MIDIVoicingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010178 /* MIDIVoicingTests.swift */; };
@@ -146,6 +148,7 @@
 		A10101010101010101010106 /* MIDICompositionTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDICompositionTests.swift; sourceTree = "<group>"; };
 		A10101010101010101010198 /* MIDIStepRhythmTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIStepRhythmTests.swift; sourceTree = "<group>"; };
 		A10101010101010101010194 /* MIDIExpressionTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIExpressionTests.swift; sourceTree = "<group>"; };
+		A101010101010101010101C4 /* MIDIControlPointTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIControlPointTests.swift; sourceTree = "<group>"; };
 		A10101010101010101010190 /* MIDIKeybedTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIKeybedTests.swift; sourceTree = "<group>"; };
 		A10101010101010101010182 /* MIDITimeTransformTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDITimeTransformTests.swift; sourceTree = "<group>"; };
 		A10101010101010101010178 /* MIDIVoicingTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIVoicingTests.swift; sourceTree = "<group>"; };
@@ -178,6 +181,7 @@
 		A10101010101010101010154 /* MIDINoteSplice.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDINoteSplice.swift; sourceTree = "<group>"; };
 		A10101010101010101010196 /* MIDIStepRhythm.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIStepRhythm.swift; sourceTree = "<group>"; };
 		A10101010101010101010192 /* MIDIExpression.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIExpression.swift; sourceTree = "<group>"; };
+		A101010101010101010101C2 /* MIDIControlPoint.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIControlPoint.swift; sourceTree = "<group>"; };
 		A10101010101010101010188 /* MIDIKeybed.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIKeybed.swift; sourceTree = "<group>"; };
 		A10101010101010101010184 /* MIDIPianoPanel.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIPianoPanel.swift; sourceTree = "<group>"; };
 		A10101010101010101010180 /* MIDITimeTransform.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDITimeTransform.swift; sourceTree = "<group>"; };
@@ -272,6 +276,7 @@
 				A10101010101010101010154 /* MIDINoteSplice.swift */,
 				A10101010101010101010196 /* MIDIStepRhythm.swift */,
 				A10101010101010101010192 /* MIDIExpression.swift */,
+				A101010101010101010101C2 /* MIDIControlPoint.swift */,
 				A10101010101010101010188 /* MIDIKeybed.swift */,
 				A10101010101010101010184 /* MIDIPianoPanel.swift */,
 				A10101010101010101010180 /* MIDITimeTransform.swift */,
@@ -323,6 +328,7 @@
 				A10101010101010101010106 /* MIDICompositionTests.swift */,
 				A10101010101010101010198 /* MIDIStepRhythmTests.swift */,
 				A10101010101010101010194 /* MIDIExpressionTests.swift */,
+				A101010101010101010101C4 /* MIDIControlPointTests.swift */,
 				A10101010101010101010190 /* MIDIKeybedTests.swift */,
 				A10101010101010101010182 /* MIDITimeTransformTests.swift */,
 				A10101010101010101010178 /* MIDIVoicingTests.swift */,
@@ -540,6 +546,7 @@
 				A10101010101010101010153 /* MIDINoteSplice.swift in Sources */,
 				A10101010101010101010195 /* MIDIStepRhythm.swift in Sources */,
 				A10101010101010101010191 /* MIDIExpression.swift in Sources */,
+				A101010101010101010101C1 /* MIDIControlPoint.swift in Sources */,
 				A10101010101010101010187 /* MIDIKeybed.swift in Sources */,
 				A10101010101010101010183 /* MIDIPianoPanel.swift in Sources */,
 				A10101010101010101010179 /* MIDITimeTransform.swift in Sources */,
@@ -604,6 +611,7 @@
 				A10101010101010101010105 /* MIDICompositionTests.swift in Sources */,
 				A10101010101010101010197 /* MIDIStepRhythmTests.swift in Sources */,
 				A10101010101010101010193 /* MIDIExpressionTests.swift in Sources */,
+				A101010101010101010101C3 /* MIDIControlPointTests.swift in Sources */,
 				A10101010101010101010189 /* MIDIKeybedTests.swift in Sources */,
 				A10101010101010101010181 /* MIDITimeTransformTests.swift in Sources */,
 				A10101010101010101010177 /* MIDIVoicingTests.swift in Sources */,
