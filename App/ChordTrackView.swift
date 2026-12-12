@@ -309,6 +309,84 @@ struct TempoTrackView: View {
     let step: Int
     let playhead: Int
     let editing: (Bool) -> Void
+    let operations: () -> Void
+
+    private struct CurveHandle {
+        let point: MIDITempoPoint
+        let center: CGPoint
+        let rise: Double
+        let width: Double
+        let fraction: Double
+
+        func curve(after delta: CGSize, fine: Bool) -> MIDITempoCurve {
+            let horizontal = -Double(delta.width) / max(20, width * 0.25)
+            let sensitivity = max(12, abs(rise) * fraction * (1 - fraction))
+            let vertical = Double(delta.height) / (rise > 0 ? sensitivity : -sensitivity)
+            let amount = abs(delta.width) > abs(delta.height) ? horizontal : vertical
+            let initial = point.curve ?? MIDITempoCurve()
+            let bend = initial.bend + amount * (fine ? 0.2 : 1)
+            return MIDITempoCurve(bend: min(1, max(-1, bend)), division: initial.division)
+        }
+    }
+
+    private struct Transition {
+        let point: MIDITempoPoint
+        let start: CGPoint
+        let end: CGPoint
+        var width: Double { end.x - start.x }
+        var rise: Double { end.y - start.y }
+
+        func position(_ u: Double, on curve: MIDITempoCurve) -> CGPoint {
+            CGPoint(x: start.x + width * u, y: start.y + rise * curve.fraction(u))
+        }
+
+        func contains(_ location: CGPoint) -> Bool {
+            guard let curve = point.curve, location.x > start.x, location.x < end.x else { return false }
+            let u = (location.x - start.x) / width
+            return abs(location.y - position(u, on: curve).y) <= 5
+        }
+
+        func append(to path: inout Path, visibleWidth: Double) {
+            guard let curve = point.curve else {
+                path.move(to: CGPoint(x: max(0, start.x), y: start.y))
+                path.addLine(to: CGPoint(x: min(visibleWidth, end.x), y: start.y))
+                if end.x <= visibleWidth { path.addLine(to: end) }
+                return
+            }
+            // Restrict the quadratic to its visible interval, retaining both endpoints'
+            // influence even when the entire viewport lies inside a single ramp.
+            let left = max(0, -start.x / width)
+            let right = min(1, (visibleWidth - start.x) / width)
+            let a = position(left, on: curve)
+            let b = position(right, on: curve)
+            let mid = position((left + right) / 2, on: curve)
+            let control = CGPoint(x: mid.x, y: 2 * mid.y - (a.y + b.y) / 2)
+            path.move(to: a)
+            path.addQuadCurve(to: b, control: control)
+        }
+
+        func handle(visibleWidth: Double) -> CurveHandle? {
+            guard rise != 0 else { return nil }
+            let center: CGPoint
+            let fraction: Double
+            if let curve = point.curve {
+                let left = max(9, Double(start.x) + 16)
+                let right = min(visibleWidth - 9, Double(end.x) - 16)
+                guard left <= right else { return nil }
+                let x = min(right, max(left, Double(start.x) + width / 2))
+                fraction = (x - start.x) / width
+                center = position(fraction, on: curve)
+            } else {
+                // Pull the corner handle away from a nearby tempo point so both remain usable.
+                guard end.x <= visibleWidth else { return nil }
+                let x = min(visibleWidth - 8, Double(end.x) - (abs(rise) < 17 ? 17 : 0))
+                guard x >= max(8, start.x + 16) else { return nil }
+                center = CGPoint(x: x, y: start.y)
+                fraction = 0.5
+            }
+            return CurveHandle(point: point, center: center, rise: rise, width: width, fraction: fraction)
+        }
+    }
 
     private struct Drag {
         let original: MIDIComposition
@@ -319,6 +397,7 @@ struct TempoTrackView: View {
         let copying: Bool
         let horizontal: Bool
         let fine: Bool
+        let curve: CurveHandle?
         var tick: Int
         var blocked = false
     }
@@ -355,12 +434,22 @@ struct TempoTrackView: View {
     var body: some View {
         let events = points
         let range = scale(for: events)
-        let current = drag?.tick ?? cursor
-        let tempo = events.last { $0.tick <= current }?.bpm ?? song.bpm
+        let source = drag?.preview ?? song
+        let current = drag?.curve == nil ? (drag?.tick ?? cursor) : cursor
+        let tempo = source.tempoMap.bpm(at: current)
         HStack(spacing: 0) {
             HStack(spacing: 7) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Label("Tempo", systemImage: "metronome").fontWeight(.semibold)
+                    Button(action: operations) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "metronome").foregroundStyle(tint)
+                            Text("Tempo").fontWeight(.semibold)
+                            Image(systemName: "chevron.down").font(.caption2)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .help("Tempo Operations…")
+                    .accessibilityLabel("Tempo Operations…")
                     Text("\(tempo) BPM").monospacedDigit().foregroundStyle(tint)
                 }
                 Spacer()
@@ -393,6 +482,14 @@ struct TempoTrackView: View {
 
     private func lane(_ events: [MIDITempoPoint], scale: ClosedRange<Int>) -> some View {
         let visible = events.filter { (0...view.width).contains(view.xForTick($0.tick)) }
+        let transitions = zip(events, events.dropFirst()).compactMap { (from, to) -> Transition? in
+            let left = view.xForTick(from.tick)
+            let right = view.xForTick(to.tick)
+            guard left < view.width, right >= 0, right > left else { return nil }
+            return Transition(point: to, start: CGPoint(x: left, y: y(from.bpm, in: scale)),
+                              end: CGPoint(x: right, y: y(to.bpm, in: scale)))
+        }
+        let nodes = transitions.compactMap { $0.handle(visibleWidth: view.width) }
         return ZStack(alignment: .topLeading) {
             Canvas { context, size in
                 var grid = Path()
@@ -406,28 +503,25 @@ struct TempoTrackView: View {
                     grid.addLine(to: CGPoint(x: size.width, y: line))
                 }
                 context.stroke(grid, with: .color(.white.opacity(0.10)), lineWidth: 1)
-                let first = events.last { view.xForTick($0.tick) <= 0 }?.bpm ?? song.bpm
-                var level = y(first, in: scale)
                 var curve = Path()
-                curve.move(to: CGPoint(x: 0, y: level))
-                for point in visible {
-                    let x = view.xForTick(point.tick)
-                    curve.addLine(to: CGPoint(x: x, y: level))
-                    level = y(point.bpm, in: scale)
-                    curve.addLine(to: CGPoint(x: x, y: level))
+                for segment in transitions { segment.append(to: &curve, visibleWidth: view.width) }
+                if let last = events.last, view.xForTick(last.tick) < view.width {
+                    let level = y(last.bpm, in: scale)
+                    curve.move(to: CGPoint(x: max(0, view.xForTick(last.tick)), y: level))
+                    curve.addLine(to: CGPoint(x: size.width, y: level))
                 }
-                curve.addLine(to: CGPoint(x: size.width, y: level))
                 context.stroke(curve, with: .color(tint), lineWidth: 1.5)
                 for (i, point) in visible.enumerated() {
                     let x = view.xForTick(point.tick)
                     let next = i + 1 < visible.count ? view.xForTick(visible[i + 1].tick) : view.width
                     let level = y(point.bpm, in: scale)
-                    if next - x > 35 {
+                    if next - x > 60 {
                         let label = Text("\(point.bpm)").font(.caption2.monospacedDigit()).foregroundColor(tint)
                         context.draw(label, at: CGPoint(x: x + 8, y: level + (level < 20 ? 11 : -10)), anchor: .leading)
                     }
                 }
             }
+            ForEach(nodes, id: \.point.tick) { node in curveHandle(node) }
             ForEach(visible, id: \.tick) { point in
                 handle(point, scale: scale)
             }
@@ -438,24 +532,38 @@ struct TempoTrackView: View {
         .background(tint.opacity(0.065))
         .clipped()
         .contentShape(Rectangle())
-        .gesture(laneGesture(visible, scale: scale))
+        .gesture(laneGesture(visible, nodes: nodes, segments: transitions, scale: scale))
         .help("Click to add a tempo point. Drag vertically for BPM or horizontally for time. Option-drag to copy.")
     }
 
-    private func laneGesture(_ visible: [MIDITempoPoint], scale: ClosedRange<Int>) -> some Gesture {
+    private func laneGesture(_ visible: [MIDITempoPoint], nodes: [CurveHandle],
+                             segments: [Transition], scale: ClosedRange<Int>) -> some Gesture {
+        func node(at position: CGPoint) -> CurveHandle? {
+            nodes.first { hypot($0.center.x - position.x, $0.center.y - position.y) <= 7 }
+        }
+        func select(_ location: CGPoint, double: Bool) {
+            if let handle = node(at: location) {
+                if double, handle.point.curve != nil { applyCurve(nil, at: handle.point.tick) }
+                return
+            }
+            let onCurve = segments.contains { $0.contains(location) }
+            tap(location, double: double, points: visible, scale: scale, onCurve: onCurve)
+        }
         let taps = SpatialTapGesture(count: 2).exclusively(before: SpatialTapGesture()).onEnded { action in
             switch action {
-            case .first(let value): tap(value.location, double: true, points: visible, scale: scale)
-            case .second(let value): tap(value.location, double: false, points: visible, scale: scale)
+            case .first(let value): select(value.location, double: true)
+            case .second(let value): select(value.location, double: false)
             }
         }
         let move = DragGesture(minimumDistance: 3).onChanged { value in
-            if drag == nil, let point = hit(value.startLocation, in: visible, scale: scale) {
+            if drag == nil {
+                let curve = node(at: value.startLocation)
+                guard let point = curve?.point ?? hit(value.startLocation, in: visible, scale: scale) else { return }
                 let modifiers = NSEvent.modifierFlags
                 let copy = modifiers.contains(.option)
                 let horizontal = copy || abs(value.translation.width) > abs(value.translation.height)
                 drag = Drag(original: song, preview: song, point: point, scale: scale, viewport: view, copying: copy,
-                            horizontal: horizontal, fine: modifiers.contains(.shift), tick: point.tick)
+                            horizontal: horizontal, fine: modifiers.contains(.shift), curve: curve, tick: point.tick)
                 editing(true)
             }
             updateDrag(value.translation)
@@ -463,11 +571,16 @@ struct TempoTrackView: View {
         return move.exclusively(before: taps)
     }
 
-    private func tap(_ location: CGPoint, double: Bool, points: [MIDITempoPoint], scale: ClosedRange<Int>) {
+    private func tap(_ location: CGPoint, double: Bool, points: [MIDITempoPoint],
+                     scale: ClosedRange<Int>, onCurve: Bool) {
         let tick = hit(location, in: points, scale: scale)?.tick ?? view.snappedTick(at: location.x, step: step)
         // A click near a handle may snap to its occupied tick. Keep the existing value intact.
         if tick == 0 || song.tempoEvents.contains(where: { $0.tick == tick }) {
             if double { beginEntry(at: tick) }
+            return
+        }
+        if onCurve {
+            commit { $0.insertTempoPoint(at: tick) }
             return
         }
         let fraction = (location.y - inset) / (height - 2 * inset)
@@ -476,7 +589,7 @@ struct TempoTrackView: View {
     }
 
     private func handle(_ point: MIDITempoPoint, scale: ClosedRange<Int>) -> some View {
-        let active = point.tick == drag?.tick
+        let active = point.tick == drag?.tick && drag?.curve == nil
         return Circle()
             .fill(active ? (drag?.blocked == true ? Color.red : .white) : tint)
             .overlay(Circle().stroke(Color(white: 0.12), lineWidth: 1))
@@ -484,6 +597,7 @@ struct TempoTrackView: View {
             .frame(width: 18, height: 18).contentShape(Rectangle())
             .contextMenu {
                 Button("Edit Tempo…") { beginEntry(at: point.tick) }
+                if point.tick > 0 { curveMenu(point) }
                 Button("Delete Tempo Point") { apply(nil, at: point.tick) }.disabled(point.tick == 0)
             }
             .accessibilityLabel("Tempo at \(song.meter.position(point.tick))")
@@ -491,6 +605,59 @@ struct TempoTrackView: View {
             .accessibilityAction { beginEntry(at: point.tick) }
             .help("\(point.bpm) BPM · \(song.meter.position(point.tick)) · Double-click to edit · ⌥ drag to copy · ⇧ drag for fine BPM")
             .position(x: view.xForTick(point.tick), y: y(point.bpm, in: scale))
+    }
+
+    private func curveHandle(_ node: CurveHandle) -> some View {
+        let active = node.point.tick == drag?.curve?.point.tick
+        let isStep = node.point.curve == nil
+        let color = active ? (drag?.blocked == true ? Color.red : .white) : tint
+        return RoundedRectangle(cornerRadius: 1)
+            .fill(isStep ? Color(white: 0.16) : color)
+            .overlay(RoundedRectangle(cornerRadius: 1).stroke(color, lineWidth: 1.5))
+            .frame(width: 6, height: 6)
+            .rotationEffect(.degrees(isStep ? 0 : 45))
+            .frame(width: 14, height: 14).contentShape(Rectangle())
+            .contextMenu { curveMenu(node.point) }
+            .accessibilityLabel("Tempo curve ending at \(song.meter.position(node.point.tick))")
+            .accessibilityValue(isStep ? "Step" : "Snap 1/\(node.point.curve?.division ?? 64)")
+            .help(isStep ? "Drag to create a tempo curve" : "Drag to shape · Double-click to remove · Right-click for curve snap")
+            .position(node.center)
+    }
+
+    @ViewBuilder
+    private func curveMenu(_ point: MIDITempoPoint) -> some View {
+        Menu("Tempo Curve") {
+            curveOption("Step", bend: nil, point: point)
+            curveOption("Linear", bend: 0, point: point)
+            curveOption("Early", bend: 1, point: point)
+            curveOption("Late", bend: -1, point: point)
+        }
+        Menu("Curve Snap") {
+            ForEach(MIDITempoCurve.divisions, id: \.self) { division in
+                Button {
+                    let curve = MIDITempoCurve(bend: point.curve?.bend ?? 0, division: division)
+                    applyCurve(curve, at: point.tick)
+                } label: {
+                    if point.curve?.division == division { Label("1/\(division)", systemImage: "checkmark") }
+                    else { Text("1/\(division)") }
+                }
+            }
+        }
+        .disabled(point.curve == nil)
+    }
+
+    private func curveOption(_ title: String, bend: Double?, point: MIDITempoPoint) -> some View {
+        Button {
+            let curve = bend.map { MIDITempoCurve(bend: $0, division: point.curve?.division ?? 64) }
+            applyCurve(curve, at: point.tick)
+        } label: {
+            if point.curve?.bend == bend { Label(title, systemImage: "checkmark") }
+            else { Text(title) }
+        }
+    }
+
+    private func applyCurve(_ curve: MIDITempoCurve?, at tick: Int) {
+        commit { $0.setTempoCurve(curve, at: tick) }
     }
 
     private func hit(_ location: CGPoint, in points: [MIDITempoPoint],
@@ -505,6 +672,13 @@ struct TempoTrackView: View {
     private func updateDrag(_ delta: CGSize) {
         guard var state = drag else { return }
         let original = state.point
+        if let node = state.curve {
+            var preview = state.original
+            state.blocked = !preview.setTempoCurve(node.curve(after: delta, fine: state.fine), at: original.tick)
+            state.preview = preview
+            drag = state
+            return
+        }
         var tick = original.tick
         if state.horizontal, tick > 0 || state.copying {
             let x = state.viewport.xForTick(tick) + delta.width
@@ -559,8 +733,13 @@ struct TempoTrackView: View {
     }
 
     private func apply(_ value: Int?, at tick: Int) {
+        commit { $0.setTempo(value, at: tick) }
+    }
+
+    private func commit(_ change: (inout MIDIComposition) -> Bool) {
         var next = song
-        guard next.setTempo(value, at: tick) else { rejected = true; return }
+        guard change(&next) else { rejected = true; return }
+        guard next != song else { return }
         editing(true)
         song = next
         editing(false)
