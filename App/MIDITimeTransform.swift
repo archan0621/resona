@@ -166,12 +166,16 @@ struct MIDITimeTransformView: View {
                 let scale = size.width / Double(span)
                 let half = size.height / 2
                 let row = (half - 8) / Double(high - low + 1)
-                let beat = song.meter.beatTicks
-                let spacing = beat * max(1, (span + 16 * beat - 1) / (16 * beat))
-                let first = (spacing - start % spacing) % spacing
-                for tick in stride(from: first, through: span, by: spacing) {
-                    context.fill(Path(CGRect(x: Double(tick) * scale, y: 0, width: 1, height: size.height)),
+                let meter = song.meter
+                let first = meter.beat(at: start)
+                let last = meter.beat(at: start + span)
+                let spacing = max(1, (last - first + 15) / 16)
+                for beat in stride(from: first, through: last, by: spacing) {
+                    let tick = meter.tick(atBeat: beat)
+                    guard tick >= start else { continue }
+                    context.fill(Path(CGRect(x: Double(tick - start) * scale, y: 0, width: 1, height: size.height)),
                                  with: .color(.gray.opacity(0.24)))
+                    earliest = tick + spacing
                 }
                 context.fill(Path(CGRect(x: 0, y: half, width: size.width, height: 1)), with: .color(.gray.opacity(0.4)))
                 for (index, notes) in [before, after].enumerated() {

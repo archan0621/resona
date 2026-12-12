@@ -57,10 +57,11 @@ struct TimeQuantizer {
     func nearest(_ tick: Int, within bounds: ClosedRange<Int>, meter: MIDIMeter = .common) -> Int {
         guard step > 0, step <= MIDIComposition.ticksPerBeat * 4 else { return tick }
         // Restart swing at each downbeat. A partial pair ends on the next bar line.
-        let barStart = tick - tick % meter.barTicks
+        let bar = meter.range(ofBar: meter.bar(at: tick))
+        let barStart = bar.lowerBound
         let pair = 2 * step
         let start = barStart + (tick - barStart) / pair * pair
-        let end = min(start + pair, barStart + meter.barTicks)
+        let end = min(start + pair, bar.upperBound)
         let offbeat = Int((Double(pair * min(75, max(0, swing))) / 100).rounded())
         let candidates = [start, min(start + offbeat, end), end].filter(bounds.contains)
         guard let target = candidates.min(by: {

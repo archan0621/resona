@@ -139,13 +139,13 @@ extension MIDIComposition {
     mutating func insertFlashback(_ passes: [[MIDINote]], controls: [[MIDIControlPoint]] = []) -> UUID? {
         guard !passes.isEmpty, tracks.count + passes.count < 65535,
               controls.isEmpty || controls.count == passes.count else { return nil }
-        let unit = meter.barTicks
+        let limit = meter.tick(atBar: 1024)
         let source = current
         var additions = [MIDITrack]()
         var latest: UUID?
         for (index, notes) in passes.enumerated() {
             guard let start = notes.map(\.startTick).min(), start >= 0,
-                  let end = notes.map({ $0.startTick + $0.durationTicks }).max(), end <= 1024 * unit else { return nil }
+                  let end = notes.map({ $0.startTick + $0.durationTicks }).max(), end <= limit else { return nil }
             let span = start..<end
             let reuse = passes.count == 1 && source.accompaniment == nil && source.canCreateRegion(ticks: span, limit: 1024)
             var part = source

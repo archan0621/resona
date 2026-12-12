@@ -1066,3 +1066,34 @@ extension ArrangementMeterTests {
         XCTAssertEqual(song.bars, 5)
     }
 }
+
+extension ArrangementMeterTests {
+    func testBrushAndQuantizationResetAtShortenedDownbeatInEitherDirection() throws {
+        let timing = TimeQuantizer(step: 480)
+        XCTAssertEqual(timing.nearest(2980, within: 0...5399, meter: changingMeter), 3000)
+        XCTAssertEqual(timing.nearest(3010, within: 0...5399, meter: changingMeter), 3000)
+        for reverse in [false, true] {
+            var song = MIDIComposition(bars: 4, meter: changingMeter)
+            var brush = try XCTUnwrap(MIDIBrush(song, scope: .track, tick: reverse ? 3500 : 1440,
+                                               pitch: 60, timing: timing, scale: nil, pattern: nil))
+            let painted = brush.paint(&song, tick: reverse ? 1440 : 3500, pitch: 60, shift: false)
+            let ordered = painted.sorted { $0.startTick < $1.startTick }
+            XCTAssertEqual(ordered.map(\.startTick), [1440, 1920, 2400, 2880, 3000, 3480])
+            XCTAssertEqual(ordered.map(\.durationTicks), [480, 480, 480, 120, 480, 480])
+        }
+    }
+
+    func testStepTiePasteAndFlashbackUseChangingMeterProjectLimit() throws {
+        var song = MIDIComposition(bars: 3, meter: changingMeter)
+        let ids = try XCTUnwrap(song.insertStep([60: 84], at: 4080, length: 120))
+        XCTAssertEqual(song.bars, 4)
+        XCTAssertNotNil(song.tieStep(at: 4200, length: 240, previousIDs: ids))
+        let phrase = try XCTUnwrap(MIDIPhrase(song.current, ids: ids, time: nil))
+        let end = changingMeter.tick(atBar: 1024)
+        XCTAssertNil(song.paste(phrase, at: end - 359))
+        XCTAssertNil(song.insertStep([65: 64], at: end - 119, length: 120))
+        XCTAssertNil(song.insertFlashback([[MIDINote(pitch: 72, startTick: end - 59, durationTicks: 60)]]))
+        XCTAssertNotNil(song.paste(phrase, at: end - 360))
+        XCTAssertEqual(song.bars, 1024)
+    }
+}

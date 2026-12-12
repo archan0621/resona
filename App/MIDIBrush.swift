@@ -5,14 +5,43 @@ import Foundation
 private struct BrushGrid {
     let meter: MIDIMeter
     let step: Int
-    private var cellsPerBar: Int { (meter.barTicks - 1) / step + 1 }
+    // Prefix counts cover only bars before the final signature change. The
+    // constant tail also supports pattern gates extending beyond the project.
+    private let starts: [Int]
+    private let tailCount: Int
+
+    init(meter: MIDIMeter, step: Int) {
+        self.meter = meter
+        self.step = step
+        let tail = meter.changes.last?.tick ?? 0
+        var offsets = [0]
+        for bar in 0..<meter.bar(at: tail) {
+            let cells = (meter.range(ofBar: bar).count - 1) / step + 1
+            offsets.append(offsets[bar] + cells)
+        }
+        starts = offsets
+        tailCount = (meter.at(tail).barTicks - 1) / step + 1
+    }
+
+    private func firstCell(_ bar: Int) -> Int {
+        let last = starts.count - 1
+        return bar < last ? starts[bar] : starts[last] + (bar - last) * tailCount
+    }
 
     func index(at tick: Int) -> Int {
-        (tick / meter.barTicks) * cellsPerBar + (tick % meter.barTicks) / step
+        let bar = meter.bar(at: tick)
+        return firstCell(bar) + (tick - meter.tick(atBar: bar)) / step
     }
 
     func cell(_ index: Int) -> Range<Int> {
-        let start = index / cellsPerBar * meter.barTicks + index % cellsPerBar * step
+        var bar = 0
+        var high = starts.count
+        while high - bar > 1 {
+            let mid = (bar + high) / 2
+            if starts[mid] <= index { bar = mid } else { high = mid }
+        }
+        if bar == starts.count - 1 { bar += (index - starts[bar]) / tailCount }
+        let start = meter.tick(atBar: bar) + (index - firstCell(bar)) * step
         return meter.cell(at: start, step: step)
     }
 

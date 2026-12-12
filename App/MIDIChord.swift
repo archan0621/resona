@@ -191,14 +191,14 @@ extension MIDIComposition {
     /// Commit the entire voicing or leave the song unchanged. An empty step is a rest.
     mutating func insertStep(_ velocities: [Int: Int], at tick: Int, length: Int,
                              duration: Int? = nil) -> Set<UUID>? {
-        let unit = meter.barTicks
+        let limit = meter.tick(atBar: 1024)
         let sounding = duration ?? length
         guard (1...Self.maximumStepLength).contains(length), (1...length).contains(sounding),
-              (0...(unit * 1024 - length)).contains(tick),
+              (0...(limit - length)).contains(tick),
               velocities.allSatisfy({ (0...127).contains($0.key) && (1...127).contains($0.value) }) else { return nil }
         let next = tick + length
         guard !velocities.isEmpty else {
-            bars = max(bars, min(1024, next / unit + 1))
+            bars = max(bars, min(1024, meter.bar(at: next) + 1))
             return []
         }
         var track = current
@@ -213,15 +213,15 @@ extension MIDIComposition {
         }
         track.notes = (track.notes + added).sorted { $0.startTick < $1.startTick }
         current = track
-        bars = max(bars, min(1024, next / unit + 1))
+        bars = max(bars, min(1024, meter.bar(at: next) + 1))
         return Set(added.map(\.id))
     }
 
     /// A selected gated step can bridge its release gap. Without selection,
     /// only attacks ending exactly at the cursor qualify.
     mutating func tieStep(at tick: Int, length: Int, previousIDs: Set<UUID> = []) -> Set<UUID>? {
-        let unit = meter.barTicks
-        guard (1...Self.maximumStepLength).contains(length), (1...(unit * 1024 - length)).contains(tick) else { return nil }
+        let limit = meter.tick(atBar: 1024)
+        guard (1...Self.maximumStepLength).contains(length), (1...(limit - length)).contains(tick) else { return nil }
         let end = tick + length
         var track = current
         track.prepareStep(in: (tick - 1)..<end)
@@ -248,7 +248,7 @@ extension MIDIComposition {
         }
         track.notes = events
         current = track
-        bars = max(bars, min(1024, end / unit + 1))
+        bars = max(bars, min(1024, meter.bar(at: end) + 1))
         return ids
     }
 }
