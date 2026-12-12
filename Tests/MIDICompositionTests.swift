@@ -1867,6 +1867,26 @@ extension MIDICompositionTests {
         XCTAssertLessThan(error, 0.00001)
     }
 
+    func testBounceSizeLimitUsesWrittenFramesAndSampleFormat() throws {
+        let long = MIDIComposition(bpm: 12, bars: 1024)
+        XCTAssertThrowsError(try MIDITransport.bounceFrameCount(long, range: nil, tail: false))
+        let lastBeat = (long.endTick - 480)..<long.endTick
+        XCTAssertEqual(try MIDITransport.bounceFrameCount(long, range: lastBeat, tail: false,
+                                                           floatingPoint: true), 220_500)
+
+        // This duration fits as 24-bit PCM but overflows RIFF as 32-bit float.
+        let song = MIDIComposition(bpm: 16, bars: 1024)
+        XCTAssertEqual(try MIDITransport.bounceFrameCount(song, range: nil, tail: false), 677_376_000)
+        XCTAssertThrowsError(try MIDITransport.bounceFrameCount(song, range: nil, tail: false,
+                                                              floatingPoint: true))
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        XCTAssertThrowsError(try MIDITransport.renderWAV(song, to: url, tail: false, floatingPoint: true)) {
+            XCTAssertEqual($0 as? MIDIComposerError, .bounceTooLarge)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+    }
+
     func testInvalidBounceRangesFailBeforeCreatingOutput() {
         let song = MIDIComposition(bars: 1)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")

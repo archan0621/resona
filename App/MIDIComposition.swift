@@ -530,12 +530,14 @@ enum MIDIComposerError: LocalizedError {
     case soundBankMissing
     case renderingFailed
     case invalidBounceRange
+    case bounceTooLarge
 
     var errorDescription: String? {
         switch self {
         case .soundBankMissing: "The macOS instrument sound bank is unavailable."
         case .renderingFailed: "The audio engine could not render the MIDI composition."
         case .invalidBounceRange: "Choose a nonempty range inside the project."
+        case .bounceTooLarge: "This export exceeds the 4 GiB WAV size limit. Choose a shorter range."
         }
     }
 }
@@ -1168,7 +1170,7 @@ final class MIDITransport: ObservableObject {
     }
 
     nonisolated private static func bounceFrames(_ composition: MIDIComposition, range: Range<Int>?,
-                                                tail: Bool) throws -> Range<Int64> {
+                                                tail: Bool, floatingPoint: Bool) throws -> Range<Int64> {
         guard (1...1024).contains(composition.bars) else { throw MIDIComposerError.invalidBounceRange }
         let project = 0..<composition.endTick
         let ticks = range ?? project
@@ -1180,18 +1182,24 @@ final class MIDITransport: ObservableObject {
         let start = grid.frame(at: ticks.lowerBound)
         let end = grid.frame(at: ticks.upperBound)
         guard start < end else { throw MIDIComposerError.invalidBounceRange }
-        return start..<(end + (tail && ticks == project ? 44_100 : 0))
+        let stop = end + (tail && ticks == project ? 44_100 : 0)
+        // Classic RIFF uses a 32-bit size. Reserve space for the format and metadata chunks.
+        let bytesPerFrame: Int64 = floatingPoint ? 8 : 6
+        guard stop - start <= (Int64(UInt32.max) - 4096) / bytesPerFrame else {
+            throw MIDIComposerError.bounceTooLarge
+        }
+        return start..<stop
     }
 
     nonisolated static func bounceFrameCount(_ composition: MIDIComposition, range: Range<Int>?,
-                                            tail: Bool) throws -> Int64 {
-        let frames = try bounceFrames(composition, range: range, tail: tail)
+                                            tail: Bool, floatingPoint: Bool = false) throws -> Int64 {
+        let frames = try bounceFrames(composition, range: range, tail: tail, floatingPoint: floatingPoint)
         return frames.upperBound - frames.lowerBound
     }
 
     nonisolated static func renderWAV(_ composition: MIDIComposition, to url: URL, range: Range<Int>? = nil,
                                      tail: Bool = true, floatingPoint: Bool = false) throws {
-        let frames = try bounceFrames(composition, range: range, tail: tail)
+        let frames = try bounceFrames(composition, range: range, tail: tail, floatingPoint: floatingPoint)
         try Task.checkCancellation()
         let channels = MixerLevels(offline: true)
         let (engine, sequencer, _) = try makeGraph(composition, levels: channels)
