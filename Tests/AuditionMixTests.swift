@@ -445,6 +445,12 @@ final class ArrangementMeterTests: XCTestCase {
         XCTAssertEqual(odd.selection(from: 600, to: 600, step: 480), 2160..<2400)
     }
 
+    func testStemMoveRejectsRegionLongerThanAvailableBars() {
+        let region = AudioRegion(startTick: 0, firstFrame: 0, endFrame: 1920)
+        XCTAssertEqual(region.edited(.move, by: 1, scale: 1, frames: 1920, bars: 1,
+                                     minimum: 120, meter: MIDIMeter(3, 4)), region)
+    }
+
     func testStemBoundsFollowMeterWithoutChangingSourceSpeed() throws {
         let meter = MIDIMeter(3, 4)
         var song = MIDIComposition(bpm: 120, bars: 1, meter: meter)

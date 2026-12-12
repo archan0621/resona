@@ -170,6 +170,7 @@ struct AudioRegion: Codable, Equatable, Identifiable, Sendable {
         let keep = min(duration, max(1, minimum))
         switch edit {
         case .move:
+            guard duration <= limit else { return self }
             result.startTick = min(limit - duration, max(0, startTick + delta))
         case .left:
             let available = Int((Double(firstFrame) / scale).rounded())
