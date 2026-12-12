@@ -69,6 +69,7 @@ struct MIDIEditorView: View {
     @State private var showsLibrary = false
     @State private var showsMixer = false
     @State private var editingMixer = false
+    @State private var eqTarget: EQTarget?
     @State private var showsInspector = true
     @State private var isFocused = false
     @State private var beatWidth = 36.0
@@ -166,6 +167,7 @@ struct MIDIEditorView: View {
     }
 
     private func loadProject(_ song: MIDIComposition) {
+        eqTarget = nil
         transport.stop()
         cycle = nil
         showsLivePiano = false
@@ -316,7 +318,7 @@ struct MIDIEditorView: View {
                     VSplitView {
                         trackArea.frame(minHeight: showsLivePiano ? 114 : 130,
                                         idealHeight: 180, maxHeight: .infinity)
-                        lowerPane.frame(minHeight: showsMixer ? (showsLivePiano ? 240 : 310) : (showsLivePiano ? 160 : 260))
+                        lowerPane.frame(minHeight: showsMixer ? (showsLivePiano ? 270 : 330) : (showsLivePiano ? 160 : 260))
                     }
                     .disabled(take != nil)
                 }
@@ -337,6 +339,14 @@ struct MIDIEditorView: View {
         .background(surface)
         .foregroundStyle(.white)
         .frame(minWidth: showsLibrary ? 960 : 740, minHeight: 520)
+        .overlay {
+            if let eqTarget, let title = eqTarget.title(in: composition) {
+                ChannelEQEditor(title: title, eq: eqTarget.binding(in: $workspace.composition),
+                                editing: editMixer) { self.eqTarget = nil }
+                    .id(eqTarget).disabled(take != nil)
+            }
+        }
+        .onChange(of: showsMixer) { if !showsMixer { eqTarget = nil } }
         .disabled(readingAudio)
         .overlay {
             if readingAudio {
@@ -381,6 +391,7 @@ struct MIDIEditorView: View {
         .onChange(of: selectedTime) { _, time in if time != nil { audioSelection = nil } }
         .onChange(of: selectedRegions) { _, ids in if !ids.isEmpty { audioSelection = nil } }
         .onExitCommand {
+            if eqTarget != nil { eqTarget = nil; return }
             audioSelection = nil
             selectedNotes.removeAll()
             selectedTime = nil
@@ -407,13 +418,16 @@ struct MIDIEditorView: View {
         }
     }
 
+    private func editMixer(_ started: Bool) {
+        editingMixer = started
+        workspace.editing(started)
+        if !started { checkpoint() }
+    }
+
     @ViewBuilder private var lowerPane: some View {
         if showsMixer {
-            MixerView(song: $workspace.composition, transport: transport, piano: piano, preview: preview.player, editing: { started in
-                editingMixer = started
-                workspace.editing(started)
-                if !started { checkpoint() }
-            }, activate: activate) { showsMixer = false }
+            MixerView(song: $workspace.composition, transport: transport, piano: piano, preview: preview.player,
+                      editing: editMixer, activate: activate, openEQ: { eqTarget = $0 }) { showsMixer = false }
         } else {
             editorArea
         }

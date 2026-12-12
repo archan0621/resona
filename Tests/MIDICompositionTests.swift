@@ -1,4 +1,5 @@
 import AVFoundation
+import SwiftUI
 import XCTest
 @testable import Resona
 
@@ -1573,5 +1574,35 @@ extension MIDICompositionTests {
         player.levels.update()
         XCTAssertGreaterThan(attenuated, 0.0001)
         XCTAssertEqual(20 * log10(attenuated / player.levels.master.left), -12, accuracy: 1)
+    }
+}
+
+extension MIDICompositionTests {
+    @MainActor
+    func testEQEditorBindingFollowsTrackIdentityAndResetsOnlyItsTarget() throws {
+        let source = try writeStem()
+        defer { try? FileManager.default.removeItem(at: source) }
+        var initial = MIDIComposition()
+        initial.tracks.append(MIDITrack(program: 24))
+        try initial.addStems([AudioStem.read(source, at: 0)])
+        let workspace = MIDIWorkspace(initial)
+        let binding = Binding(get: { workspace.composition }, set: { workspace.composition = $0 })
+        let guitar = EQTarget.track(initial.tracks[1].id).binding(in: binding)
+        let audio = EQTarget.track(initial.stems[0].id).binding(in: binding)
+        let stereo = EQTarget.output.binding(in: binding)
+        workspace.composition.tracks.swapAt(0, 1)
+        guitar.wrappedValue.bands[1].gain = 3
+        audio.wrappedValue.bands[0].enabled = true
+        stereo.wrappedValue.gain = -2
+        XCTAssertEqual(workspace.composition.tracks[0].equalizer?.bands[1].gain, 3)
+        XCTAssertNil(workspace.composition.tracks[1].equalizer)
+        XCTAssertEqual(workspace.composition.stems[0].equalizer?.bands[0].enabled, true)
+        XCTAssertEqual(workspace.composition.outputEQ?.gain, -2)
+        guitar.wrappedValue = ChannelEQ()
+        XCTAssertNil(workspace.composition.tracks[0].equalizer)
+        workspace.composition.stems.removeAll()
+        audio.wrappedValue.gain = 5
+        XCTAssertTrue(workspace.composition.stems.isEmpty)
+        XCTAssertEqual(stereo.wrappedValue.gain, -2)
     }
 }

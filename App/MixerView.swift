@@ -10,6 +10,7 @@ struct MixerView: View {
     @State private var output = StereoPeak()
     let editing: (Bool) -> Void
     let activate: (Int) -> Void
+    let openEQ: (EQTarget) -> Void
     let close: () -> Void
     @State private var filter = Filter.all
     @State private var audioFocus: UUID?
@@ -53,6 +54,7 @@ struct MixerView: View {
                                 let index = song.tracks.firstIndex { $0.id == part.id } ?? 0
                                 MixerStrip(title: part.title, number: index + 1, icon: "pianokeys", color: .mint,
                                            active: audioFocus == nil && song.active == index,
+                                           eq: $part.equalizer, openEQ: { openEQ(.track(part.id)) },
                                            volume: $part.volume, pan: $part.pan, muted: $part.muted, solo: $part.solo,
                                            peak: combinedPeak(part.id), editing: editing) {
                                     audioFocus = nil
@@ -65,6 +67,7 @@ struct MixerView: View {
                                 let index = song.stems.firstIndex { $0.id == stem.id } ?? 0
                                 MixerStrip(title: stem.name, number: song.tracks.count + index + 1, icon: "waveform",
                                            color: .cyan, active: audioFocus == stem.id,
+                                           eq: $stem.equalizer, openEQ: { openEQ(.track(stem.id)) },
                                            volume: $stem.volume, pan: $stem.pan, muted: $stem.muted, solo: $stem.solo,
                                            peak: transport.levels.tracks[stem.id] ?? StereoPeak(), editing: editing) {
                                     audioFocus = stem.id
@@ -78,6 +81,7 @@ struct MixerView: View {
                 }
                 Divider()
                 MixerStrip(title: "Stereo Out", number: nil, icon: "speaker.wave.2.fill", color: .orange, active: false,
+                           eq: $song.outputEQ, openEQ: { openEQ(.output) },
                            volume: $song.outputVolume, pan: nil, muted: nil, solo: nil,
                            peak: combinedPeak(nil), editing: editing, select: {})
             }
@@ -106,6 +110,8 @@ private struct MixerStrip: View {
     let icon: String
     let color: Color
     let active: Bool
+    @Binding var eq: ChannelEQ?
+    let openEQ: () -> Void
     @Binding var volume: Float
     let pan: Binding<Float>?
     let muted: Binding<Bool>?
@@ -126,6 +132,7 @@ private struct MixerStrip: View {
             }
             .frame(maxWidth: .infinity).frame(height: 17)
             .background(.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 4))
+            ChannelEQSlot(title: title, value: $eq, open: openEQ)
             Group {
                 if let pan { knob(pan) }
                 else { Image(systemName: "hifispeaker.2.fill").font(.title3).foregroundStyle(.secondary) }
