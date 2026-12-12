@@ -211,3 +211,67 @@ final class ComparisonTests: XCTestCase {
         return url
     }
 }
+
+extension ComparisonTests {
+    @MainActor
+    func testWaveformKeepsBothChannelsAndFinalPartialBlock() async throws {
+        let frames = 48001
+        let source = try fixture(duration: Double(frames) / 48000) { time in
+            let frame = Int((time * 48000).rounded())
+            if frame == 32768 { return (0.625, -0.625) }
+            if frame == frames - 1 { return (0, -0.875) }
+            return (0, 0)
+        }
+        let data = try await MasterWaveformData.load(url: source)
+        XCTAssertEqual(data.duration, Double(frames) / 48000, accuracy: 1e-9)
+        XCTAssertEqual(data.focus, 0..<data.duration)
+        XCTAssertEqual(data.peak, 0.875)
+        XCTAssertEqual(data.peaks.filter { $0 > 0 }, [0.625, 0.875])
+        XCTAssertEqual(data.peaks.last, 0.875)
+        XCTAssertLessThanOrEqual(data.peaks.count, 8192)
+    }
+
+    @MainActor
+    func testWaveformFocusPrefersSustainedMusicOverIsolatedLouderAttack() async throws {
+        let source = try fixture(rate: 44100, duration: 34) { time in
+            if time < 0.01 { return (1, 1) }
+            if (15..<27).contains(time) {
+                let value = Float(0.25 * sin(time * 440 * 2 * .pi))
+                return (value, -value)
+            }
+            return (0.001, 0.001)
+        }
+        let data = try await MasterWaveformData.load(url: source)
+        XCTAssertEqual(data.peak, 1)
+        XCTAssertEqual(data.focus.lowerBound, 15, accuracy: 0.25)
+        XCTAssertEqual(data.focus.upperBound, 27, accuracy: 0.25)
+        XCTAssertLessThanOrEqual(data.peaks.count, 8192)
+    }
+
+    @MainActor
+    func testWaveformSilenceAndSubQuarterSecondClipHaveValidFocus() async throws {
+        let silence = try fixture(rate: 16000, duration: 19) { _ in (0, 0) }
+        let quiet = try await MasterWaveformData.load(url: silence)
+        XCTAssertEqual(quiet.peak, 0)
+        XCTAssertTrue(quiet.peaks.allSatisfy { $0 == 0 })
+        XCTAssertEqual(quiet.focus, 0..<12)
+        let short = try fixture(rate: 48000, duration: 0.01) { _ in (-0.5, 0) }
+        let clip = try await MasterWaveformData.load(url: short)
+        XCTAssertEqual(clip.peak, 0.5)
+        XCTAssertEqual(clip.peaks.count, 480)
+        XCTAssertEqual(clip.focus, 0..<0.01)
+    }
+
+    func testWaveformLoopDragClampsToFileAndKeepsOppositeEdgeFixed() {
+        func drag(_ a: Double, _ b: Double, loop: Range<Double>? = nil) -> Range<Double> {
+            MasterWaveform.loopRange(start: a, end: b, width: 1000, duration: 10, current: loop)
+        }
+        XCTAssertEqual(drag(700, 200), 2..<7)
+        XCTAssertEqual(drag(-10, 1200), 0..<10)
+        XCTAssertEqual(drag(997, 1001), 9.75..<10)
+        XCTAssertEqual(drag(700, 695), 6.75..<7)
+        XCTAssertEqual(drag(199, 800, loop: 2..<7), 6.75..<7)
+        XCTAssertEqual(drag(702, 100, loop: 2..<7), 2..<2.25)
+        XCTAssertEqual(MasterWaveform.loopRange(start: 42, end: 45, width: 100, duration: 0.08, current: nil), 0..<0.08)
+    }
+}
