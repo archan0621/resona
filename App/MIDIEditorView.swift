@@ -326,7 +326,7 @@ struct MIDIEditorView: View {
                 zoomRecall = nil
             }
             if !transport.isPlaying && composition.keyChanges.isEmpty && composition.chords.isEmpty && composition.stems.isEmpty &&
-                composition.tracks.count == 1 && composition.notes.isEmpty {
+                composition.tracks.count == 1 && composition.notes.isEmpty && composition.current.controls.isEmpty {
                 flashbacks.removeAll()
                 composition = imported
                 activate(0)
@@ -580,7 +580,7 @@ struct MIDIEditorView: View {
                 Spacer(minLength: 0)
                 Menu {
                     Button("MIDI File…") { exportMIDI(composition, filename: "Resona MIDI") }
-                        .disabled(composition.tracks.allSatisfy { $0.notes.isEmpty })
+                        .disabled(composition.tracks.allSatisfy { $0.notes.isEmpty && $0.controls.isEmpty })
                     if !selectedNotes.isEmpty {
                         Button("Selected Notes as MIDI…", action: exportSelectedNotes)
                     }
@@ -593,7 +593,9 @@ struct MIDIEditorView: View {
                 .help("Export MIDI or WAV")
                 .menuIndicator(.hidden)
                 .fixedSize()
-                .disabled(take != nil || (composition.stems.isEmpty && composition.tracks.allSatisfy { $0.notes.isEmpty }) || rendering)
+                .disabled(take != nil || (composition.stems.isEmpty && composition.tracks.allSatisfy {
+                    $0.notes.isEmpty && $0.controls.isEmpty
+                }) || rendering)
                 Button {
                     if showsLivePiano { closeKeyboard() } else { showsLivePiano = true }
                 } label: { Image(systemName: "pianokeys") }
@@ -1607,7 +1609,7 @@ struct MIDIEditorView: View {
                     exportMIDI(excerpt, filename: "Resona MIDI Regions", endTick: group.ticks.count)
                 }
             }
-            .disabled(rendering || group.lanes.allSatisfy { $0.notes.isEmpty })
+            .disabled(rendering || !group.hasMIDIContent)
             Divider()
             Button("Delete Selected Regions", role: .destructive, action: deleteSelected)
         } else {
@@ -1674,7 +1676,8 @@ struct MIDIEditorView: View {
                 exportMIDI(excerpt, filename: "Resona MIDI Region", endTick: region.durationTicks)
             }
         }
-        .disabled(rendering || !part.notes.contains { region.ticks.contains($0.startTick) })
+        .disabled(rendering || (!part.notes.contains { region.ticks.contains($0.startTick) } &&
+                                !part.controls.contains { region.ticks.contains($0.tick) }))
         timeActions(track)
         Divider()
         Button("Delete Region", role: .destructive) {

@@ -188,3 +188,51 @@ extension MIDIExpressionTests {
         XCTAssertEqual(imported.notes.map(\.durationTicks), [240, 240])
     }
 }
+
+extension MIDIExpressionTests {
+    func testOrphanControllerChannelRetainsTitlePatchAndPositionInMixedFile() throws {
+        let data = file([
+            [0, 0xFF, 0x51, 3, 7, 161, 32],
+            [0, 0xFF, 3, 5, 87, 104, 101, 101, 108, 0, 0xC5, 42, 24, 0xE5, 37, 65, 72, 0xB5, 1, 55],
+            [0, 0xB3, 1, 44],
+            [0, 0xC3, 25, 0, 0x93, 60, 80, 96, 0x83, 60, 0]
+        ])
+        let source = try MIDIComposition.readMIDI(data)
+        for song in [source, try MIDIComposition.readMIDI(source.midiData())] {
+            XCTAssertEqual(song.tracks.compactMap(\.sourceChannel), [5, 3])
+            XCTAssertEqual(song.tracks.map(\.program), [42, 25])
+            XCTAssertEqual(song.current.name, "Wheel")
+            XCTAssertTrue(song.notes.isEmpty)
+            XCTAssertEqual(song.current.controls, [
+                MIDIControlPoint(tick: 120, kind: .bend, value: 165),
+                MIDIControlPoint(tick: 480, kind: .modulation, value: 55)
+            ])
+            XCTAssertEqual(song.tracks.last?.controls, [MIDIControlPoint(tick: 0, kind: .modulation, value: 44)])
+            XCTAssertEqual(song.tracks.last?.notes.first?.pitch, 60)
+        }
+    }
+
+    func testControllerOnlySongRoundTripAndUnrelatedMessagesStayEmpty() throws {
+        var song = MIDIComposition(bars: 3)
+        song.current.program = 41
+        song.current.sourceChannel = 14
+        song.current.name = "Expression"
+        song.current.controls = [
+            .init(tick: 3900, kind: .modulation, value: 98),
+            .init(tick: 5760, kind: .modulation, value: 0)
+        ]
+        song.tracks.append(MIDITrack())
+        song.active = 1
+        let imported = try MIDIComposition.readMIDI(song.midiData())
+        XCTAssertEqual(imported.tracks.count, 1)
+        XCTAssertEqual(imported.bars, 3)
+        XCTAssertTrue(imported.notes.isEmpty)
+        XCTAssertEqual(imported.current.controls, song.tracks[0].controls)
+        XCTAssertEqual(imported.current.name, "Expression")
+        XCTAssertEqual(imported.current.sourceChannel, 14)
+        XCTAssertEqual(imported.current.program, 41)
+        XCTAssertThrowsError(try MIDIComposition.readMIDI(file([[0, 0xC5, 21, 0, 0xB5, 7, 100]]))) { error in
+            guard case MIDIComposition.ImportError.empty = error else { return XCTFail("Expected an empty file error") }
+        }
+    }
+}

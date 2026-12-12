@@ -173,7 +173,9 @@ struct MIDIComposition: Codable, Equatable, Sendable {
         guard start < end else { return nil }
 
         let excerptNotes = current.clipped(to: start..<end, including: ids)
-        guard !excerptNotes.isEmpty else { return nil }
+        guard !excerptNotes.isEmpty || (ids == nil && current.playbackControls.contains {
+            (start..<end).contains($0.tick)
+        }) else { return nil }
         let excerptBars = (end - start + Self.ticksPerBar - 1) / Self.ticksPerBar
         var result = MIDIComposition(bpm: bpm, bars: excerptBars, notes: excerptNotes)
         result.keyChanges = keys(in: start..<end)
@@ -187,7 +189,7 @@ struct MIDIComposition: Codable, Equatable, Sendable {
     }
 
     func midiData(endTick: Int? = nil) -> Data {
-        let parts = tracks.filter { !$0.notes.isEmpty }
+        let parts = tracks.filter { !$0.notes.isEmpty || !$0.controls.isEmpty }
         let output = parts.isEmpty ? [current] : parts
         var data = Data("MThd".utf8)
         data.append(bigEndian: 6, bytes: 4)
@@ -1097,7 +1099,7 @@ extension MIDIComposition {
 
         var errorDescription: String? {
             switch self {
-            case .empty: "No playable MIDI notes were found."
+            case .empty: "No notes, pitch bend or modulation events were found."
             case .unsupported: "Choose a format 0 or 1 Standard MIDI file."
             case .tooLong: "The file exceeds the 1024-bar editing limit."
             }
@@ -1121,7 +1123,7 @@ extension MIDIComposition {
         var bars = 1
         let ppq = Double(ticksPerBeat)
         let titles = data.trackTitles(count: sequence.tracks.count)
-        var separateControls = [UInt32: [MIDIControlPoint]]()
+        var separateControls = [UInt8: [MIDIControlPoint]]()
         for (index, track) in sequence.tracks.enumerated() {
             var channels = [UInt32: MIDITrack]()
             var controls = [UInt32: [MIDIControlPoint]]()
@@ -1162,25 +1164,33 @@ extension MIDIComposition {
                 channels[note.channel, default: MIDITrack()].notes.append(value)
             }
             if invalid { throw ImportError.tooLong }
-            for key in channels.keys.sorted() {
-                guard var part = channels[key], !part.notes.isEmpty else { continue }
+            for key in Set(channels.keys).union(controls.keys).sorted() {
+                var part = channels[key] ?? MIDITrack()
+                part.controls = controls[key] ?? []
+                guard !part.notes.isEmpty || !part.controls.isEmpty else { continue }
                 if let title = titles[index] { part.rename(title) }
                 part.drums = key == 9
                 part.sourceChannel = UInt8(key)
-                part.controls = controls.removeValue(forKey: key) ?? []
-                if part.variation == 0 || part.voice == nil { part.variation = nil }
-                if part.drums && part.voice == nil { part.program = 0 }
+                if part.notes.isEmpty {
+                    separateControls[UInt8(key), default: []] += part.controls
+                } else {
+                    if part.variation == 0 || part.voice == nil { part.variation = nil }
+                    if part.drums && part.voice == nil { part.program = 0 }
+                }
                 bars = max(bars, part.minimumBars, Int(ceil(track.lengthInBeats / 4)))
                 parts.append(part)
             }
-            for (key, points) in controls { separateControls[key, default: []] += points }
         }
         guard !parts.isEmpty else { throw ImportError.empty }
-        // Format 1 can place automation on a dedicated track, addressed by channel.
-        for i in parts.indices {
-            guard let channel = parts[i].sourceChannel, let points = separateControls[UInt32(channel)] else { continue }
-            parts[i].controls = points + parts[i].controls
-            if let tick = points.map(\.tick).max() { bars = max(bars, (tick + ticksPerBar - 1) / ticksPerBar) }
+        // A controller-only track drives its channel's notes. Without a matching
+        // instrument, keep it in the original track order with its own patch and title.
+        if !separateControls.isEmpty {
+            let instruments = Set(parts.filter { !$0.notes.isEmpty }.compactMap(\.sourceChannel))
+            parts.removeAll { $0.notes.isEmpty && $0.sourceChannel.map(instruments.contains) == true }
+            for i in parts.indices where !parts[i].notes.isEmpty {
+                guard let channel = parts[i].sourceChannel, let points = separateControls[channel] else { continue }
+                parts[i].controls = points + parts[i].controls
+            }
         }
         guard bars <= 1024 else { throw ImportError.tooLong }
         let keys = data.midiKeys()
