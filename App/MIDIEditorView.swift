@@ -412,6 +412,12 @@ struct MIDIEditorView: View {
         }
         .sheet(item: $transform) { input in
             switch input.kind {
+            case .arpeggiate:
+                MIDIArpeggiateView(song: input.song, ids: input.ids) { applyTransform($0, input: input, ids: $1) }
+            case .voicing:
+                MIDIVoicingView(song: input.song, ids: input.ids) { applyTransform($0, input: input) }
+            case .time:
+                MIDITimeTransformView(song: input.song, ids: input.ids) { applyTransform($0, input: input) }
             case .humanize:
                 MIDIHumanizeView(song: input.song, ids: input.ids) { applyTransform($0, input: input) }
             case .strum:
@@ -1476,7 +1482,7 @@ struct MIDIEditorView: View {
     }
 
     @ViewBuilder
-    private func timeActions(_ index: Int) -> some View {
+    private func timeActions(_ index: Int, includeTransform: Bool = true) -> some View {
         if composition.active == index, let ticks = selectedTime {
             Button("Create MIDI Region") {
                 let id = composition.current.createRegion(ticks: ticks, limit: composition.bars)
@@ -1494,6 +1500,9 @@ struct MIDIEditorView: View {
                 focusRegion(id, track: index)
             }
             .disabled(!composition.current.regions.contains { $0.startTick < ticks.lowerBound && $0.endTick > ticks.lowerBound })
+            if includeTransform {
+                transformMenu(.init(time: ticks), title: "Transform Selected Range")
+            }
             let excerpt = composition.excerpt(in: ticks)
             Button("Export Selected Range as MIDI…") {
                 if let excerpt { exportMIDI(excerpt, filename: "Resona MIDI Range", endTick: ticks.count) }
@@ -1590,6 +1599,7 @@ struct MIDIEditorView: View {
             Button("Copy Selected Regions") { editPhrase(.copy) }
             Button("Cut Selected Regions") { editPhrase(.cut) }
             separationMenu(selectedRegions)
+            transformMenu(.init(regions: selectedRegions))
             Button("Analyze Chords from Selected Regions") { analyzeChords(selectedRegions) }
             Button("Export Selected Regions as MIDI…") {
                 if let excerpt = group.excerpt(in: composition) {
@@ -1609,6 +1619,7 @@ struct MIDIEditorView: View {
         let part = composition.tracks[track]
         let destination = region.endTick..<(region.endTick + region.durationTicks)
         separationMenu([RegionKey(track: part.id, region: region.id)])
+        transformMenu(.init(regions: [RegionKey(track: part.id, region: region.id)]))
         Button(region.loopPeriod == nil ? "Loop Region" : "Remove Loop") {
             focusRegion(region.id, track: track)
             composition.toggleLoops(selectedRegions)
@@ -2265,7 +2276,7 @@ struct MIDIEditorView: View {
     private var noteExportMenu: some View {
         phraseMenu
         Divider()
-        timeActions(composition.active)
+        timeActions(composition.active, includeTransform: false)
         Button("Export Selected Notes as MIDI…", action: exportSelectedNotes)
             .disabled(selectedNotes.isEmpty || rendering)
     }
@@ -2631,29 +2642,64 @@ struct MIDIEditorView: View {
     }
 
     private struct TransformInput: Identifiable {
-        enum Kind { case humanize, strum }
+        enum Kind { case humanize, strum, arpeggiate, voicing, time }
         let id = UUID()
         let kind: Kind
+        let original: MIDIComposition
         let song: MIDIComposition
         let ids: Set<UUID>
+        let regions: Set<RegionKey>
     }
 
-    private func beginTransform(_ kind: TransformInput.Kind) {
-        guard canSplice else { return }
+    private func transformMenu(_ selection: QuantizeSelection, title: String = "MIDI Transform") -> some View {
+        let pitched = selection.regions.isEmpty ? pitchedSelection : composition.tracks.contains { part in
+            !part.drums && selection.regions.contains { $0.track == part.id }
+        }
+        return Menu(title) {
+            Button("Arpeggiate…") { beginTransform(.arpeggiate, selection: selection) }.disabled(!pitched)
+            Button("Chord Voicing…") { beginTransform(.voicing, selection: selection) }
+                .disabled(selection.notes.count == 1 || !pitched)
+            Button("Strum Chords…") { beginTransform(.strum, selection: selection) }
+                .disabled(selection.notes.count == 1 || !pitched)
+            Divider()
+            Button("Time Transform…") { beginTransform(.time, selection: selection) }
+            Button("Humanize…") { beginTransform(.humanize, selection: selection) }
+        }
+        .disabled(take != nil || rendering || editingVelocity || eraser != nil || brush != nil ||
+                  drag != nil || cutPreview != nil ||
+                  (selection.notes.isEmpty && selection.regions.isEmpty && selection.time == nil))
+    }
+
+    private func beginTransform(_ kind: TransformInput.Kind, selection: QuantizeSelection) {
+        guard take == nil, !rendering else { return }
+        guard let target = MIDITransformSelection(composition, selection: selection) else {
+            errorMessage = "No MIDI notes start inside this selection."
+            return
+        }
         stopPlayback()
         preview.stop()
-        let ids = selectedNotes.intersection(rollEvents.map(\.id))
-        guard !ids.isEmpty else { return }
-        transform = TransformInput(kind: kind, song: composition, ids: ids)
+        transform = TransformInput(kind: kind, original: composition, song: target.song,
+                                   ids: target.ids, regions: selection.regions)
     }
 
-    private func applyTransform(_ song: MIDIComposition, input: TransformInput) {
-        guard composition == input.song else {
+    private func applyTransform(_ song: MIDIComposition, input: TransformInput, ids: Set<UUID>? = nil) {
+        guard composition == input.original else {
             errorMessage = "The project changed during the preview. Select the notes and try again."
             return
         }
-        composition = song
-        setNoteSelection(input.ids)
+        var result = song
+        if !input.regions.isEmpty {
+            let tracks = Set(input.regions.map(\.track))
+            if !tracks.contains(result.current.id),
+               let index = result.tracks.firstIndex(where: { tracks.contains($0.id) }) {
+                result.active = index
+            }
+            previousScope = nil
+            rollScope = input.regions.count > 1 ? .regions(input.regions) : .track
+        }
+        composition = result
+        setNoteSelection(ids ?? input.ids)
+        revealRollSelection()
     }
 
     private var canSplice: Bool {
@@ -2983,11 +3029,7 @@ struct MIDIEditorView: View {
             Button("Paste at Playhead    ⌘V") { editPhrase(.paste) }.disabled(clipboard == nil && regionClipboard == nil && rollClipboard == nil)
             Button(regionSelected ? "Repeat Regions    ⌘R" : "Repeat Notes    ⌘R") { editPhrase(.repeatNotes) }.disabled(empty)
             Divider()
-            Menu("MIDI Transform") {
-                Button("Humanize…") { beginTransform(.humanize) }
-                Button("Strum Chords…") { beginTransform(.strum) }
-                    .disabled(selectedNotes.count < 2 || !pitchedSelection)
-            }.disabled(!canSplice)
+            transformMenu(QuantizeSelection(notes: selectedNotes, time: selectedTime, regions: selectedRegions))
             Menu("Split & Join") {
                 Button("Split Notes at Playhead    ⌘T") { splice(.split(at: transport.tick(bpm: composition.bpm))) }
                 Button("Divide by Snap Value") { splice(.divide(every: snapTicks)) }
