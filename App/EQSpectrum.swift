@@ -79,6 +79,12 @@ struct SpectrumFrame: Equatable {
     var peakHz = 0.0
     var peakDB = floor
 
+    static func noteName(at frequency: Double) -> String {
+        guard (20...20000).contains(frequency) else { return "—" }
+        let pitch = 69 + 12 * log2(frequency / 440)
+        return MIDINote.name(Int(pitch.rounded()))
+    }
+
     mutating func merge(_ other: Self) {
         for i in values.indices { values[i] = max(values[i], other.values[i]) }
         if other.peakDB > peakDB {

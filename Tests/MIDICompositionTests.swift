@@ -1687,3 +1687,14 @@ extension MIDICompositionTests {
         XCTAssertEqual(again, wet, accuracy: 0.4)
     }
 }
+
+extension MIDICompositionTests {
+    func testSpectrumPitchLabelsMatchPianoRoll() {
+        XCTAssertEqual(SpectrumFrame.noteName(at: 261.6), "C4")
+        XCTAssertEqual(SpectrumFrame.noteName(at: 440), "A4")
+        XCTAssertEqual(SpectrumFrame.noteName(at: 523.2), "C5")
+        XCTAssertEqual(SpectrumFrame.noteName(at: 277.18), MIDINote.name(61))
+        XCTAssertEqual(SpectrumFrame.noteName(at: 0), "—")
+        XCTAssertEqual(SpectrumFrame.noteName(at: .nan), "—")
+    }
+}

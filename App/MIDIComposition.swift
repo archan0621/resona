@@ -7,6 +7,11 @@ struct MIDINote: Codable, Equatable, Identifiable, Sendable {
     var startTick: Int
     var durationTicks: Int = 480
     var velocity: Int = 96
+
+    static func name(_ pitch: Int) -> String {
+        let names = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"]
+        return "\(names[pitch % 12])\(pitch / 12 - 1)"
+    }
 }
 
 struct MIDITrack: Codable, Equatable, Identifiable, Sendable {

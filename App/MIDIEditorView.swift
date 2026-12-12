@@ -341,8 +341,9 @@ struct MIDIEditorView: View {
         .frame(minWidth: showsLibrary ? 960 : 740, minHeight: 520)
         .overlay {
             if let eqTarget, let title = eqTarget.title(in: composition) {
-                ChannelEQEditor(title: title, eq: eqTarget.binding(in: $workspace.composition),
-                                editing: editMixer) { self.eqTarget = nil }
+                ChannelEQEditor(title: title, target: eqTarget,
+                                sources: { [transport.levels, piano.levels, preview.player.levels] },
+                                eq: eqTarget.binding(in: $workspace.composition), editing: editMixer) { self.eqTarget = nil }
                     .id(eqTarget).disabled(take != nil)
             }
         }
@@ -1539,7 +1540,7 @@ struct MIDIEditorView: View {
             }
             if let index = selectedIndex {
                 Divider()
-                LabeledContent("Pitch", value: noteName(composition.notes[index].pitch))
+                LabeledContent("Pitch", value: MIDINote.name(composition.notes[index].pitch))
                 LabeledContent("Position", value: beatPosition(composition.notes[index].startTick))
                 LabeledContent("Length", value: beatLength(composition.notes[index].durationTicks))
                 VStack(alignment: .leading) {
@@ -1552,7 +1553,7 @@ struct MIDIEditorView: View {
                 let root = composition.notes[index]
                 Menu("Build Chord") {
                     ForEach(ChordQuality.allCases, id: \.self) { quality in
-                        Button("\(noteName(root.pitch))  \(quality.rawValue)") {
+                        Button("\(MIDINote.name(root.pitch))  \(quality.rawValue)") {
                             selectedNotes = composition.buildChord(from: root, quality: quality)
                             previewSelection()
                         }
@@ -1851,7 +1852,7 @@ struct MIDIEditorView: View {
                         Rectangle().fill(accent)
                     }
                     if pitch % 12 == 0 || preview.pitches.contains(pitch) {
-                        Text(noteName(pitch))
+                        Text(MIDINote.name(pitch))
                             .font(.system(size: 9, weight: .bold, design: .monospaced))
                             .foregroundStyle(.black)
                             .padding(.trailing, 3)
@@ -1860,7 +1861,7 @@ struct MIDIEditorView: View {
                 .frame(width: 52, height: rowHeight)
                 .accessibilityElement(children: .ignore)
                 .id(pitch)
-                .accessibilityLabel("Play \(noteName(pitch))")
+                .accessibilityLabel("Play \(MIDINote.name(pitch))")
                 .accessibilityAddTraits(.isButton)
                 .accessibilityAction { previewKey(pitch, held: false) }
                 .overlay(alignment: .bottom) {
@@ -2093,11 +2094,6 @@ struct MIDIEditorView: View {
                y: Double(highestPitch - note.pitch) * rowHeight,
                width: Double(note.durationTicks) / Double(MIDIComposition.ticksPerBeat) * beatWidth,
                height: rowHeight)
-    }
-
-    private func noteName(_ pitch: Int) -> String {
-        let names = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"]
-        return "\(names[pitch % 12])\(pitch / 12 - 1)"
     }
 
     private enum PhraseAction: UInt16 {

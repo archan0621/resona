@@ -111,6 +111,15 @@ extension EQTarget {
 
 struct ChannelEQEditor: View {
     let title: String
+    let target: EQTarget
+    let sources: () -> [MixerLevels]
+    @AppStorage("resona.eq.analyzer") private var analyzing = true
+    @AppStorage("resona.eq.position") private var position = SpectrumPosition.post
+    @AppStorage("resona.eq.resolution") private var resolution = SpectrumResolution.medium
+    @State private var frozen = false
+    @State private var probe: Double?
+    @State private var spectrum = SpectrumFrame()
+    @State private var fft: SpectrumFFT?
     @Binding var eq: ChannelEQ
     let editing: (Bool) -> Void
     let close: () -> Void
@@ -126,7 +135,7 @@ struct ChannelEQEditor: View {
     var body: some View {
         GeometryReader { proxy in
             let x = max(0, (proxy.size.width - 664) / 2)
-            let y = max(0, (proxy.size.height - 380) / 2)
+            let y = max(0, (proxy.size.height - 416) / 2)
             panel
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(.white.opacity(0.22)))
@@ -188,6 +197,7 @@ struct ChannelEQEditor: View {
                 }
             }
             plot
+            analyzerBar
             HStack(spacing: 18) {
                 Picker("Band", selection: $selection) {
                     ForEach(ChannelEQ.Kind.allCases, id: \.self) { Text($0.name).tag($0) }
@@ -205,10 +215,114 @@ struct ChannelEQEditor: View {
                 control("Output", value: String(format: "%+.1f dB", eq.gain), binding: $eq.gain, range: -18...18)
             }
         }
-        .onDisappear { if adjusting { editing(false) } }
+        .onChange(of: position) { clearSpectrum() }
+        .onChange(of: resolution, initial: true) {
+            fft = SpectrumFFT(resolution)
+            frozen = false
+            spectrum = SpectrumFrame()
+        }
+        .onChange(of: frozen) { if frozen { releaseTaps() } }
+        .task(id: analyzing) {
+            guard analyzing else { clearSpectrum(); return }
+            while !Task.isCancelled {
+                updateSpectrum()
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+        }
+        .onDisappear {
+            releaseTaps()
+            if adjusting { editing(false) }
+        }
         .font(.system(size: 12)).controlSize(.small)
         .padding(16).frame(width: 664)
         .background(Color(white: 0.15)).environment(\.colorScheme, .dark)
+    }
+
+    private var analyzerBar: some View {
+        HStack(spacing: 9) {
+            Toggle(isOn: $analyzing) {
+                Label("Analyzer", systemImage: "waveform.path.ecg")
+            }
+            .toggleStyle(.button).tint(.cyan)
+            .help("Show the live frequency spectrum")
+            Picker("Signal", selection: $position) {
+                ForEach(SpectrumPosition.allCases, id: \.self) { Text($0.rawValue) }
+            }
+            .labelsHidden().pickerStyle(.segmented).frame(width: 94)
+            .help("Analyze before or after this EQ")
+            .disabled(!analyzing)
+            Picker("Resolution", selection: $resolution) {
+                ForEach(SpectrumResolution.allCases, id: \.self) {
+                    Text("\($0.rawValue.formatted(.number.grouping(.never))) FFT").tag($0)
+                }
+            }
+            .labelsHidden().frame(width: 99).disabled(!analyzing)
+            .help("Use more samples for finer bass detail, fewer for a faster response")
+            Toggle("Freeze", isOn: $frozen).toggleStyle(.button)
+                .disabled(!analyzing).help("Hold this spectrum while editing the EQ")
+            Spacer()
+            Text(readout).monospacedDigit().font(.system(size: 11))
+                .foregroundStyle(analyzing ? spectrumTint : Color.gray)
+                .lineLimit(1).minimumScaleFactor(0.8)
+                .accessibilityLabel("Spectrum Peak").accessibilityValue(readout)
+        }
+    }
+
+    private var readout: String {
+        if !analyzing { return "Analyzer Off" }
+        guard spectrum.peakHz > 0 else { return "No Signal" }
+        return SpectrumFrame.noteName(at: spectrum.peakHz) + String(format: "   %.1f Hz    %.1f dBFS", spectrum.peakHz, spectrum.peakDB)
+    }
+
+    private func releaseTaps() {
+        for source in sources() { source.stopAnalysis() }
+    }
+
+    private func clearSpectrum() {
+        releaseTaps()
+        frozen = false
+        spectrum = SpectrumFrame()
+    }
+
+    private func updateSpectrum() {
+        guard analyzing, !frozen, let fft else { return }
+        var frame = SpectrumFrame()
+        // Playback and instrument monitoring use independent audio clocks.
+        for source in sources() {
+            if let samples = source.analyze(target, at: position), let next = fft.measure(samples) {
+                frame.merge(next)
+            }
+        }
+        for index in frame.values.indices {
+            frame.values[index] = max(frame.values[index], spectrum.values[index] - 2.4)
+        }
+        if frame.peakDB < spectrum.peakDB - 2.4 {
+            frame.peakHz = spectrum.peakHz
+            frame.peakDB = spectrum.peakDB - 2.4
+        }
+        if frame != spectrum { spectrum = frame }
+    }
+
+    private var spectrumTint: Color { position == .pre ? .orange : .cyan }
+
+    private func drawSpectrum(_ context: inout GraphicsContext, size: CGSize) {
+        let tint = spectrumTint
+        var trace = Path()
+        for (index, db) in spectrum.values.enumerated() {
+            let point = CGPoint(x: Double(index) * size.width / Double(SpectrumFrame.columns),
+                                y: min(1, max(0, db / SpectrumFrame.floor)) * size.height)
+            if index == 0 { trace.move(to: point) } else { trace.addLine(to: point) }
+        }
+        context.stroke(trace, with: .color(tint.opacity(0.85)), lineWidth: 1)
+        trace.addLine(to: CGPoint(x: size.width, y: size.height))
+        trace.addLine(to: CGPoint(x: 0, y: size.height))
+        trace.closeSubpath()
+        let gradient = Gradient(colors: [tint.opacity(0.54), tint.opacity(0.08)])
+        context.fill(trace, with: .linearGradient(gradient, startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
+        for db in stride(from: 0, through: -75, by: -15) {
+            let label = Text(db == 0 ? "dBFS" : "\(db)").font(.system(size: 9)).foregroundColor(tint.opacity(0.78))
+            context.draw(label, at: CGPoint(x: 4, y: 7 + Double(db) / SpectrumFrame.floor * size.height), anchor: .leading)
+        }
     }
 
     private func adjust(_ key: WritableKeyPath<ChannelEQ.Band, Double>, _ value: Double) {
@@ -246,6 +360,7 @@ struct ChannelEQEditor: View {
         GeometryReader { proxy in
             let size = proxy.size
             Canvas { context, size in
+                if analyzing { drawSpectrum(&context, size: size) }
                 drawGrid(&context, size: size)
                 let curve = EQPlot.path(response, size: size)
                 var fill = curve
@@ -275,7 +390,27 @@ struct ChannelEQEditor: View {
     private var dragSurface: some View {
         GeometryReader { proxy in
             let size = proxy.size
+            if let probe, dragging == nil {
+                let frequency = EQPlot.frequency(probe)
+                let column = Int((probe * Double(SpectrumFrame.columns)).rounded())
+                let db = spectrum.values[column]
+                let level = !analyzing ? "" : (db <= SpectrumFrame.floor ? "   < −90 dBFS" : String(format: "   %.1f dBFS", db))
+                let label = SpectrumFrame.noteName(at: frequency) + String(format: "   %.1f Hz", frequency) + level
+                Rectangle().fill(.white.opacity(0.32)).frame(width: 1, height: size.height)
+                    .position(x: probe * size.width, y: size.height / 2)
+                Text(label).monospacedDigit().font(.system(size: 11))
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(.black.opacity(0.84), in: RoundedRectangle(cornerRadius: 5))
+                    .position(x: min(size.width - 96, max(96, probe * size.width)), y: 16)
+                    .accessibilityLabel("Frequency Cursor").accessibilityValue(label)
+            }
             Color.clear.contentShape(Rectangle())
+                .onContinuousHover { phase in
+                    switch phase {
+                    case .active(let point): probe = min(1, max(0, point.x / max(1, size.width)))
+                    case .ended: probe = nil
+                    }
+                }
                 .gesture(DragGesture(minimumDistance: 0).onChanged { event in
                     if dragging == nil {
                         let start = event.startLocation
