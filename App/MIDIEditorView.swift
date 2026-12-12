@@ -32,6 +32,7 @@ struct MIDIEditorView: View {
     @State private var editingTempo = false
     @State private var tempoDrag: (tick: Int, value: Int)?
     @State private var showsTempo = false
+    @State private var tempoSelection: TempoSelection?
     @State private var editingStem = false
     @State private var renamingTrack = false
     @State private var trackTitle = ""
@@ -525,6 +526,16 @@ struct MIDIEditorView: View {
             if case .regions(let keys) = scope, MIDIRegionGroup(composition, selection: keys) != nil {
                 rollScope = scope
                 previousScope = previous
+            }
+        }
+        .sheet(item: $tempoSelection) { selection in
+            MIDITempoOperationsView(input: selection) { next in
+                guard selection.song == composition else {
+                    errorMessage = "The project changed. Reopen Tempo Operations to update the preview."
+                    return
+                }
+                showsTempo = true
+                composition = next
             }
         }
         .sheet(isPresented: $customMeter) {
@@ -1082,29 +1093,46 @@ struct MIDIEditorView: View {
         return String(format: "%03d . %d", beat / meter.numerator + 1, beat % meter.numerator + 1)
     }
 
+    private func openTempoOperations() {
+        let scope: (Range<Int>, String)
+        if let selectedTime { scope = (selectedTime, "Selection") }
+        else if let regions = regionGroup { scope = (regions.ticks, "Regions") }
+        else if let cycle { scope = (cycle, "Cycle") }
+        else { scope = (0..<composition.endTick, "Project") }
+        let ticks = scope.0.clamped(to: 0..<composition.endTick)
+        guard !ticks.isEmpty else { return }
+        tempoSelection = TempoSelection(song: composition, ticks: ticks, title: scope.1)
+    }
+
     private var tempoControl: some View {
         let cursor = min(composition.endTick - 1, transport.tick(bpm: composition.bpm))
-        let point = composition.tempoEvents.last { $0.tick <= cursor }
-        let tick = point?.tick ?? 0
-        let value = point?.bpm ?? composition.bpm
+        let index = composition.tempoIndex(after: cursor)
+        let events = composition.tempoEvents
+        let tick = index > 0 ? events[index - 1].tick : 0
+        let inCurve = index < events.count && events[index].curve != nil
+        let target = inCurve ? cursor : tick
+        let value = composition.tempoMap.bpm(at: cursor)
         return TempoControl(bpm: Binding(get: { tempoDrag?.value ?? value }, set: { next in
             if tempoDrag != nil { tempoDrag?.value = next }
-            else { changeTempo(next, at: tick) }
+            else if next != value { changeTempo(next, at: target) }
         })) { started in
-            if started && !composition.tempoEvents.isEmpty { tempoDrag = (tick, value) }
+            if started && !composition.tempoEvents.isEmpty { tempoDrag = (target, value) }
             if !started, let drag = tempoDrag {
                 tempoDrag = nil
-                changeTempo(drag.value, at: drag.tick)
+                if drag.value != composition.tempoMap.bpm(at: drag.tick) { changeTempo(drag.value, at: drag.tick) }
             }
             editTempo(started)
         }
         .contextMenu {
             Button(showsTempo ? "Hide Tempo Track" : "Show Tempo Track") { showsTempo.toggle() }
+            Button("Tempo Operations…", action: openTempoOperations)
             Button("Add Tempo Point at Playhead") {
                 showsTempo = true
-                composition.copyTempoPoint(from: tick, to: cursor)
+                if !composition.insertTempoPoint(at: cursor) {
+                    errorMessage = AudioStem.Failure.tooLong.localizedDescription
+                }
             }.disabled(cursor <= tick)
-            Button("Delete Current Tempo Point") { changeTempo(nil, at: tick) }.disabled(tick == 0)
+            Button("Delete Current Tempo Point") { changeTempo(nil, at: tick) }.disabled(tick == 0 || target != tick)
         }
     }
 
@@ -1194,7 +1222,7 @@ struct MIDIEditorView: View {
                 if showsTempo {
                     TempoTrackView(song: $workspace.composition, view: view,
                                    step: arrangementSnap.step(barWidth: view.barWidth, division: snapTicks, meter: view.meter),
-                                   playhead: transport.tick(bpm: composition.bpm), editing: editTempo)
+                                   playhead: transport.tick(bpm: composition.bpm), editing: editTempo, operations: openTempoOperations)
                         .disabled(take != nil || rendering)
                 }
                 if showsChords {
@@ -1788,6 +1816,7 @@ struct MIDIEditorView: View {
             if includeSharedCommands {
                 transformMenu(.init(time: ticks), title: "Transform Selected Range")
             }
+            Button("Tempo Operations…", action: openTempoOperations).disabled(take != nil || rendering)
             let excerpt = composition.excerpt(in: ticks)
             Button("Export Selected Range as MIDI…") {
                 if let excerpt { exportMIDI(excerpt, filename: "Resona MIDI Range", endTick: ticks.count) }
