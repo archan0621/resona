@@ -1,45 +1,62 @@
 import Darwin
 import Foundation
+import os
+
+/// macOS can quit with SwiftUI state still alive. Only track directories created
+/// by this process, so other windows or running copies never lose their files.
+final class MasteringDirectory: Sendable {
+    private static let active = OSAllocatedUnfairLock(initialState: Set<URL>())
+    let url: URL
+
+    init() throws {
+        url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Resona-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        _ = Self.active.withLock { $0.insert(url) }
+    }
+
+    deinit {
+        if Self.active.withLock({ $0.remove(url) }) != nil { try? FileManager.default.removeItem(at: url) }
+    }
+
+    static func cleanUpOnTermination() {
+        let urls = active.withLock { urls in
+            defer { urls.removeAll() }
+            return urls
+        }
+        for url in urls { try? FileManager.default.removeItem(at: url) }
+    }
+}
 
 /// Keep the same take for the waveform, every render and synchronized dry playback.
 final class MasterSource: Sendable {
     let url: URL
-    let snapshot: URL
+    private let directory: MasteringDirectory
+    var snapshot: URL { directory.url.appendingPathComponent("Original.wav") }
     let info: WavInfo
     let waveform: MasterWaveformData
 
-    private init(url: URL, snapshot: URL, info: WavInfo, waveform: MasterWaveformData) {
+    private init(url: URL, directory: MasteringDirectory, info: WavInfo, waveform: MasterWaveformData) {
         self.url = url
-        self.snapshot = snapshot
+        self.directory = directory
         self.info = info
         self.waveform = waveform
-    }
-
-    deinit {
-        try? FileManager.default.removeItem(at: snapshot.deletingLastPathComponent())
     }
 
     static func load(_ url: URL) async throws -> MasterSource {
         try Task.checkCancellation()
         let worker = Task.detached(priority: .userInitiated) {
-            let files = FileManager.default
-            let directory = files.temporaryDirectory.appendingPathComponent("MasterSource-" + UUID().uuidString)
-            try files.createDirectory(at: directory, withIntermediateDirectories: false)
-            do {
-                let snapshot = directory.appendingPathComponent("Original.wav")
-                try copy(url, to: snapshot)
-                try Task.checkCancellation()
-                let info = try validate(snapshot)
-                let waveform = try await MasterWaveformData.load(url: snapshot)
-                try Task.checkCancellation()
-                guard abs(waveform.duration - info.duration) < 0.5 / info.sampleRate else {
-                    throw CocoaError(.fileReadCorruptFile)
-                }
-                return MasterSource(url: url, snapshot: snapshot, info: info, waveform: waveform)
-            } catch {
-                try? files.removeItem(at: directory)
-                throw error
+            let directory = try MasteringDirectory()
+            let snapshot = directory.url.appendingPathComponent("Original.wav")
+            try copy(url, to: snapshot)
+            try Task.checkCancellation()
+            let info = try validate(snapshot)
+            let waveform = try await MasterWaveformData.load(url: snapshot)
+            try Task.checkCancellation()
+            guard abs(waveform.duration - info.duration) < 0.5 / info.sampleRate else {
+                throw CocoaError(.fileReadCorruptFile)
             }
+            return MasterSource(url: url, directory: directory, info: info, waveform: waveform)
         }
         return try await withTaskCancellationHandler {
             let source = try await worker.value

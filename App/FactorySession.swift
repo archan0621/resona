@@ -134,18 +134,14 @@ struct FactoryAudition: Sendable {
 }
 
 private final class FactoryPreviewFiles: Sendable {
-    let directory: URL
+    private let storage: MasteringDirectory
+    var directory: URL { storage.url }
 
     init(estimatedPCMBytes: Int64) throws {
         let temp = FileManager.default.temporaryDirectory
         let capacity = try? temp.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity
         try FactoryPreviewStorage(estimatedPCMBytes: estimatedPCMBytes).check(availableBytes: capacity.map { Int64($0) })
-        directory = temp.appendingPathComponent("Resona-" + UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-    }
-
-    deinit {
-        try? FileManager.default.removeItem(at: directory)
+        storage = try MasteringDirectory()
     }
 }
 

@@ -26,6 +26,10 @@ struct ResonaApp: App {
 
 @MainActor
 final class ResonaAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationWillTerminate(_ notification: Notification) {
+        MasteringDirectory.cleanUpOnTermination()
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         NativeAudioJobs.shared.requestTermination(sender)
     }
