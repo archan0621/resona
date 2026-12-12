@@ -175,3 +175,52 @@ extension AuditionMixTests {
         XCTAssertLessThanOrEqual(abs(after - before), 4)
     }
 }
+
+extension AuditionMixTests {
+    @MainActor
+    func testVoiceSwitchRestartsHeldNoteAndKeepsOtherTracksRelease() async throws {
+        var song = MIDIComposition(bars: 4, notes: [MIDINote(pitch: 69, startTick: 0, durationTicks: 1440)])
+        song.current.controls = [.init(tick: 0, kind: .bend, value: 2048)]
+        song.tracks.append(MIDITrack(program: 80))
+        song.outputVolume = 0
+        let first = song.current.id
+        let second = song.tracks[1].id
+        let transport = MIDITransport()
+        try transport.play(song)
+        defer { transport.stop() }
+        let levels = transport.levels
+
+        func sampleFreshPeaks() async throws {
+            // Drain peaks from the previous instrument and allow a fresh block through.
+            for _ in 0..<60 { levels.update() }
+            try await Task.sleep(for: .milliseconds(200))
+            transport.update()
+            XCTAssertTrue(transport.isPlaying)
+            XCTAssertTrue(transport.levels === levels)
+        }
+
+        try await sampleFreshPeaks()
+        let initial = song
+        song.tracks[1].notes = [MIDINote(pitch: 60, startTick: 0, durationTicks: 1440)]
+        try transport.synchronize(from: initial, to: song)
+        let inserted = song
+        song.current.program = 80
+        try transport.synchronize(from: inserted, to: song)
+        try await Task.sleep(for: .milliseconds(150))
+        try await sampleFreshPeaks()
+        XCTAssertGreaterThan(levels.tracks[first]?.left ?? 0, 0.001)
+        let other = try XCTUnwrap(levels.tracks[second]?.left)
+        XCTAssertGreaterThan(other, 0.001)
+
+        // Both held notes now use channel 1. Only the first track changes voice again.
+        let previous = song
+        song.current.program = 81
+        song.notes[0].durationTicks = 4800
+        try transport.synchronize(from: previous, to: song)
+        try await Task.sleep(for: .milliseconds(1600))
+        try await sampleFreshPeaks()
+        XCTAssertGreaterThan(transport.tick(bpm: song.bpm), 1440)
+        XCTAssertGreaterThan(levels.tracks[first]?.left ?? 0, 0.001)
+        XCTAssertLessThan(levels.tracks[second]?.left ?? 1, other * 0.20)
+    }
+}

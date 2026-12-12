@@ -582,8 +582,10 @@ final class MIDITransport: ObservableObject {
                 }
                 let voiceChanged = before.program != after.program || before.drums != after.drums || before.variation != after.variation
                 if voiceChanged {
-                    sampler.sendController(120, withValue: 0, onChannel: 0)
-                    try loadVoice(after, into: sampler)
+                    // A running sampler can drop attacks issued immediately after
+                    // a bank reload. Prepare a new destination on the same strip.
+                    try join(after, in: song, window: window, engine: engine, clock: sequencer)
+                    continue
                 }
                 let timelineChanged = previousWindow.range != window.range || before.loopedRegions != after.loopedRegions
                 let notesChanged = timelineChanged || before.notes != after.notes
@@ -591,7 +593,7 @@ final class MIDITransport: ObservableObject {
                 if notesChanged || controlsChanged {
                     window.replace(before, with: after, on: track, previousWindow: previousWindow)
                 }
-                if controlsChanged || voiceChanged {
+                if controlsChanged {
                     chaseControls(after, sampler: sampler, window: window, bpm: song.bpm)
                 }
                 if notesChanged {
@@ -622,6 +624,9 @@ final class MIDITransport: ObservableObject {
         window.write(part, to: track)
         sequence.rate = clock.rate
         sequence.prepareToPlay()
+        if instruments[part.id] != nil {
+            removeInstrument(part.id, from: engine, clock: clock, keepStrip: true)
+        }
         let beat = max(0, clock.currentPositionInBeats)
         sequence.currentPositionInBeats = window.looping
             ? beat.truncatingRemainder(dividingBy: track.loopRange.length) : beat
@@ -633,7 +638,8 @@ final class MIDITransport: ObservableObject {
         chase(MIDITrack(), part, sampler: sampler, window: window, bpm: song.bpm)
     }
 
-    private func removeInstrument(_ id: UUID, from engine: AVAudioEngine, clock: AVAudioSequencer) {
+    private func removeInstrument(_ id: UUID, from engine: AVAudioEngine, clock: AVAudioSequencer,
+                                  keepStrip: Bool = false) {
         if let tasks = releases.removeValue(forKey: id) {
             for task in tasks.values { task.cancel() }
         }
@@ -644,9 +650,12 @@ final class MIDITransport: ObservableObject {
         }
         if let sampler = instruments.removeValue(forKey: id) {
             sampler.volume = 0
+            for channel: UInt8 in [0, 1] {
+                sampler.sendController(120, withValue: 0, onChannel: channel)
+            }
             engine.detach(sampler)
         }
-        levels.remove(id, from: engine)
+        if !keepStrip { levels.remove(id, from: engine) }
     }
 
     private func refreshAudio(_ ids: Set<UUID>, song: MIDIComposition, window: PlaybackWindow,
