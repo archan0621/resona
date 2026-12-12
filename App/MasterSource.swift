@@ -15,8 +15,12 @@ final class MasteringDirectory: Sendable {
         _ = Self.active.withLock { $0.insert(url) }
     }
 
-    deinit {
-        if Self.active.withLock({ $0.remove(url) }) != nil { try? FileManager.default.removeItem(at: url) }
+    deinit { discard() }
+
+    func discard() {
+        guard Self.active.withLock({ $0.remove(url) }) != nil else { return }
+        do { try FileManager.default.removeItem(at: url) }
+        catch { _ = Self.active.withLock { $0.insert(url) } }
     }
 
     static func cleanUpOnTermination() {
@@ -42,6 +46,8 @@ final class MasterSource: Sendable {
         self.info = info
         self.waveform = waveform
     }
+
+    func discardSnapshot() { directory.discard() }
 
     static func load(_ url: URL) async throws -> MasterSource {
         try Task.checkCancellation()

@@ -26,6 +26,23 @@ final class FactoryMasteringTests: XCTestCase {
         XCTAssertNoThrow(try huge.check(availableBytes: nil))
     }
 
+    func testReplacingPreviewBankRemovesOnlyRetiredFilesWithViewReferencesAlive() async throws {
+        let source = try await MasterSource.load(fixture())
+        let old = try await prepare(source.snapshot)
+        let oldURL = try XCTUnwrap(old.previews[.balance]?.url)
+        let new = try await prepare(source.snapshot)
+        let newURL = try XCTUnwrap(new.previews[.balance]?.url)
+        defer { withExtendedLifetime(new) {} }
+        old.discardPreviews()
+        old.discardPreviews()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: oldURL.path))
+        XCTAssertEqual(try WavInfo(url: newURL).sampleCount, source.info.sampleCount)
+        XCTAssertEqual(try WavInfo(url: source.snapshot).sampleCount, source.info.sampleCount)
+        source.discardSnapshot()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: source.snapshot.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.url.path))
+    }
+
     func testAuditionPresetsRenderWithOriginalLengthAndSafePeak() async throws {
         let original = try fixture()
         let audition = try await prepare(original)

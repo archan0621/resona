@@ -113,6 +113,9 @@ struct FactoryAudition: Sendable {
     let previews: [FactoryPreset: FactoryPreview]
     private let files: FactoryPreviewFiles
 
+    // Called only after the audio graph releases this entire bank.
+    func discardPreviews() { files.storage.discard() }
+
     static func prepare(source: URL, estimatedPCMBytes: Int64,
                         settings: FactorySettings = .init(),
                         progress: @MainActor @Sendable (Int) -> Void) async throws -> FactoryAudition {
@@ -134,7 +137,7 @@ struct FactoryAudition: Sendable {
 }
 
 private final class FactoryPreviewFiles: Sendable {
-    private let storage: MasteringDirectory
+    let storage: MasteringDirectory
     var directory: URL { storage.url }
 
     init(estimatedPCMBytes: Int64) throws {
