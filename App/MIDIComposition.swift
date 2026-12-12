@@ -203,19 +203,58 @@ final class MIDITransport: ObservableObject {
     }
 
     nonisolated private static func makeGraph(_ composition: MIDIComposition) throws -> (AVAudioEngine, AVAudioSequencer) {
-        let soundBank = URL(fileURLWithPath:
-            "/System/Library/Components/CoreAudio.component/Contents/Resources/gs_instruments.dls")
-        guard FileManager.default.fileExists(atPath: soundBank.path) else {
-            throw MIDIComposerError.soundBankMissing
-        }
-        let engine = AVAudioEngine()
-        let sampler = AVAudioUnitSampler()
-        engine.attach(sampler)
-        engine.connect(sampler, to: engine.mainMixerNode, format: nil)
-        try sampler.loadSoundBankInstrument(at: soundBank, program: 0, bankMSB: 0x79, bankLSB: 0)
+        let (engine, sampler) = try makePianoGraph()
         let sequencer = AVAudioSequencer(audioEngine: engine)
         try sequencer.load(from: composition.midiData(), options: [])
         for track in sequencer.tracks { track.destinationAudioUnit = sampler }
         return (engine, sequencer)
     }
+}
+
+@MainActor
+final class MIDILivePiano {
+    private var graph: (engine: AVAudioEngine, sampler: AVAudioUnitSampler)?
+
+    func prepare() throws {
+        if graph == nil { graph = try makePianoGraph() }
+        if let graph, !graph.engine.isRunning { try graph.engine.start() }
+    }
+
+    func noteOn(_ pitch: UInt8, velocity: UInt8) throws {
+        try prepare()
+        graph?.sampler.startNote(pitch, withVelocity: velocity, onChannel: 0)
+    }
+
+    func noteOff(_ pitch: UInt8) {
+        graph?.sampler.stopNote(pitch, onChannel: 0)
+    }
+
+    func setSustain(_ enabled: Bool) {
+        graph?.sampler.sendController(64, withValue: enabled ? 127 : 0, onChannel: 0)
+    }
+
+    func silence() {
+        setSustain(false)
+        graph?.sampler.sendController(120, withValue: 0, onChannel: 0)
+    }
+
+    func close() {
+        silence()
+        graph?.engine.stop()
+        graph = nil
+    }
+}
+
+private nonisolated func makePianoGraph() throws -> (AVAudioEngine, AVAudioUnitSampler) {
+    let soundBank = URL(fileURLWithPath:
+        "/System/Library/Components/CoreAudio.component/Contents/Resources/gs_instruments.dls")
+    guard FileManager.default.fileExists(atPath: soundBank.path) else {
+        throw MIDIComposerError.soundBankMissing
+    }
+    let engine = AVAudioEngine()
+    let sampler = AVAudioUnitSampler()
+    engine.attach(sampler)
+    engine.connect(sampler, to: engine.mainMixerNode, format: nil)
+    try sampler.loadSoundBankInstrument(at: soundBank, program: 0, bankMSB: 0x79, bankLSB: 0)
+    return (engine, sampler)
 }

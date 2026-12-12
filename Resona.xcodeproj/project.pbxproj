@@ -24,6 +24,7 @@
 		3F504828FC2F755D53E771A9 /* FactoryMastering.cpp in Sources */ = {isa = PBXBuildFile; fileRef = BC92BE14E32D66FD3D38159D /* FactoryMastering.cpp */; };
 		406CEF197816557A7FEDBB51 /* ResonaApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = C015D697EDB8FCD72F456BE8 /* ResonaApp.swift */; };
 		A10101010101010101010101 /* MIDIComposition.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010102 /* MIDIComposition.swift */; };
+		A10101010101010101010107 /* LivePianoView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010108 /* LivePianoView.swift */; };
 		A10101010101010101010103 /* MIDIEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010104 /* MIDIEditorView.swift */; };
 		439D511D7FFADF872F66BEDF /* QuartzCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = DDD25C8A890D488D02730B10 /* QuartzCore.framework */; };
 		46F2B4B953BA8A0EE80BE8D6 /* ComparisonTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C7816B47CCCCBB707361194 /* ComparisonTests.swift */; };
@@ -99,6 +100,7 @@
 		BC92BE14E32D66FD3D38159D /* FactoryMastering.cpp */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.cpp.cpp; path = FactoryMastering.cpp; sourceTree = "<group>"; };
 		C015D697EDB8FCD72F456BE8 /* ResonaApp.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ResonaApp.swift; sourceTree = "<group>"; };
 		A10101010101010101010102 /* MIDIComposition.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIComposition.swift; sourceTree = "<group>"; };
+		A10101010101010101010108 /* LivePianoView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LivePianoView.swift; sourceTree = "<group>"; };
 		A10101010101010101010104 /* MIDIEditorView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIEditorView.swift; sourceTree = "<group>"; };
 		C0B228A9031911BA2DC8D7BC /* MasteringMeter.cpp */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.cpp.cpp; path = MasteringMeter.cpp; sourceTree = "<group>"; };
 		C4AD6AEBA838F860B021FC94 /* Accelerate.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Accelerate.framework; path = Platforms/MacOSX.platform/Developer/SDKs/MacOSX15.0.sdk/System/Library/Frameworks/Accelerate.framework; sourceTree = DEVELOPER_DIR; };
@@ -149,6 +151,7 @@
 			children = (
 				C015D697EDB8FCD72F456BE8 /* ResonaApp.swift */,
 				A10101010101010101010102 /* MIDIComposition.swift */,
+				A10101010101010101010108 /* LivePianoView.swift */,
 				A10101010101010101010104 /* MIDIEditorView.swift */,
 				AC29AF414703F63D692693DC /* ContentView.swift */,
 				AC92F1CE622BD95D80E3A3C2 /* WavInfo.swift */,
@@ -363,6 +366,7 @@
 			files = (
 				406CEF197816557A7FEDBB51 /* ResonaApp.swift in Sources */,
 				A10101010101010101010101 /* MIDIComposition.swift in Sources */,
+				A10101010101010101010107 /* LivePianoView.swift in Sources */,
 				A10101010101010101010103 /* MIDIEditorView.swift in Sources */,
 				0AD80E884E7B11C77AC6619F /* ContentView.swift in Sources */,
 				4AE952277F689C52942E5147 /* WavInfo.swift in Sources */,

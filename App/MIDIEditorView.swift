@@ -32,6 +32,7 @@ struct MIDIEditorView: View {
     @State private var exportingWAV = false
     @State private var rendering = false
     @State private var errorMessage: String?
+    @State private var showsLivePiano = false
     @State private var showsInspector = true
     @State private var isFocused = false
     @State private var beatWidth = 36.0
@@ -76,10 +77,13 @@ struct MIDIEditorView: View {
                 editorArea
             } else {
                 VSplitView {
-                    trackArea.frame(minHeight: 124,
-                                    idealHeight: 180, maxHeight: 240)
-                    editorArea.frame(minHeight: 260)
+                    trackArea.frame(minHeight: showsLivePiano ? 106 : 124,
+                                    idealHeight: 180, maxHeight: showsLivePiano ? 160 : 240)
+                    editorArea.frame(minHeight: showsLivePiano ? 160 : 260)
                 }
+            }
+            if showsLivePiano {
+                LivePianoView(accent: accent, panel: panel) { showsLivePiano = false }
             }
             if let errorMessage {
                 Label(errorMessage, systemImage: "exclamationmark.circle")
@@ -186,6 +190,14 @@ struct MIDIEditorView: View {
                 Label("Export", systemImage: "square.and.arrow.up")
             }
             .disabled(composition.notes.isEmpty || rendering)
+            Button {
+                showsLivePiano.toggle()
+            } label: {
+                Label("Piano", systemImage: "pianokeys")
+            }
+            .tint(showsLivePiano ? accent : nil)
+            .keyboardShortcut("k", modifiers: .command)
+            .help("Play Grand Piano with the computer keyboard (⌘K)")
             Button {
                 showsInspector.toggle()
             } label: {

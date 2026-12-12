@@ -1,0 +1,237 @@
+import AppKit
+import SwiftUI
+
+struct LivePianoView: View {
+    let accent: Color
+    let panel: Color
+    let dismiss: () -> Void
+
+    @State private var piano = MIDILivePiano()
+    @State private var octaveShift = 0
+    @State private var velocity = 96
+    @State private var sustain = false
+    @State private var heldKeys: [String: UInt8] = [:]
+    @State private var mousePitch: UInt8?
+    @State private var audioError: String?
+
+    private static let whiteKeys = [("A", 0), ("S", 2), ("D", 4), ("F", 5),
+                                    ("G", 7), ("H", 9), ("J", 11), ("K", 12), ("L", 14), (";", 16)]
+    private static let blackKeys = [("W", 1, 1), ("E", 3, 2), ("T", 6, 4), ("Y", 8, 5),
+                                    ("U", 10, 6), ("O", 13, 8), ("P", 15, 9)]
+
+    private static let physicalKeys: [UInt16: String] = [
+        0: "A", 1: "S", 2: "D", 3: "F", 5: "G", 4: "H", 38: "J", 40: "K", 37: "L", 41: ";",
+        13: "W", 14: "E", 17: "T", 16: "Y", 32: "U", 31: "O", 35: "P",
+        6: "Z", 7: "X", 8: "C", 9: "V"
+    ]
+
+    private var basePitch: Int { 60 + octaveShift * 12 }
+
+    var body: some View {
+        VStack(spacing: 9) {
+            HStack(spacing: 12) {
+                Label("Grand Piano", systemImage: "pianokeys").font(.headline)
+                Spacer(minLength: 0)
+                Stepper("Octave C\(basePitch / 12 - 1)", value: $octaveShift, in: -5...4)
+                    .help("Lower or raise the octave (Z / X)")
+                Stepper("Velocity \(velocity)", value: $velocity, in: 1...127)
+                    .help("Lower or raise velocity (C / V)")
+                Button {
+                    toggleSustain()
+                } label: {
+                    Label("Sustain", systemImage: sustain ? "pedal.accelerator.fill" : "pedal.accelerator")
+                }
+                .tint(sustain ? accent : nil)
+                .accessibilityValue(sustain ? "On" : "Off")
+                .help("Toggle sustain (Tab)")
+                Button(action: dismiss) {
+                    Image(systemName: "xmark")
+                }
+                .accessibilityLabel("Close Piano")
+                .help("Close Piano (Esc)")
+            }
+            .font(.caption)
+            .controlSize(.small)
+            keyboard.frame(height: 100)
+            HStack {
+                if let audioError {
+                    Label(audioError, systemImage: "exclamationmark.circle").foregroundStyle(.red)
+                } else {
+                    Text("A–;  Notes    ·    Z / X  Octave    ·    C / V  Velocity    ·    Tab  Sustain")
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            .font(.caption)
+            .lineLimit(1)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(panel)
+        .overlay(alignment: .top) { Rectangle().fill(accent.opacity(0.4)).frame(height: 1) }
+        .background(PianoKeyInput(handle: handleKey))
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
+            releaseAll()
+        }
+        .onAppear {
+            do { try piano.prepare() }
+            catch { audioError = error.localizedDescription }
+        }
+        .onDisappear {
+            releaseAll()
+            piano.close()
+        }
+    }
+
+    private var keyboard: some View {
+        GeometryReader { geometry in
+            let width = geometry.size.width / Double(Self.whiteKeys.count)
+            ZStack(alignment: .topLeading) {
+                HStack(spacing: 0) {
+                    ForEach(Self.whiteKeys, id: \.0) { key, semitone in
+                        pianoKey(key, semitone: semitone, black: false)
+                            .frame(width: width, height: geometry.size.height)
+                    }
+                }
+                ForEach(Self.blackKeys, id: \.0) { key, semitone, boundary in
+                    pianoKey(key, semitone: semitone, black: true)
+                        .frame(width: width * 0.62, height: geometry.size.height * 0.64)
+                        .offset(x: width * (Double(boundary) - 0.31))
+                }
+            }
+        }
+    }
+
+    private func pianoKey(_ key: String, semitone: Int, black: Bool) -> some View {
+        let pitch = UInt8(basePitch + semitone)
+        let pressed = heldKeys.values.contains(pitch) || mousePitch == pitch
+        let keyColor = black ? Color(red: 0.08, green: 0.11, blue: 0.16) : Color(white: 0.91)
+        return RoundedRectangle(cornerRadius: black ? 5 : 7)
+            .fill(pressed ? accent : keyColor)
+            .overlay(alignment: .bottom) {
+                Text(key)
+                    .font(.system(.callout, design: .monospaced).weight(.semibold))
+                    .foregroundStyle(pressed || !black ? Color.black.opacity(0.82) : .white)
+                    .padding(.bottom, 9)
+            }
+            .padding(.horizontal, 1)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { _ in
+                    guard mousePitch == nil else { return }
+                    if sound(pitch) { mousePitch = pitch }
+                }
+                .onEnded { _ in
+                    guard let pitch = mousePitch else { return }
+                    mousePitch = nil
+                    if !heldKeys.values.contains(pitch) { piano.noteOff(pitch) }
+                })
+            .accessibilityLabel("\(key), MIDI note \(pitch)")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction {
+                if sound(pitch), !heldKeys.values.contains(pitch), mousePitch != pitch {
+                    piano.noteOff(pitch)
+                }
+            }
+    }
+
+    private func handleKey(_ event: NSEvent) -> Bool {
+        let key = Self.physicalKeys[event.keyCode]
+        if event.type == .keyUp, let key, let pitch = heldKeys.removeValue(forKey: key) {
+            if mousePitch != pitch, !heldKeys.values.contains(pitch) { piano.noteOff(pitch) }
+            return true
+        }
+        guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
+              !(event.window?.firstResponder is NSTextView) else { return false }
+
+        let began = event.type == .keyDown && !event.isARepeat
+        if event.keyCode == 48 {
+            guard !event.modifierFlags.contains(.shift) else { return false }
+            if began { toggleSustain() }
+            return true
+        }
+        if event.keyCode == 53, began {
+            dismiss()
+            return true
+        }
+        guard let key else { return false }
+        let semitone = Self.whiteKeys.first { $0.0 == key }?.1
+            ?? Self.blackKeys.first { $0.0 == key }?.1
+        if let semitone {
+            if began, heldKeys[key] == nil {
+                let pitch = UInt8(basePitch + semitone)
+                if sound(pitch) { heldKeys[key] = pitch }
+            }
+            return true
+        }
+        if began {
+            switch key {
+            case "Z": octaveShift = max(-5, octaveShift - 1)
+            case "X": octaveShift = min(4, octaveShift + 1)
+            case "C": velocity = max(1, velocity - 8)
+            case "V": velocity = min(127, velocity + 8)
+            default: break
+            }
+        }
+        return true
+    }
+
+    private func sound(_ pitch: UInt8) -> Bool {
+        if mousePitch == pitch || heldKeys.values.contains(pitch) { return true }
+        do {
+            try piano.noteOn(pitch, velocity: UInt8(velocity))
+            piano.setSustain(sustain)
+            audioError = nil
+            return true
+        } catch {
+            audioError = error.localizedDescription
+            return false
+        }
+    }
+
+    private func toggleSustain() {
+        sustain.toggle()
+        piano.setSustain(sustain)
+    }
+
+    private func releaseAll() {
+        for pitch in Set(heldKeys.values).union(mousePitch.map { [$0] } ?? []) { piano.noteOff(pitch) }
+        piano.silence()
+        heldKeys.removeAll()
+        mousePitch = nil
+        sustain = false
+    }
+}
+
+
+private struct PianoKeyInput: NSViewRepresentable {
+    let handle: (NSEvent) -> Bool
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        let coordinator = context.coordinator
+        coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) {
+            [weak view, weak coordinator] event in
+            guard let window = view?.window, window.isKeyWindow, event.window === window else { return event }
+            return coordinator?.handle(event) == true ? nil : event
+        }
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        context.coordinator.handle = handle
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(handle: handle) }
+
+    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
+        if let monitor = coordinator.monitor { NSEvent.removeMonitor(monitor) }
+    }
+
+    final class Coordinator {
+        var monitor: Any?
+        var handle: (NSEvent) -> Bool
+
+        init(handle: @escaping (NSEvent) -> Bool) { self.handle = handle }
+    }
+}
