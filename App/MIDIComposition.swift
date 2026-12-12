@@ -135,7 +135,12 @@ struct MIDIComposition: Codable, Equatable, Sendable {
     static let ticksPerBeat = 480
     static let ticksPerBar = ticksPerBeat * 4
     static let gridTicks = 120
-    var bpm: Int
+    var bpm: Int {
+        didSet {
+            if bpm != oldValue, tempoEvents.first?.tick == 0 { tempoEvents.removeFirst() }
+        }
+    }
+    var tempoEvents: [MIDITempoPoint] = []
     var bars: Int
     private(set) var meter: MIDIMeter
     var endTick: Int { bars * meter.barTicks }
@@ -170,7 +175,7 @@ struct MIDIComposition: Codable, Equatable, Sendable {
     }
 
     init(from decoder: Decoder) throws {
-        enum Keys: CodingKey { case bpm, bars, meter, tracks, active, notes, regionBars, stems, outputVolume, outputEQ, chords, keyChanges }
+        enum Keys: CodingKey { case bpm, tempoEvents, bars, meter, tracks, active, notes, regionBars, stems, outputVolume, outputEQ, chords, keyChanges }
         let data = try decoder.container(keyedBy: Keys.self)
         meter = try data.decodeIfPresent(MIDIMeter.self, forKey: .meter) ?? .common
         outputEQ = try data.decodeIfPresent(ChannelEQ.self, forKey: .outputEQ)
@@ -181,7 +186,9 @@ struct MIDIComposition: Codable, Equatable, Sendable {
         bpm = try data.decode(Int.self, forKey: .bpm)
         bars = try data.decode(Int.self, forKey: .bars)
         keyChanges = try data.decodeIfPresent([KeyChange].self, forKey: .keyChanges) ?? []
-        guard (1...1024).contains(bars), KeyChange.valid(keyChanges, limit: bars * meter.barTicks) else {
+        tempoEvents = try data.decodeIfPresent([MIDITempoPoint].self, forKey: .tempoEvents) ?? []
+        guard (1...1024).contains(bars), MIDITempoPoint.valid(tempoEvents, bpm: bpm, limit: bars * meter.barTicks),
+              KeyChange.valid(keyChanges, limit: bars * meter.barTicks) else {
             throw MIDIProject.Failure.invalid
         }
         if let saved = try data.decodeIfPresent([MIDITrack].self, forKey: .tracks), !saved.isEmpty {
@@ -236,7 +243,7 @@ struct MIDIComposition: Codable, Equatable, Sendable {
     }
 
     var duration: TimeInterval {
-        Double(endTick) * 60 / Double(bpm * Self.ticksPerBeat)
+        tempoMap.seconds(at: Double(endTick))
     }
 
     func excerpt(in ticks: Range<Int>, including ids: Set<UUID>? = nil) -> MIDIComposition? {
@@ -250,6 +257,7 @@ struct MIDIComposition: Codable, Equatable, Sendable {
         }) else { return nil }
         let excerptBars = (end - start + meter.barTicks - 1) / meter.barTicks
         var result = MIDIComposition(bpm: bpm, bars: excerptBars, notes: excerptNotes, meter: meter)
+        result.copyTempo(from: self, in: start..<end)
         result.keyChanges = keys(in: start..<end)
         result.current.name = current.name
         result.current.program = current.program
@@ -267,23 +275,34 @@ struct MIDIComposition: Codable, Equatable, Sendable {
         data.append(bigEndian: 6, bytes: 4)
         let end = endTick ?? self.endTick
         let changes = keyChanges.filter { $0.tick < end }
-        let conductor = output.count > 1 || changes.contains { $0.tick > 0 }
+        let tempos = tempoEvents.filter { $0.tick > 0 && $0.tick < end }
+        let conductor = output.count > 1 || !tempos.isEmpty || changes.contains { $0.tick > 0 }
         data.append(bigEndian: conductor ? 1 : 0, bytes: 2)
         data.append(bigEndian: conductor ? output.count + 1 : 1, bytes: 2)
         data.append(bigEndian: Self.ticksPerBeat, bytes: 2)
-        // Store the nearest whole microsecond per quarter note.
-        let tempo = (60_000_000 + bpm / 2) / bpm
-        let meta: [UInt8] = [0, 0xFF, 0x51, 3, UInt8(tempo >> 16), UInt8((tempo >> 8) & 255),
-                             UInt8(tempo & 255), 0, 0xFF, 0x58, 4, UInt8(meter.numerator),
-                             UInt8(meter.denominator.trailingZeroBitCount), UInt8(96 / meter.denominator), 8]
-        var metadata = Data(meta)
+        var metadata = Data()
         var last = 0
+        func appendTempo(at tick: Int, microseconds: Int) {
+            metadata.append(variableLength: tick - last)
+            metadata.append(contentsOf: [0xFF, 0x51, 3])
+            metadata.append(bigEndian: microseconds, bytes: 3)
+            last = tick
+        }
+        appendTempo(at: 0, microseconds: tempoMap.microseconds(at: 0))
+        metadata.append(contentsOf: [0, 0xFF, 0x58, 4, UInt8(meter.numerator),
+                                     UInt8(meter.denominator.trailingZeroBitCount), UInt8(96 / meter.denominator), 8])
+        var pending = tempos[...]
         for change in changes {
+            while let point = pending.first, point.tick <= change.tick {
+                appendTempo(at: point.tick, microseconds: point.microseconds)
+                pending.removeFirst()
+            }
             metadata.append(variableLength: change.tick - last)
             metadata.append(contentsOf: [0xFF, 0x59, 2, UInt8(truncatingIfNeeded: change.key.fifths),
                                          change.key.minor ? 1 : 0])
             last = change.tick
         }
+        for point in pending { appendTempo(at: point.tick, microseconds: point.microseconds) }
         if conductor { data.appendTrack(metadata + Data([0, 255, 47, 0])) }
         // Reserve imported channels before assigning new and duplicated instrument tracks.
         let melodic = (UInt8(0)...15).filter { $0 != 9 }
@@ -1210,12 +1229,13 @@ private nonisolated func loadVoice(_ part: MIDITrack, into sampler: AVAudioUnitS
 
 extension MIDIComposition {
     enum ImportError: LocalizedError {
-        case empty, unsupported, unsupportedMeter, tooLong, tooManyTracks
+        case empty, unsupported, unsupportedMeter, unsupportedTempo, tooLong, tooManyTracks
 
         var errorDescription: String? {
             switch self {
             case .empty: "No notes, pitch bend or modulation events were found."
             case .unsupported: "Choose a format 0 or 1 Standard MIDI file."
+            case .unsupportedTempo: "This MIDI file contains an invalid tempo or a tempo outside 4–999 BPM."
             case .unsupportedMeter: "This MIDI file uses a changing or unsupported time signature."
             case .tooManyTracks: "This file would exceed the project's MIDI track limit."
             case .tooLong: "The file exceeds the 1024-bar editing limit."
@@ -1233,12 +1253,6 @@ extension MIDIComposition {
         let maxQuarters = Double(1024 * meter.barTicks) / Double(ticksPerBeat)
         try sequence.load(from: data, options: [])
         let range = AVMakeBeatRange(0, .greatestFiniteMagnitude)
-        var tempo: Int?
-        sequence.tempoTrack.enumerateEvents(in: range) { event, _, _ in
-            if let value = (event as? AVExtendedTempoEvent)?.tempo, value.isFinite, tempo == nil {
-                tempo = Int(max(4, min(999, value.rounded())))
-            }
-        }
         var parts = [MIDITrack]()
         var bars = 1
         let ppq = Double(ticksPerBeat)
@@ -1316,9 +1330,11 @@ extension MIDIComposition {
         guard parts.count < 65535 else { throw ImportError.tooManyTracks }
         guard bars <= 1024 else { throw ImportError.tooLong }
         let keys = signatures.keys
+        if let last = signatures.tempos.last { bars = max(bars, last.tick / meter.barTicks + 1) }
         if let last = keys.last { bars = max(bars, last.tick / meter.barTicks + 1) }
         guard bars <= 1024 else { throw ImportError.tooLong }
-        var result = MIDIComposition(bpm: tempo ?? 120, bars: bars, meter: meter)
+        var result = MIDIComposition(bpm: signatures.bpm, bars: bars, meter: meter)
+        result.tempoEvents = signatures.tempos
         result.keyChanges = keys
         result.tracks = parts
         return result
@@ -1506,7 +1522,7 @@ final class MIDIWorkspace: ObservableObject {
     }
 
     private func registerChange(from original: MIDIComposition) {
-        guard original.meter != composition.meter || original.keyChanges != composition.keyChanges || original.chords != composition.chords || original.bpm != composition.bpm || original.bars != composition.bars ||
+        guard original.tempoEvents != composition.tempoEvents || original.meter != composition.meter || original.keyChanges != composition.keyChanges || original.chords != composition.chords || original.bpm != composition.bpm || original.bars != composition.bars ||
                 original.tracks != composition.tracks || original.stems != composition.stems ||
                 original.outputVolume != composition.outputVolume || original.outputEQ != composition.outputEQ else { return }
         undoManager?.registerUndo(withTarget: self) { workspace in

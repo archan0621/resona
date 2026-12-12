@@ -70,6 +70,7 @@ struct MIDIRegionGroup {
     func excerpt(in song: MIDIComposition) -> MIDIComposition? {
         let unit = song.meter.barTicks
         var result = MIDIComposition(bpm: song.bpm, bars: (ticks.count + unit - 1) / unit, meter: song.meter)
+        result.copyTempo(from: song, in: ticks)
         result.keyChanges = song.keys(in: ticks)
         result.tracks = lanes.compactMap { lane in
             guard lane.hasMIDIContent else { return nil }

@@ -1272,6 +1272,7 @@ struct MIDIEditorView: View {
         let length = last.endTick - first.startTick
         let unit = composition.meter.barTicks
         var song = MIDIComposition(bpm: composition.bpm, bars: (length + unit - 1) / unit, meter: composition.meter)
+        song.copyTempo(from: composition, in: first.startTick..<last.endTick)
         song.keyChanges = composition.keys(in: first.startTick..<last.endTick)
         song.current = composition.chordInstrument(blocks, offset: first.startTick)
         exportMIDI(song, filename: "Chord Progression", endTick: length)
@@ -1300,7 +1301,7 @@ struct MIDIEditorView: View {
                 }
             })
         let number = composition.tracks.count + (composition.stems.firstIndex { $0.id == stem.id } ?? 0) + 1
-        return AudioStemRow(stem: binding, number: number, bpm: composition.bpm, view: view, height: laneHeight,
+        return AudioStemRow(stem: binding, number: number, tempoMap: composition.tempoMap, view: view, height: laneHeight,
                             step: arrangementSnap.step(barWidth: view.barWidth, division: snapTicks, meter: view.meter),
                             editing: { started in
                                 editingStem = started
@@ -1312,7 +1313,7 @@ struct MIDIEditorView: View {
                             analyze: { region in
                                 guard take == nil, !readingAudio, !rendering else { return }
                                 selectAudio(region.id)
-                                audioHarmony = AudioHarmonyRequest(stem: stem, region: region, bpm: composition.bpm, meter: composition.meter)
+                                audioHarmony = AudioHarmonyRequest(stem: stem, region: region, tempoMap: composition.tempoMap, meter: composition.meter)
                             },
                             relink: { chooseAudio(replacing: stem.id) },
                             remove: {
