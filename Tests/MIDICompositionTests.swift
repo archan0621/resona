@@ -1698,3 +1698,65 @@ extension MIDICompositionTests {
         XCTAssertEqual(SpectrumFrame.noteName(at: .nan), "—")
     }
 }
+
+extension MIDICompositionTests {
+    func testChordVocabularyCoversEveryBuiltQualityAndRoot() {
+        for quality in ChordQuality.allCases {
+            for pitch in 48..<60 {
+                let root = MIDINote(pitch: pitch, startTick: 10)
+                var song = MIDIComposition(notes: [root])
+                let ids = song.buildChord(from: root, quality: quality)
+                let chord = MIDIChord(root: pitch % 12, quality: quality, bass: pitch % 12)
+                XCTAssertTrue(song.current.selectedChords(ids).contains(chord), chord.name)
+                XCTAssertEqual(song.current.chord(at: 10), chord)
+                XCTAssertNil(song.current.chord(at: 490))
+            }
+        }
+        XCTAssertEqual(MIDIChord.matches([60, 67, 64, 72]).first?.name, "C")
+        XCTAssertEqual(MIDIChord.matches([52, 60, 67]).first?.name, "C/E")
+        XCTAssertEqual(MIDIChord.matches([54, 62, 69]).first?.name, "D/F♯")
+        XCTAssertEqual(MIDIChord.matches([63, 67, 72]).first?.name, "Cm/E♭")
+        XCTAssertEqual(MIDIChord.matches([60, 64, 67, 69]).map(\.name), ["C6", "Am7/C"])
+        XCTAssertEqual(MIDIChord.matches([57, 60, 64, 67]).first?.name, "Am7")
+        XCTAssertTrue(MIDIChord.matches([60, 64, 72]).isEmpty)
+        XCTAssertTrue(MIDIChord.matches([60, 61, 62]).isEmpty)
+    }
+
+    func testChordOverlapLoopSelectionAndInversion() {
+        var part = MIDITrack(notes: [MIDINote(pitch: 60, startTick: 0, durationTicks: 120, velocity: 71),
+                                     MIDINote(pitch: 64, startTick: 30), MIDINote(pitch: 67, startTick: 119)])
+        let ids = Set(part.notes.map(\.id))
+        let initial = part.notes
+        XCTAssertEqual(part.selectedChords(ids).first?.name, "C")
+        XCTAssertTrue(part.invert(ids, up: true))
+        XCTAssertEqual(part.selectedChords(ids).first?.name, "C/E")
+        XCTAssertTrue(part.invert(ids, up: false))
+        XCTAssertEqual(part.notes, initial)
+        part.setLoop(part.id, until: 3440, limit: 2)
+        XCTAssertEqual(part.chord(at: 1920 + 119)?.name, "C")
+        XCTAssertNil(part.chord(at: 1920 + 120))
+        part.notes[2].startTick = 120
+        XCTAssertTrue(part.selectedChords(ids).isEmpty)
+        XCTAssertFalse(part.invert(ids, up: true))
+        part.notes = initial
+        part.drums = true
+        XCTAssertNil(part.chord(at: 119))
+        XCTAssertTrue(part.selectedChords(ids).isEmpty)
+    }
+
+    func testChordInputTracksSustainedAndReplayedNotes() {
+        var input = ChordInput()
+        input.receive(.pedal(true))
+        for pitch in [60, 64, 67, 71] {
+            input.receive(.press(pitch, 80))
+            input.receive(.lift(pitch))
+        }
+        XCTAssertEqual(input.label, "Cmaj7")
+        input.receive(.press(64, 90))
+        input.receive(.pedal(false))
+        XCTAssertEqual(input.velocities, [64: 90])
+        XCTAssertEqual(input.label, "E4")
+        input.receive(.lift(64))
+        XCTAssertEqual(input.label, "")
+    }
+}

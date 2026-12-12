@@ -772,25 +772,6 @@ struct MIDITake {
     }
 }
 
-enum ChordQuality: String, CaseIterable {
-    case major = "Major", minor = "Minor", diminished = "Diminished", augmented = "Augmented"
-    case sus2 = "Sus2", sus4 = "Sus4", dominant7 = "7", major7 = "Maj7", minor7 = "Min7"
-
-    var intervals: [Int] {
-        switch self {
-        case .major: [0, 4, 7]
-        case .minor: [0, 3, 7]
-        case .diminished: [0, 3, 6]
-        case .augmented: [0, 4, 8]
-        case .sus2: [0, 2, 7]
-        case .sus4: [0, 5, 7]
-        case .dominant7: [0, 4, 7, 10]
-        case .major7: [0, 4, 7, 11]
-        case .minor7: [0, 3, 7, 10]
-        }
-    }
-}
-
 extension MIDIComposition {
     mutating func quantize(_ ids: Set<UUID>, step: Int) {
         guard step > 0 else { return }

@@ -66,6 +66,7 @@ struct MIDIEditorView: View {
     @State private var rendering = false
     @State private var errorMessage: String?
     @State private var showsLivePiano = false
+    @State private var inputNotes = ChordInput()
     @State private var showsLibrary = false
     @State private var showsMixer = false
     @State private var editingMixer = false
@@ -325,7 +326,7 @@ struct MIDIEditorView: View {
             }
             if showsLivePiano {
                 LivePianoView(accent: accent, panel: panel, part: composition.current, piano: piano,
-                              mix: composition.monitorMix, receive: capture) {
+                              mix: composition.monitorMix, input: inputNotes, receive: capture) {
                     closeKeyboard()
                 }
             }
@@ -484,7 +485,7 @@ struct MIDIEditorView: View {
                 }
                 Spacer(minLength: 0)
                 playbackButtons
-                positionDisplay
+                positionDisplay(compact: compact)
                 clickButtons
                 Spacer(minLength: 0)
                 Menu {
@@ -639,7 +640,23 @@ struct MIDIEditorView: View {
         .clipShape(RoundedRectangle(cornerRadius: 5))
     }
 
-    private var positionDisplay: some View {
+    private var selectionChords: [MIDIChord] {
+        composition.current.selectedChords(selectedNotes)
+    }
+
+    private var harmonyDisplay: (source: String, title: String) {
+        if !inputNotes.velocities.isEmpty, !composition.current.drums {
+            return ("MIDI IN", inputNotes.label)
+        }
+        if transport.isPlaying {
+            let chord = transport.remainingBeats == 0 ? composition.current.chord(at: transport.tick(bpm: composition.bpm)) : nil
+            return ("CHORD", chord?.name ?? "—")
+        }
+        if let chord = selectionChords.first { return ("SELECTION", chord.name) }
+        return ("CHORD", composition.current.chord(at: transport.tick(bpm: composition.bpm))?.name ?? "—")
+    }
+
+    private func positionDisplay(compact: Bool) -> some View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 1) {
                 Text(transport.remainingBeats > 0 ? "COUNT IN" : take == nil ? "BAR / BEAT" : "● REC")
@@ -663,6 +680,19 @@ struct MIDIEditorView: View {
                 .fixedSize()
             Divider().frame(height: 28)
             Text("4/4").font(.system(.caption, design: .monospaced)).fixedSize()
+            if !compact {
+                let display = harmonyDisplay
+                Divider().frame(height: 28)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(display.source).font(.system(size: 9, weight: .semibold))
+                    Text(display.title).font(.system(size: 16, weight: .medium, design: .rounded))
+                        .lineLimit(1).minimumScaleFactor(0.65)
+                }
+                .frame(width: 84, alignment: .leading).foregroundStyle(accent)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Chord Display").accessibilityValue(display.title)
+                .help("Live MIDI input, or the chord on the selected instrument track")
+            }
         }
         .padding(.horizontal, 10)
         .frame(height: 43)
@@ -1562,6 +1592,17 @@ struct MIDIEditorView: View {
                 }
                 Button("Delete Note", action: deleteSelected)
                     .disabled(rendering)
+            } else if let chord = selectionChords.first {
+                Divider()
+                LabeledContent("Chord", value: chord.name).foregroundStyle(accent)
+                let alternatives = selectionChords.dropFirst().map(\.name)
+                if !alternatives.isEmpty {
+                    Text("Also  " + alternatives.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+                }
+                HStack {
+                    Button("Invert ↓") { invertSelection(up: false) }.help("Move the top voice below the chord")
+                    Button("Invert ↑") { invertSelection(up: true) }.help("Move the bass above the chord")
+                }.controlSize(.small)
             } else if selectedNotes.isEmpty {
                 Text("Select a note to edit its velocity.")
                     .font(.caption)
@@ -1581,9 +1622,12 @@ struct MIDIEditorView: View {
 
     private var editorBar: some View {
         HStack(spacing: 10) {
-            Text("PIANO ROLL")
-                .font(.caption.bold())
-                .tracking(1)
+            if let chord = selectionChords.first {
+                Text(chord.name).foregroundStyle(accent).font(.headline)
+                    .lineLimit(1).accessibilityLabel("Selected Chord").accessibilityValue(chord.name)
+            } else {
+                Text("PIANO ROLL").font(.caption.bold()).tracking(1)
+            }
             Menu("Edit") { phraseMenu }.fixedSize()
             Picker("Piano Roll Tool", selection: $editorTool) {
                 Image(systemName: "pencil").accessibilityLabel("Draw Notes").tag(EditorTool.draw)
@@ -2126,6 +2170,12 @@ struct MIDIEditorView: View {
         .disabled(take != nil || rendering)
     }
 
+    private func invertSelection(up: Bool) {
+        guard take == nil, !rendering, drag == nil else { return }
+        if composition.current.invert(selectedNotes, up: up) { previewSelection() }
+        else { NSSound.beep() }
+    }
+
     private func transpose(_ semitones: Int) {
         guard take == nil, !rendering, drag == nil, !editingVelocity else { return }
         if composition.transpose(selectedNotes, by: semitones) {
@@ -2212,6 +2262,7 @@ struct MIDIEditorView: View {
     }
 
     private func capture(_ event: MIDITake.Event) {
+        inputNotes.receive(event)
         guard take != nil, let tick = transport.captureTick(bpm: composition.bpm) else { return }
         take?.receive(event, at: tick)
     }

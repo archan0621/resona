@@ -8,6 +8,7 @@ struct LivePianoView: View {
 
     let piano: MIDILivePiano
     let mix: InstrumentMix
+    let input: ChordInput
     let receive: (MIDITake.Event) -> Void
     let dismiss: () -> Void
     @State private var octaveShift = 0
@@ -34,6 +35,10 @@ struct LivePianoView: View {
         VStack(spacing: 9) {
             HStack(spacing: 12) {
                 Label(part.instrument, systemImage: "pianokeys").font(.headline)
+                if !part.drums, !input.velocities.isEmpty {
+                    Text(input.label).font(.headline).foregroundStyle(accent)
+                        .lineLimit(1).accessibilityLabel("Live Chord").accessibilityValue(input.label)
+                }
                 Spacer(minLength: 0)
                 Stepper("Octave C\(basePitch / 12 - 1)", value: $octaveShift, in: -5...4)
                     .help("Lower or raise the octave (Z / X)")
@@ -117,9 +122,10 @@ struct LivePianoView: View {
     private func pianoKey(_ key: String, semitone: Int, black: Bool) -> some View {
         let pitch = UInt8(basePitch + semitone)
         let pressed = heldKeys.values.contains(pitch) || mousePitch == pitch
+        let ringing = input.velocities[Int(pitch)] != nil
         let keyColor = black ? Color(red: 0.08, green: 0.11, blue: 0.16) : Color(white: 0.91)
         return RoundedRectangle(cornerRadius: black ? 5 : 7)
-            .fill(pressed ? accent : keyColor)
+            .fill(pressed ? accent : ringing ? accent.opacity(0.55) : keyColor)
             .overlay(alignment: .bottom) {
                 Text(key)
                     .font(.system(.callout, design: .monospaced).weight(.semibold))
