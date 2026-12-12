@@ -736,6 +736,93 @@ extension MIDITimeTransformTests {
 }
 
 extension MIDITimeTransformTests {
+    func testTempoCurveFollowsDestinationThroughEditingCopyAndMove() throws {
+        let curve = MIDITempoCurve(bend: -0.75, division: 32)
+        var song = MIDIComposition(bars: 2)
+        song.tempoEvents = [.init(tick: 0, microseconds: 500123), .init(tick: 480, microseconds: 600123)]
+        XCTAssertTrue(song.setTempoCurve(curve, at: 480))
+        XCTAssertTrue(song.moveTempo(from: 480, to: 720, bpm: 100))
+        XCTAssertTrue(song.copyTempoPoint(from: 720, to: 1440))
+        XCTAssertEqual(song.tempoEvents.map(\.microseconds), [500123, 600123, 600123])
+        XCTAssertEqual(song.tempoEvents.map(\.curve), [nil, curve, curve])
+        XCTAssertTrue(song.setTempo(90, at: 720))
+        XCTAssertEqual(song.tempoEvents[1].curve, curve)
+        XCTAssertEqual(song.tempoEvents[1].microseconds, 666667)
+        XCTAssertTrue(song.setTempoCurve(nil, at: 1440))
+        XCTAssertEqual(song.tempoEvents.map(\.curve), [nil, curve, nil])
+        XCTAssertEqual(try MIDIProject.read(MIDIProject(song).data()).composition, song)
+        let valid = song
+        XCTAssertFalse(song.setTempoCurve(curve, at: 0))
+        XCTAssertFalse(song.setTempoCurve(curve, at: 123))
+        XCTAssertFalse(song.setTempoCurve(.init(bend: 1.01), at: 720))
+        XCTAssertFalse(song.setTempoCurve(.init(bend: .nan), at: 720))
+        XCTAssertFalse(song.setTempoCurve(.init(division: 3), at: 720))
+        XCTAssertEqual(song, valid)
+    }
+
+    func testInsertingTempoInsideCurveSplitsNormalizedShape() throws {
+        for bend in [-1.0, -0.5, 0, 0.5, 1] {
+            var song = MIDIComposition(bpm: 80, bars: 2)
+            let curve = MIDITempoCurve(bend: bend, division: 32)
+            XCTAssertTrue(song.setTempo(80, at: 480))
+            XCTAssertTrue(song.setTempo(208, at: 2400))
+            XCTAssertTrue(song.setTempoCurve(curve, at: 2400))
+            let split = curve.fraction(0.25)
+            XCTAssertTrue(song.setTempo(80 + Int(128 * split), at: 960))
+            XCTAssertEqual(song.tempoEvents.map(\.tick), [480, 960, 2400])
+            XCTAssertNil(song.tempoEvents[0].curve)
+            let left = try XCTUnwrap(song.tempoEvents[1].curve)
+            let right = try XCTUnwrap(song.tempoEvents[2].curve)
+            XCTAssertEqual([left.division, right.division], [32, 32])
+            for u in [0.0, 0.25, 0.5, 0.75, 1] {
+                XCTAssertEqual(split * left.fraction(u), curve.fraction(0.25 * u), accuracy: 1e-12)
+                XCTAssertEqual(split + (1 - split) * right.fraction(u),
+                               curve.fraction(0.25 + 0.75 * u), accuracy: 1e-12)
+            }
+        }
+    }
+
+    func testTempoCurveExtendsBarsForAudioOrRejectsAtomically() {
+        for bars in [1, 1024] {
+            var song = MIDIComposition(bpm: 120, bars: bars)
+            let start = song.endTick - 1920
+            if start > 0 { XCTAssertTrue(song.setTempo(120, at: start)) }
+            XCTAssertTrue(song.setTempo(240, at: start + 1440))
+            let region = AudioRegion(startTick: start, firstFrame: 0, endFrame: 83000)
+            song.stems = [AudioStem(name: "Guide", bookmark: Data([1]), scoped: false, rate: 48000,
+                                    frames: 83000, peaks: Data([0]), regions: [region])]
+            let original = song
+            let result = song.setTempoCurve(.init(), at: start + 1440)
+            if bars == 1 {
+                XCTAssertTrue(result)
+                XCTAssertEqual(song.bars, 2)
+                XCTAssertEqual(song.stems, original.stems)
+            } else {
+                XCTAssertFalse(result)
+                XCTAssertEqual(song, original)
+            }
+        }
+    }
+
+    func testInsertAtPlayheadChasesExactTempoAndOnlySplitsActiveCurve() {
+        var song = MIDIComposition(bpm: 120, bars: 1)
+        let curve = MIDITempoCurve(bend: 0.5, division: 64)
+        song.tempoEvents = [.init(tick: 960, bpm: 180, curve: curve),
+                            .init(tick: 1200, microseconds: 600123)]
+        let effective = song.tempoMap.microseconds(at: 480)
+        XCTAssertTrue(song.insertTempoPoint(at: 480))
+        XCTAssertEqual(song.tempoEvents[0].microseconds, effective)
+        XCTAssertNotNil(song.tempoEvents[0].curve)
+        XCTAssertNotNil(song.tempoEvents[1].curve)
+        XCTAssertTrue(song.insertTempoPoint(at: 1410))
+        XCTAssertEqual(song.tempoEvents.last, MIDITempoPoint(tick: 1410, microseconds: 600123))
+        let original = song
+        XCTAssertFalse(song.insertTempoPoint(at: 0))
+        XCTAssertFalse(song.insertTempoPoint(at: 480))
+        XCTAssertFalse(song.insertTempoPoint(at: 1920))
+        XCTAssertEqual(song, original)
+    }
+
     func testTempoPointsSetReplaceDeleteAndRejectInvalidEditsAtomically() {
         var song = MIDIComposition(bpm: 120, bars: 2, meter: MIDIMeter(7, 8))
         XCTAssertTrue(song.setTempo(90, at: 1680))

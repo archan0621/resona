@@ -384,11 +384,40 @@ extension MIDIComposition {
     }
 }
 
+private extension MIDITempoCurve {
+    /// Restrict the quadratic to either side of the split and normalize each
+    /// piece to its own endpoints. The two pieces retain the original slope.
+    func split(at u: Double) -> (left: Self, right: Self) {
+        let left = bend * u / (1 + bend * (1 - u))
+        let right = bend * (1 - u) / (1 - bend * u)
+        return (Self(bend: min(1, max(-1, left)), division: division),
+                Self(bend: min(1, max(-1, right)), division: division))
+    }
+}
+
 extension MIDIComposition {
-    /// Tick zero is the project tempo. Later points take effect until the next change.
+    /// Each destination owns the transition from the preceding point.
+    @discardableResult
+    mutating func setTempoCurve(_ curve: MIDITempoCurve?, at tick: Int) -> Bool {
+        guard tick > 0, tick < endTick, curve?.isValid != false,
+              let index = tempoEvents.firstIndex(where: { $0.tick == tick }) else { return false }
+        var next = self
+        next.tempoEvents[index].curve = curve
+        return commitTempo(next)
+    }
+
     @discardableResult
     mutating func setTempo(_ value: Int?, at tick: Int) -> Bool {
         updateTempo(value, at: tick, replacing: tick)
+    }
+
+    @discardableResult
+    mutating func insertTempoPoint(at tick: Int) -> Bool {
+        guard tick > 0, tick < endTick else { return false }
+        let point = MIDITempoPoint(tick: tick, microseconds: tempoMap.microseconds(at: tick))
+        var next = self
+        guard next.placeTempoPoint(point, splittingCurve: true) else { return false }
+        return commitTempo(next)
     }
 
     @discardableResult
@@ -418,14 +447,36 @@ extension MIDIComposition {
             let original = index.map { tempoEvents[$0] }
             if let index, !copy { next.tempoEvents.remove(at: index) }
             if let value {
-                let position = next.tempoEvents.firstIndex { $0.tick >= tick } ?? next.tempoEvents.count
-                guard position == next.tempoEvents.count || next.tempoEvents[position].tick != tick else { return false }
-                var point = MIDITempoPoint(tick: tick, bpm: value)
+                var point = MIDITempoPoint(tick: tick, bpm: value, curve: original?.curve)
                 // Horizontal drags must preserve the file's exact microseconds per quarter.
                 if let original, original.bpm == value { point.microseconds = original.microseconds }
-                next.tempoEvents.insert(point, at: position)
+                guard next.placeTempoPoint(point, splittingCurve: original == nil && !copy) else { return false }
             }
         }
+        return commitTempo(next)
+    }
+
+    private mutating func placeTempoPoint(_ inserted: MIDITempoPoint, splittingCurve: Bool) -> Bool {
+        let index = tempoEvents.firstIndex { $0.tick >= inserted.tick } ?? tempoEvents.count
+        var point = inserted
+        if index < tempoEvents.count {
+            let destination = tempoEvents[index]
+            guard destination.tick != inserted.tick else { return false }
+            if splittingCurve, let curve = destination.curve {
+                let start = index > 0 ? tempoEvents[index - 1].tick : 0
+                let u = Double(inserted.tick - start) / Double(destination.tick - start)
+                let halves = curve.split(at: u)
+                point.curve = halves.left
+                tempoEvents[index].curve = halves.right
+            }
+        }
+        tempoEvents.insert(point, at: index)
+        return true
+    }
+
+    mutating func commitTempo(_ proposed: MIDIComposition) -> Bool {
+        var next = proposed
+        guard MIDITempoPoint.valid(next.tempoEvents, bpm: next.bpm, limit: next.endTick) else { return false }
         if !next.stems.isEmpty {
             let required = next.requiredBars(at: next.bpm)
             guard required <= 1024 else { return false }
