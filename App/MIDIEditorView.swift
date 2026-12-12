@@ -43,6 +43,7 @@ struct MIDIEditorView: View {
     @State private var pastedSpan: (ids: Set<UUID>, time: Range<Int>)?
     @State private var selectedNotes: Set<UUID> = []
     @State private var selectedTime: Range<Int>?
+    @State private var audioSelection: UUID?
     @State private var selectedRegions: Set<RegionKey> = []
     @State private var regionClipboard: MIDIRegionGroup?
     @State private var copiedFromTrack: UUID?
@@ -112,6 +113,7 @@ struct MIDIEditorView: View {
     private var minimumBars: Int { composition.requiredBars(at: composition.bpm) }
 
     private func activate(_ index: Int) {
+        audioSelection = nil
         preview.stop()
         pastedSpan = nil
         composition.active = index
@@ -371,7 +373,11 @@ struct MIDIEditorView: View {
             }
             if let cycle, cycle.upperBound > bars * MIDIComposition.ticksPerBar { self.cycle = nil }
         }
+        .onChange(of: selectedNotes) { _, notes in if !notes.isEmpty { audioSelection = nil } }
+        .onChange(of: selectedTime) { _, time in if time != nil { audioSelection = nil } }
+        .onChange(of: selectedRegions) { _, ids in if !ids.isEmpty { audioSelection = nil } }
         .onExitCommand {
+            audioSelection = nil
             selectedNotes.removeAll()
             selectedTime = nil
             selectedRegions.removeAll()
@@ -491,6 +497,10 @@ struct MIDIEditorView: View {
             if event.type == .keyDown, !(event.window?.firstResponder is NSTextView),
                modifiers == .command,
                let action = PhraseAction(rawValue: event.keyCode) {
+                if let audioSelection, action == .repeatNotes {
+                    if !event.isARepeat { performAudio(audioSelection, .duplicate) }
+                    return true
+                }
                 if !event.isARepeat { editPhrase(action) }
                 return true
             }
@@ -656,6 +666,10 @@ struct MIDIEditorView: View {
         guard event.type == .keyDown, !(event.window?.firstResponder is NSTextView),
               placement == nil, resizingRegionFrom == nil, drag == nil else { return false }
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        if modifiers.isEmpty, let audioSelection, event.keyCode == 51 || event.keyCode == 117 {
+            if !event.isARepeat { performAudio(audioSelection, .delete) }
+            return true
+        }
         if modifiers.isEmpty, event.keyCode == 37, !showsLivePiano, regionSelected, take == nil {
             if !event.isARepeat { composition.toggleLoops(selectedRegions) }
             return true
@@ -666,6 +680,9 @@ struct MIDIEditorView: View {
         }
         guard modifiers == .command else { return false }
         switch event.keyCode {
+        case 17:
+            guard let audioSelection else { return false }
+            if !event.isARepeat { performAudio(audioSelection, .split(transport.tick(bpm: composition.bpm))) }
         case 123, 124:
             let step = 1 / log2(Double(view.bars) * 4)
             zoomTracks(view, to: view.zoom + (event.keyCode == 124 ? step : -step))
@@ -752,6 +769,19 @@ struct MIDIEditorView: View {
         }
     }
 
+    private func selectAudio(_ id: UUID?) {
+        selectedNotes.removeAll()
+        selectedTime = nil
+        selectedRegions.removeAll()
+        audioSelection = id
+    }
+
+    private func performAudio(_ id: UUID, _ action: MIDIComposition.AudioAction) {
+        guard take == nil, !rendering, !editingStem, !readingAudio else { return }
+        do { selectAudio(try composition.editAudio(id, action)) }
+        catch { errorMessage = error.localizedDescription }
+    }
+
     private func audioRow(_ stem: AudioStem, view: ArrangementViewport) -> some View {
         let binding = Binding<AudioStem>(
             get: { composition.stems.first { $0.id == stem.id } ?? stem },
@@ -767,11 +797,13 @@ struct MIDIEditorView: View {
                                 editingStem = started
                                 workspace.editing(started)
                                 if !started { checkpoint() }
-                            }, restore: {
-                                do { try composition.restoreStem(stem.id) }
-                                catch { errorMessage = error.localizedDescription }
-                            }, relink: { chooseAudio(replacing: stem.id) },
-                            remove: { composition.stems.removeAll { $0.id == stem.id } })
+                            }, selection: audioSelection, select: selectAudio,
+                            playhead: transport.tick(bpm: composition.bpm), perform: performAudio,
+                            relink: { chooseAudio(replacing: stem.id) },
+                            remove: {
+                                audioSelection = nil
+                                composition.stems.removeAll { $0.id == stem.id }
+                            })
     }
 
     private func arrangementControls(_ view: ArrangementViewport) -> some View {
@@ -2126,6 +2158,10 @@ struct MIDIEditorView: View {
     }
 
     private func deleteSelected() {
+        if let audioSelection {
+            performAudio(audioSelection, .delete)
+            return
+        }
         if regionSelected, selectedTime == nil, selectedNotes.isEmpty {
             composition.removeRegions(selectedRegions)
             activate(composition.active)

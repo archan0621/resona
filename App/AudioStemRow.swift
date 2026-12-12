@@ -8,19 +8,23 @@ struct AudioStemRow: View {
     let height: Double
     let step: Int
     let editing: (Bool) -> Void
-    let restore: () -> Void
+    let selection: UUID?
+    let select: (UUID?) -> Void
+    let playhead: Int
+    let perform: (UUID, MIDIComposition.AudioAction) -> Void
     let relink: () -> Void
     let remove: () -> Void
 
-    @State private var dragStart: AudioStem?
-    @State private var edit = AudioStem.Edit.move
-    private var length: String { String(format: "%.3f s", Double(stem.visibleFrames) / stem.rate) }
+    @State private var dragStart: AudioRegion?
+    @State private var edit = AudioRegion.Edit.move
     private let blue = Color(red: 0.24, green: 0.65, blue: 1)
-    private var duration: Int { stem.durationTicks(bpm: bpm) }
-    private var position: String {
-        let beat = stem.startTick / MIDIComposition.ticksPerBeat
-        let tick = stem.startTick % MIDIComposition.ticksPerBeat
-        return "\(beat / 4 + 1).\(beat % 4 + 1)" + (tick == 0 ? "" : " +\(tick)t")
+    private var scale: Double { stem.framesPerTick(bpm) }
+
+    private func position(_ part: AudioRegion) -> String {
+        let beat = part.startTick / MIDIComposition.ticksPerBeat
+        let tick = part.startTick % MIDIComposition.ticksPerBeat
+        let length = String(format: "%.3f s", Double(part.visibleFrames) / stem.rate)
+        return "\(beat / 4 + 1).\(beat % 4 + 1)" + (tick == 0 ? "" : " +\(tick)t") + " · " + length
     }
 
     var body: some View {
@@ -54,82 +58,119 @@ struct AudioStemRow: View {
             .frame(width: 184, height: height)
             .background(Color(red: 0.12, green: 0.15, blue: 0.21))
             Rectangle().fill(.white.opacity(0.09)).frame(width: 1)
-            Canvas { context, size in
-                let left = view.xForTick(stem.startTick)
-                let width = view.tickWidth(duration)
-                let rect = CGRect(x: left, y: 8, width: width, height: size.height - 16)
-                let visible = rect.intersection(CGRect(origin: .zero, size: size))
-                guard !visible.isNull, visible.width > 0 else { return }
-                let outline = Path(roundedRect: rect, cornerRadius: 5)
-                let color = stem.muted ? Color.gray : blue
-                context.fill(outline, with: .color(color.opacity(0.32)))
-                context.stroke(outline, with: .color(color.opacity(0.9)))
-                let title = dragStart == nil ? stem.name : position + "    " + length
-                if visible.width > 32 {
-                    context.draw(Text(title).font(.system(size: 10, weight: .semibold)).foregroundColor(.white),
-                                 in: CGRect(x: visible.minX + 5, y: rect.minY + 3, width: visible.width - 10, height: 14))
-                }
-                let center = rect.midY + 7
-                let framesPerPeak = Double((stem.frames + 4095) / 4096)
-                let binOffset = Double(stem.firstFrame) / framesPerPeak
-                let scale = Double(stem.visibleFrames) / framesPerPeak / width
-                var waveform = Path()
-                for x in stride(from: visible.minX, to: visible.maxX, by: 1) {
-                    let first = max(0, Int(binOffset + (x - left) * scale))
-                    let end = min(stem.peaks.count, Int(ceil(binOffset + (x + 1 - left) * scale)))
-                    guard first < end else { continue }
-                    let peak = Double(stem.peaks[first..<end].max() ?? 0) / 255
-                    let amplitude = max(0.5, peak * (rect.height - 22) / 2)
-                    waveform.move(to: CGPoint(x: x, y: center - amplitude))
-                    waveform.addLine(to: CGPoint(x: x, y: center + amplitude))
-                }
-                context.stroke(waveform, with: .color(.white.opacity(stem.muted ? 0.38 : 0.88)), lineWidth: 1)
-                if width > 12 {
-                    for x in [rect.minX + 3, rect.maxX - 5] {
-                        let grip = CGRect(x: x, y: rect.maxY - 15, width: 2, height: 12)
-                        context.fill(Path(roundedRect: grip, cornerRadius: 1), with: .color(.white.opacity(0.8)))
-                    }
+            ZStack(alignment: .topLeading) {
+                Color.clear.contentShape(Rectangle()).onTapGesture { select(nil) }
+                ForEach(stem.regions) { part in
+                    region(part)
                 }
             }
             .frame(width: view.width, height: height)
-            .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .local)
-                .onChanged { value in
-                    if dragStart == nil {
-                        let left = view.xForTick(stem.startTick)
-                        let right = view.xForTick(stem.startTick + duration)
-                        let point = value.startLocation
-                        guard (left...right).contains(point.x), (8...height - 8).contains(point.y) else { return }
-                        let grip = min(12, (right - left) / 3)
-                        edit = .move
-                        if point.y >= height - 29 {
-                            if point.x < left + grip { edit = .left }
-                            if point.x > right - grip { edit = .right }
-                        }
-                        dragStart = stem
-                        editing(true)
-                    }
-                    guard let start = dragStart else { return }
-                    let delta = view.tickDelta(value.translation.width, step: step)
-                    stem = start.edited(edit, by: delta, bpm: bpm, bars: view.bars, minimum: step)
-                }
-                .onEnded { _ in
-                    if dragStart != nil { dragStart = nil; editing(false) }
-                })
-            .accessibilityLabel("Audio region \(stem.name)")
-            .accessibilityValue(position + " · " + length)
-            .help("Drag to move · Drag lower corners to trim · Right-click for track options")
+            .coordinateSpace(name: stem.id)
+            .clipped()
         }
         .frame(height: height)
         .contextMenu { actions }
         .overlay(alignment: .bottom) { Divider() }
     }
 
+    private func region(_ part: AudioRegion) -> some View {
+        let left = view.xForTick(part.startTick)
+        let width = view.tickWidth(part.duration(scale))
+        let rect = CGRect(x: left, y: 8, width: width, height: height - 16)
+        let visible = rect.intersection(CGRect(x: 0, y: 0, width: view.width, height: height))
+        return Canvas { context, _ in
+            guard !visible.isNull else { return }
+            context.translateBy(x: -visible.minX, y: -visible.minY)
+            draw(part, in: &context, rect: rect, visible: visible)
+        }
+        .frame(width: visible.width, height: visible.height)
+        .contentShape(Rectangle())
+        .onTapGesture { select(part.id) }
+        .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .named(stem.id))
+            .onChanged { value in
+                if dragStart == nil {
+                    let point = value.startLocation
+                    let grip = min(12, width / 3)
+                    edit = .move
+                    if point.y >= height - 29 {
+                        if point.x < left + grip { edit = .left }
+                        if point.x > rect.maxX - grip { edit = .right }
+                    }
+                    select(part.id)
+                    dragStart = part
+                    editing(true)
+                }
+                guard let start = dragStart, let index = stem.regions.firstIndex(where: { $0.id == start.id }) else { return }
+                let delta = view.tickDelta(value.translation.width, step: step)
+                stem.regions[index] = start.edited(edit, by: delta, scale: scale, frames: stem.frames,
+                                                   bars: view.bars, minimum: step)
+            }
+            .onEnded { _ in
+                if dragStart != nil { dragStart = nil; editing(false) }
+            })
+        .contextMenu {
+            Button("Split at Playhead    ⌘T") { perform(part.id, .split(playhead)) }
+                .disabled(playhead <= part.startTick || playhead >= part.startTick + part.duration(scale))
+            Button("Repeat Region    ⌘R") { perform(part.id, .duplicate) }
+            Button("Restore Full Audio") { perform(part.id, .restore) }
+                .disabled(part.firstFrame == 0 && part.endFrame == stem.frames)
+            Button("Move to Project Start") {
+                if let index = stem.regions.firstIndex(where: { $0.id == part.id }) {
+                    stem.regions[index].startTick = 0
+                    select(part.id)
+                }
+            }
+            Button("Delete Audio Region", role: .destructive) { perform(part.id, .delete) }
+            Divider()
+            actions
+        }
+        .accessibilityLabel("Audio region \(stem.name)")
+        .accessibilityValue(position(part))
+        .help("Drag to move · Drag lower corners to trim · Right-click for region options")
+        .offset(x: visible.isNull ? 0 : visible.minX, y: 8)
+        .zIndex(selection == part.id ? 1 : 0)
+    }
+
+    private func draw(_ part: AudioRegion, in context: inout GraphicsContext, rect: CGRect, visible: CGRect) {
+        let outline = Path(roundedRect: rect, cornerRadius: 5)
+        let color = stem.muted ? Color.gray : blue
+        context.fill(outline, with: .color(color.opacity(selection == part.id ? 0.65 : 0.32)))
+        context.stroke(outline, with: .color(selection == part.id ? .white : color), lineWidth: selection == part.id ? 2 : 1)
+        let title = dragStart?.id == part.id ? position(part) : stem.name
+        if visible.width > 32 {
+            context.draw(Text(title).font(.system(size: 10, weight: .semibold)).foregroundColor(.white),
+                         in: CGRect(x: visible.minX + 5, y: rect.minY + 3, width: visible.width - 10, height: 14))
+        }
+        let center = rect.midY + 7
+        let framesPerPeak = Double((stem.frames + 4095) / 4096)
+        let binOffset = Double(part.firstFrame) / framesPerPeak
+        let scale = Double(part.visibleFrames) / framesPerPeak / rect.width
+        var waveform = Path()
+        for x in stride(from: visible.minX, to: visible.maxX, by: 1) {
+            let first = max(0, Int(binOffset + (x - rect.minX) * scale))
+            let end = min(stem.peaks.count, Int(ceil(binOffset + (x + 1 - rect.minX) * scale)))
+            guard first < end else { continue }
+            let peak = Double(stem.peaks[first..<end].max() ?? 0) / 255
+            let amplitude = max(0.5, peak * (rect.height - 22) / 2)
+            waveform.move(to: CGPoint(x: x, y: center - amplitude))
+            waveform.addLine(to: CGPoint(x: x, y: center + amplitude))
+        }
+        context.stroke(waveform, with: .color(.white.opacity(stem.muted ? 0.38 : 0.88)), lineWidth: 1)
+        if rect.width > 12 {
+            for x in [rect.minX + 3, rect.maxX - 5] {
+                let grip = CGRect(x: x, y: rect.maxY - 15, width: 2, height: 12)
+                context.fill(Path(roundedRect: grip, cornerRadius: 1), with: .color(.white.opacity(0.8)))
+            }
+        }
+    }
+
     @ViewBuilder
     private var actions: some View {
-        Button("Restore Full Audio", action: restore)
-            .disabled(stem.trimIn == nil && stem.trimOut == nil)
-        Button("Move to Project Start") { stem.startTick = 0 }
+        if stem.regions.isEmpty {
+            Button("Restore Full Audio") {
+                stem.regions = [AudioRegion(startTick: 0, firstFrame: 0, endFrame: stem.frames)]
+            }.disabled(Double(stem.frames) / scale > Double(view.bars * MIDIComposition.ticksPerBar))
+        }
         Button("Center Pan") { stem.pan = 0 }
         Button("Relink Audio File…", action: relink)
         Divider()

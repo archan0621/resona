@@ -9,12 +9,7 @@ struct AudioStem: Codable, Equatable, Identifiable, Sendable {
     let rate: Double
     let frames: Int64
     let peaks: Data
-    var startTick: Int
-    var trimIn: Int64?
-    var trimOut: Int64?
-    var firstFrame: Int64 { trimIn ?? 0 }
-    var endFrame: Int64 { trimOut ?? frames }
-    var visibleFrames: Int64 { endFrame - firstFrame }
+    var regions: [AudioRegion]
     var volume: Float = 1
     var pan: Float = 0
     var muted = false
@@ -65,7 +60,8 @@ struct AudioStem: Codable, Equatable, Identifiable, Sendable {
         let scoped = try? url.bookmarkData(options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess])
         let link = try scoped ?? url.bookmarkData(options: .minimalBookmark)
         return Self(name: url.lastPathComponent, bookmark: link, scoped: scoped != nil,
-                    rate: format.sampleRate, frames: offset, peaks: Data(peaks), startTick: tick)
+                    rate: format.sampleRate, frames: offset, peaks: Data(peaks),
+                    regions: [AudioRegion(startTick: tick, firstFrame: 0, endFrame: offset)])
     }
 
     func open() throws -> AVAudioFile {
@@ -83,76 +79,166 @@ struct AudioStem: Codable, Equatable, Identifiable, Sendable {
         return file
     }
 
-    func durationTicks(bpm: Int) -> Int {
-        max(1, Int(ceil((Double(visibleFrames) - 0.5) / framesPerTick(bpm))))
+    func framesPerTick(_ bpm: Int) -> Double {
+        rate * 60 / Double(bpm * MIDIComposition.ticksPerBeat)
     }
 
-    private func framesPerTick(_ bpm: Int) -> Double {
-        rate * 60 / Double(bpm * MIDIComposition.ticksPerBeat)
+    func isValid(bpm: Int, bars: Int) -> Bool {
+        guard (1...Int64(UInt32.max)).contains(frames), (1...768000).contains(rate),
+              !bookmark.isEmpty, (1...4096).contains(peaks.count),
+              (0...1).contains(volume), (-1...1).contains(pan),
+              Set(regions.map(\.id)).count == regions.count else { return false }
+        return regions.allSatisfy {
+            $0.firstFrame >= 0 && $0.endFrame <= frames && $0.firstFrame < $0.endFrame &&
+            $0.startTick >= 0 && $0.startTick <= bars * MIDIComposition.ticksPerBar - $0.duration(framesPerTick(bpm))
+        }
+    }
+
+    func matchesTimeline(_ other: Self) -> Bool {
+        id == other.id && bookmark == other.bookmark && regions == other.regions
+    }
+
+    // Keep one decoder and sample-rate converter across an unedited cut.
+    func playbackRegions(bpm: Int) -> [AudioRegion] {
+        let scale = framesPerTick(bpm)
+        var result = [AudioRegion]()
+        for region in regions.sorted(by: { $0.startTick < $1.startTick }) {
+            if let last = result.last, last.endFrame == region.firstFrame,
+               last.frame(at: region.startTick, scale: scale) == region.firstFrame {
+                result[result.count - 1].endFrame = region.endFrame
+            } else {
+                result.append(region)
+            }
+        }
+        return result
+    }
+}
+
+extension AudioStem {
+    init(from decoder: Decoder) throws {
+        let data = try decoder.container(keyedBy: CodingKeys.self)
+        id = try data.decode(UUID.self, forKey: .id)
+        name = try data.decode(String.self, forKey: .name)
+        bookmark = try data.decode(Data.self, forKey: .bookmark)
+        scoped = try data.decode(Bool.self, forKey: .scoped)
+        rate = try data.decode(Double.self, forKey: .rate)
+        frames = try data.decode(Int64.self, forKey: .frames)
+        peaks = try data.decode(Data.self, forKey: .peaks)
+        volume = try data.decode(Float.self, forKey: .volume)
+        pan = try data.decode(Float.self, forKey: .pan)
+        muted = try data.decode(Bool.self, forKey: .muted)
+        solo = try data.decode(Bool.self, forKey: .solo)
+        if data.contains(.regions) {
+            regions = try data.decode([AudioRegion].self, forKey: .regions)
+        } else {
+            enum Legacy: CodingKey { case startTick, trimIn, trimOut }
+            let old = try decoder.container(keyedBy: Legacy.self)
+            regions = [try AudioRegion(id: id, startTick: old.decode(Int.self, forKey: .startTick),
+                                       firstFrame: old.decodeIfPresent(Int64.self, forKey: .trimIn) ?? 0,
+                                       endFrame: old.decodeIfPresent(Int64.self, forKey: .trimOut) ?? frames)]
+        }
+    }
+}
+
+struct AudioRegion: Codable, Equatable, Identifiable, Sendable {
+    var id = UUID()
+    var startTick: Int
+    var firstFrame: Int64
+    var endFrame: Int64
+    var visibleFrames: Int64 { endFrame - firstFrame }
+
+    func duration(_ scale: Double) -> Int {
+        let length = max(1, Int(ceil((Double(visibleFrames) - 0.5) / scale)))
+        guard startTick >= 0, startTick <= 1024 * MIDIComposition.ticksPerBar else { return length }
+        if length > 1, frame(at: startTick + length - 1, scale: scale) >= endFrame { return length - 1 }
+        return frame(at: startTick + length, scale: scale) < endFrame ? length + 1 : length
+    }
+
+    func frame(at tick: Int, scale: Double) -> Int64 {
+        firstFrame + Int64((Double(tick) * scale).rounded()) - Int64((Double(startTick) * scale).rounded())
     }
 
     enum Edit { case move, left, right }
 
-    func edited(_ edit: Edit, by delta: Int, bpm: Int, bars: Int, minimum: Int) -> Self {
+    func edited(_ edit: Edit, by delta: Int, scale: Double, frames: Int64, bars: Int, minimum: Int) -> Self {
         var result = self
         let limit = bars * MIDIComposition.ticksPerBar
-        let duration = durationTicks(bpm: bpm)
+        let duration = duration(scale)
         let keep = min(duration, max(1, minimum))
-        let scale = framesPerTick(bpm)
         switch edit {
         case .move:
             result.startTick = min(limit - duration, max(0, startTick + delta))
         case .left:
             let available = Int((Double(firstFrame) / scale).rounded())
             let shift = min(duration - keep, max(-min(startTick, available), delta))
-            let frame = max(0, firstFrame + Int64((Double(shift) * scale).rounded()))
-            guard frame < endFrame else { return self }
             result.startTick += shift
-            result.trimIn = frame == 0 ? nil : frame
+            result.firstFrame = max(0, frame(at: result.startTick, scale: scale))
         case .right:
             let length = min(limit - startTick, max(keep, duration + delta))
             guard length != duration else { return self }
-            let frame = min(frames, firstFrame + Int64((Double(length) * scale).rounded()))
-            guard frame > firstFrame else { return self }
-            result.trimOut = frame == frames ? nil : frame
+            result.endFrame = min(frames, frame(at: startTick + length, scale: scale))
         }
-        return result.isValid(bpm: bpm, bars: bars) ? result : self
-    }
-
-    func isValid(bpm: Int, bars: Int) -> Bool {
-        (1...Int64(UInt32.max)).contains(frames) && (1...768000).contains(rate) &&
-        firstFrame >= 0 && endFrame <= frames && firstFrame < endFrame &&
-        !bookmark.isEmpty && (1...4096).contains(peaks.count) &&
-        (0...1).contains(volume) && (-1...1).contains(pan) &&
-        startTick >= 0 && startTick <= bars * MIDIComposition.ticksPerBar - durationTicks(bpm: bpm)
-    }
-
-    func matchesTimeline(_ other: Self) -> Bool {
-        id == other.id && startTick == other.startTick && bookmark == other.bookmark &&
-            firstFrame == other.firstFrame && endFrame == other.endFrame
+        guard result.firstFrame < result.endFrame, result.startTick + result.duration(scale) <= limit else { return self }
+        return result
     }
 }
 
 extension MIDIComposition {
     var soloing: Bool { tracks.contains(where: \.solo) || stems.contains(where: \.solo) }
     var hasAudibleContent: Bool {
-        !audibleTracks.isEmpty || stems.contains { !$0.muted && (!soloing || $0.solo) }
+        !audibleTracks.isEmpty || stems.contains { !$0.regions.isEmpty && !$0.muted && (!soloing || $0.solo) }
     }
 
     func requiredBars(at tempo: Int) -> Int {
         let unit = Self.ticksPerBar
-        let audioEnd = stems.map { $0.startTick + $0.durationTicks(bpm: tempo) }.max() ?? 0
+        let audioEnd = stems.compactMap { stem in
+            stem.regions.map { $0.startTick + $0.duration(stem.framesPerTick(tempo)) }.max()
+        }.max() ?? 0
         return max(tracks.map(\.length).max() ?? 1, (audioEnd + unit - 1) / unit)
     }
 
-    mutating func restoreStem(_ id: UUID) throws {
-        guard let index = stems.firstIndex(where: { $0.id == id }) else { return }
-        var full = stems[index].edited(.left, by: -stems[index].startTick, bpm: bpm, bars: bars, minimum: 1)
-        full.trimIn = nil
-        full.trimOut = nil
-        guard full.isValid(bpm: bpm, bars: 1024) else { throw AudioStem.Failure.tooLong }
-        stems[index] = full
+    enum AudioAction { case split(Int), duplicate, restore, delete }
+
+    @discardableResult
+    mutating func editAudio(_ id: UUID, _ action: AudioAction) throws -> UUID? {
+        guard let lane = stems.firstIndex(where: { $0.regions.contains { $0.id == id } }),
+              let index = stems[lane].regions.firstIndex(where: { $0.id == id }) else { return nil }
+        var stem = stems[lane]
+        let scale = stem.framesPerTick(bpm)
+        var part = stem.regions[index]
+        var selection: UUID? = id
+        switch action {
+        case .split(let tick):
+            let cut = part.frame(at: tick, scale: scale)
+            guard cut > part.firstFrame, cut < part.endFrame else { return id }
+            stem.regions[index].endFrame = cut
+            part.firstFrame = cut
+            part.startTick = tick
+            part.id = UUID()
+            stem.regions.insert(part, at: index + 1)
+            selection = part.id
+        case .duplicate:
+            part.startTick += part.duration(scale)
+            for next in stem.regions.sorted(by: { $0.startTick < $1.startTick }) {
+                if next.startTick >= part.startTick + part.duration(scale) { break }
+                part.startTick = max(part.startTick, next.startTick + next.duration(scale))
+            }
+            part.id = UUID()
+            stem.regions.append(part)
+            selection = part.id
+        case .restore:
+            part.startTick = max(0, part.startTick - Int((Double(part.firstFrame) / scale).rounded()))
+            part.firstFrame = 0
+            part.endFrame = stem.frames
+            stem.regions[index] = part
+        case .delete:
+            stem.regions.remove(at: index)
+            selection = nil
+        }
+        guard stem.isValid(bpm: bpm, bars: 1024) else { throw AudioStem.Failure.tooLong }
+        stems[lane] = stem
         bars = max(bars, requiredBars(at: bpm))
+        return selection
     }
 
     mutating func addStems(_ incoming: [AudioStem], replacing id: UUID? = nil) throws {
@@ -163,13 +249,14 @@ extension MIDIComposition {
             }
             let old = stems[index]
             replacement.id = old.id
-            replacement.startTick = old.startTick
             let ratio = replacement.rate / old.rate
-            if let start = old.trimIn { replacement.trimIn = Int64((Double(start) * ratio).rounded()) }
-            if let end = old.trimOut {
-                replacement.trimOut = min(replacement.frames, Int64((Double(end) * ratio).rounded()))
+            replacement.regions = try old.regions.map { part in
+                let start = Int64((Double(part.firstFrame) * ratio).rounded())
+                let end = part.endFrame == old.frames ? replacement.frames :
+                    min(replacement.frames, Int64((Double(part.endFrame) * ratio).rounded()))
+                guard start < end else { throw AudioStem.Failure.unsupported(replacement.name) }
+                return AudioRegion(id: part.id, startTick: part.startTick, firstFrame: start, endFrame: end)
             }
-            guard replacement.firstFrame < replacement.endFrame else { throw AudioStem.Failure.unsupported(replacement.name) }
             replacement.volume = old.volume
             replacement.pan = old.pan
             replacement.muted = old.muted
@@ -197,14 +284,14 @@ final class StemPlayer {
     let cycleFrames: Double?
     private var scheduled = 0
 
-    init?(_ stem: AudioStem, in engine: AVAudioEngine, bpm: Int, origin: Int, end: Int, loop: Bool) throws {
+    init?(_ stem: AudioStem, region: AudioRegion, in engine: AVAudioEngine, bpm: Int, origin: Int, end: Int, loop: Bool) throws {
         let framesPerTick = stem.rate * 60 / Double(bpm * MIDIComposition.ticksPerBeat)
-        let start = Int64((Double(stem.startTick - origin) * framesPerTick).rounded())
+        let start = Int64((Double(region.startTick - origin) * framesPerTick).rounded())
         let length = Double(end - origin) * framesPerTick
         let limit = Int64(length.rounded())
         let delay = max(0, start)
-        let offset = stem.firstFrame + max(0, -start)
-        let count = min(stem.endFrame - offset, limit - delay)
+        let offset = region.firstFrame + max(0, -start)
+        let count = min(region.endFrame - offset, limit - delay)
         guard count > 0 else { return nil }
         self.id = stem.id
         self.rate = stem.rate
@@ -251,9 +338,11 @@ final class StemPlayer {
 
     static func attach(to engine: AVAudioEngine, song: MIDIComposition, origin: Int = 0,
                        cycle: Range<Int>? = nil) throws -> [StemPlayer] {
-        let players = try song.stems.compactMap {
-            try StemPlayer($0, in: engine, bpm: song.bpm, origin: cycle?.lowerBound ?? origin,
-                           end: cycle?.upperBound ?? song.bars * MIDIComposition.ticksPerBar, loop: cycle != nil)
+        let players = try song.stems.flatMap { stem in
+            try stem.playbackRegions(bpm: song.bpm).compactMap { region in
+                try StemPlayer(stem, region: region, in: engine, bpm: song.bpm, origin: cycle?.lowerBound ?? origin,
+                               end: cycle?.upperBound ?? song.bars * MIDIComposition.ticksPerBar, loop: cycle != nil)
+            }
         }
         mix(players, song: song)
         return players

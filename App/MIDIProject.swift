@@ -8,7 +8,7 @@ struct MIDIProject: Codable, Equatable {
     let composition: MIDIComposition
 
     init(_ song: MIDIComposition) {
-        version = song.stems.isEmpty ? 1 : 2
+        version = song.stems.isEmpty ? 1 : 3
         composition = song
     }
 
@@ -36,7 +36,7 @@ struct MIDIProject: Codable, Equatable {
     }
 
     fileprivate func validate() throws {
-        guard version == (composition.stems.isEmpty ? 1 : 2) else { throw Failure.unsupported }
+        guard (composition.stems.isEmpty ? version == 1 : (2...3).contains(version)) else { throw Failure.unsupported }
         let song = composition
         guard (4...999).contains(song.bpm), (1...1024).contains(song.bars),
               Set(song.stems.map(\.id)).count == song.stems.count,
@@ -44,6 +44,8 @@ struct MIDIProject: Codable, Equatable {
               song.tracks.indices.contains(song.active), song.tracks.count < 65535,
               Set(song.tracks.map(\.id)).count == song.tracks.count else { throw Failure.invalid }
         let end = song.bars * MIDIComposition.ticksPerBar
+        let audioIDs = song.stems.flatMap { $0.regions.map(\.id) }
+        guard Set(audioIDs).count == audioIDs.count else { throw Failure.invalid }
         for track in song.tracks {
             guard track.program < 128, (track.variation ?? 0) < 128, (0...1).contains(track.volume), (-1...1).contains(track.pan),
                   Set(track.notes.map(\.id)).count == track.notes.count else { throw Failure.invalid }

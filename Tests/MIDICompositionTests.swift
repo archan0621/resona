@@ -1177,7 +1177,7 @@ extension MIDICompositionTests {
         changed.stems[0].pan = -0.2
         try transport.synchronize(from: song, to: changed)
         XCTAssertTrue(transport.isPlaying)
-        changed.stems[0].startTick += 120
+        changed.stems[0].regions[0].startTick += 120
         try transport.synchronize(from: song, to: changed)
         XCTAssertFalse(transport.isPlaying)
     }
@@ -1216,7 +1216,7 @@ extension MIDICompositionTests {
         XCTAssertTrue(session.hasChanges(song))
         XCTAssertEqual(song.stems.count, 1)
         XCTAssertEqual(song.stems[0].id, stem.id)
-        XCTAssertEqual(song.stems[0].startTick, 960)
+        XCTAssertEqual(song.stems[0].regions[0].startTick, 960)
         XCTAssertEqual(song.stems[0].volume, 0.6)
         XCTAssertEqual(song.stems[0].pan, 0.35)
         XCTAssertEqual(try song.stems[0].open().length, 24000)
@@ -1243,7 +1243,7 @@ extension MIDICompositionTests {
         XCTAssertEqual(workspace.composition.stems.count, 2)
         manager.undo()
         XCTAssertEqual(workspace.composition, original)
-        other.startTick = 1024 * 1920 - 1
+        other.regions[0].startTick = 1024 * 1920 - 1
         XCTAssertThrowsError(try workspace.composition.addStems([stem, other]))
         XCTAssertEqual(workspace.composition, original)
         var invalid = original
@@ -1258,16 +1258,19 @@ extension MIDICompositionTests {
         defer { try? FileManager.default.removeItem(at: source) }
         let bytes = try Data(contentsOf: source)
         let full = try AudioStem.read(source, at: 480)
-        let left = full.edited(.left, by: 120, bpm: 120, bars: 1, minimum: 120)
+        let scale = full.framesPerTick(120)
+        let left = full.regions[0].edited(.left, by: 120, scale: scale, frames: full.frames, bars: 1, minimum: 120)
         XCTAssertEqual(left.startTick, 600)
         XCTAssertEqual(left.firstFrame, 5513)
-        let both = left.edited(.right, by: -120, bpm: 120, bars: 1, minimum: 120)
-        XCTAssertEqual(both.durationTicks(bpm: 120), 240)
+        let both = left.edited(.right, by: -120, scale: scale, frames: full.frames, bars: 1, minimum: 120)
+        XCTAssertEqual(both.duration(scale), 240)
         XCTAssertEqual(both.visibleFrames, 11025)
         var song = MIDIComposition(bars: 1)
-        try song.addStems([both])
+        var trimmed = full
+        trimmed.regions = [both]
+        try song.addStems([trimmed])
         let saved = try MIDIProject.read(MIDIProject(song).data()).composition
-        XCTAssertEqual(saved.stems[0], both)
+        XCTAssertEqual(saved.stems[0], trimmed)
         let output = try bounceSamples(saved)
         let start = 27563
         XCTAssertLessThan(output[..<(start - 2)].map(abs).max() ?? 1, 0.0001)
@@ -1276,8 +1279,94 @@ extension MIDICompositionTests {
         let seek = try XCTUnwrap(StemPlayer.attach(to: AVAudioEngine(), song: song, origin: 720).first)
         XCTAssertEqual(seek.offset, 11026)
         XCTAssertEqual(seek.count, 5512)
-        try song.restoreStem(full.id)
+        try song.editAudio(both.id, .restore)
         XCTAssertEqual(song.stems[0], full)
         XCTAssertEqual(try Data(contentsOf: source), bytes)
+    }
+}
+
+extension MIDICompositionTests {
+    @MainActor
+    func testAudioCutsPreserveEveryRenderedSampleAcrossSourceRates() throws {
+        for rate in [44100.0, 48000.0] {
+            let url = try writeStem(rate: rate)
+            defer { try? FileManager.default.removeItem(at: url) }
+            let stem = try AudioStem.read(url, at: 133)
+            var song = MIDIComposition(bpm: 121, bars: 1)
+            try song.addStems([stem])
+            let before = try bounceSamples(song)
+            let middle = try XCTUnwrap(song.editAudio(stem.regions[0].id, .split(241)))
+            let last = try XCTUnwrap(song.editAudio(middle, .split(418)))
+            let parts = song.stems[0].regions
+            XCTAssertEqual(parts.count, 3)
+            XCTAssertEqual(parts[2].id, last)
+            XCTAssertEqual(parts[0].duration(stem.framesPerTick(121)), 108)
+            XCTAssertEqual(parts[1].duration(stem.framesPerTick(121)), 177)
+            XCTAssertEqual(parts[0].endFrame, parts[1].firstFrame)
+            XCTAssertEqual(parts[1].endFrame, parts[2].firstFrame)
+            XCTAssertEqual(song.stems[0].playbackRegions(bpm: 121), stem.regions)
+            let reopened = try MIDIProject.read(MIDIProject(song).data()).composition
+            XCTAssertEqual(reopened, song)
+            let after = try bounceSamples(reopened)
+            XCTAssertEqual(before.count, after.count)
+            XCTAssertEqual(zip(before, after).map { abs($0 - $1) }.max(), 0)
+            try song.editAudio(middle, .delete)
+            let gap = try bounceSamples(song)
+            XCTAssertLessThan(gap[12000..<18000].map(abs).max() ?? 1, 0.0001)
+            XCTAssertGreaterThan(gap[20000..<25000].map(abs).max() ?? 0, 0.25)
+        }
+    }
+
+    @MainActor
+    func testAudioRepeatUndoAndRelinkPreserveIndependentEdits() throws {
+        let url = try writeStem()
+        let other = try writeStem(rate: 48000)
+        defer {
+            try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(at: other)
+        }
+        let stem = try AudioStem.read(url, at: 1440)
+        var song = MIDIComposition(bars: 1)
+        try song.addStems([stem])
+        let first = stem.regions[0].id
+        let right = try XCTUnwrap(song.editAudio(first, .split(1680)))
+        let workspace = MIDIWorkspace(song)
+        let manager = UndoManager()
+        manager.groupsByEvent = false
+        workspace.undoManager = manager
+        manager.beginUndoGrouping()
+        let copy = try XCTUnwrap(workspace.composition.editAudio(first, .duplicate))
+        manager.endUndoGrouping()
+        XCTAssertEqual(workspace.composition.bars, 2)
+        XCTAssertEqual(workspace.composition.stems[0].regions.map(\.startTick), [1440, 1680, 1920])
+        manager.undo()
+        XCTAssertEqual(workspace.composition, song)
+        manager.redo()
+        song = workspace.composition
+        try song.addStems([AudioStem.read(other, at: 0)], replacing: stem.id)
+        XCTAssertEqual(song.stems[0].regions.map(\.id), [first, right, copy])
+        XCTAssertEqual(song.stems[0].regions.map(\.visibleFrames), [12000, 12000, 12000])
+        song.stems[0].regions[2].id = right
+        XCTAssertThrowsError(try MIDIProject(song).data())
+    }
+
+    func testLegacyAudioProjectMigratesTrims() throws {
+        let url = try writeStem()
+        defer { try? FileManager.default.removeItem(at: url) }
+        var song = MIDIComposition(bars: 1)
+        try song.addStems([AudioStem.read(url, at: 120)])
+        var project = try XCTUnwrap(JSONSerialization.jsonObject(with: MIDIProject(song).data()) as? [String: Any])
+        var content = try XCTUnwrap(project["composition"] as? [String: Any])
+        var tracks = try XCTUnwrap(content["stems"] as? [[String: Any]])
+        tracks[0]["regions"] = nil
+        tracks[0]["startTick"] = 120
+        tracks[0]["trimIn"] = 430
+        tracks[0]["trimOut"] = 8400
+        content["stems"] = tracks
+        project["composition"] = content
+        project["version"] = 2
+        let old = try MIDIProject.read(JSONSerialization.data(withJSONObject: project)).composition
+        XCTAssertEqual(old.stems[0].regions, [AudioRegion(id: song.stems[0].id, startTick: 120, firstFrame: 430, endFrame: 8400)])
+        XCTAssertEqual(try MIDIProject.read(MIDIProject(old).data()).composition, old)
     }
 }
