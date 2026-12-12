@@ -2911,6 +2911,26 @@ extension MIDICompositionTests {
 }
 
 extension MIDICompositionTests {
+    func testVelocityGesturePreservesIncomingNotesAndTrackChanges() throws {
+        let a = MIDINote(pitch: 60, startTick: 480, velocity: 51)
+        let b = MIDINote(pitch: 64, startTick: 960, velocity: 82)
+        var song = MIDIComposition(notes: [a, b])
+        let edit = try XCTUnwrap(MIDIVelocityEdit(song, scope: .track, selection: nil))
+        let incoming = MIDINote(pitch: 72, startTick: 0, velocity: 110)
+        song.current.muted = true
+        song.notes = [incoming, a]
+        song.notes[1].durationTicks = 120
+        edit.adjust(&song, to: 70, equal: false)
+        XCTAssertEqual(song.notes.map(\.velocity), [110, 70])
+        let start = VelocityPoint(tick: 0, velocity: 5)
+        edit.draw(&song, from: start, to: .init(tick: 480, velocity: 100), tolerance: 0, ramp: true)
+        XCTAssertEqual(song.notes.map(\.velocity), [110, 100])
+        edit.draw(&song, from: start, to: start, tolerance: 0, ramp: true)
+        XCTAssertEqual(song.notes.map(\.velocity), [110, 51])
+        XCTAssertEqual(song.notes[1].durationTicks, 120)
+        XCTAssertTrue(song.current.muted)
+    }
+
     func testVelocityLayersLimitRampToVisibleNotesAndExport() throws {
         let a = MIDINote(pitch: 60, startTick: 0, velocity: 25)
         let b = MIDINote(pitch: 65, startTick: 480, velocity: 95)
