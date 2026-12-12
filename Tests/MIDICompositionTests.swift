@@ -1370,3 +1370,72 @@ extension MIDICompositionTests {
         XCTAssertEqual(try MIDIProject.read(MIDIProject(old).data()).composition, old)
     }
 }
+
+extension MIDICompositionTests {
+    @MainActor
+    func testStereoOutputScalesBounceAndPersistsWithUndo() throws {
+        let url = try writeStem()
+        defer { try? FileManager.default.removeItem(at: url) }
+        var song = MIDIComposition(bars: 1)
+        try song.addStems([AudioStem.read(url, at: 0)])
+        let initial = try bounceSamples(song)
+        let workspace = MIDIWorkspace(song)
+        let manager = UndoManager()
+        manager.groupsByEvent = false
+        workspace.undoManager = manager
+        manager.beginUndoGrouping()
+        workspace.editing(true)
+        workspace.composition.outputVolume = 0.8
+        workspace.composition.outputVolume = 0.25
+        workspace.editing(false)
+        manager.endUndoGrouping()
+        let loaded = try MIDIProject.read(MIDIProject(workspace.composition).data()).composition
+        XCTAssertEqual(loaded.outputVolume, 0.25)
+        let quiet = try bounceSamples(loaded)
+        XCTAssertEqual(quiet.count, initial.count)
+        XCTAssertLessThan(zip(quiet, initial).map { abs($0 - $1 * 0.25) }.max() ?? 1, 0.0001)
+        manager.undo()
+        XCTAssertEqual(workspace.composition, song)
+        var blank = MIDIComposition()
+        blank.outputVolume = 0.8
+        XCTAssertTrue(MIDIProjectSession().hasChanges(blank))
+        blank.outputVolume = 1.1
+        XCTAssertThrowsError(try MIDIProject(blank).data())
+    }
+
+    @MainActor
+    func testMixerReadsPostPanPeaksAndRespondsToOutputFaderDuringPlayback() async throws {
+        let url = try writeStem(rate: 48000)
+        defer { try? FileManager.default.removeItem(at: url) }
+        var song = MIDIComposition(bars: 1, notes: [MIDINote(pitch: 60, startTick: 0)])
+        try song.addStems([AudioStem.read(url, at: 0)])
+        song.stems[0].pan = -1
+        song.current.muted = true
+        let transport = MIDITransport()
+        try transport.play(song, cycle: 0..<480)
+        defer { transport.stop() }
+        func settle() async throws {
+            for _ in 0..<16 {
+                try await Task.sleep(for: .milliseconds(45))
+                transport.update()
+            }
+        }
+        try await settle()
+        let track = try XCTUnwrap(transport.levels.tracks[song.stems[0].id])
+        XCTAssertGreaterThan(track.left, 0.15)
+        XCTAssertLessThan(track.right, 0.005)
+        XCTAssertGreaterThan(transport.levels.master.left, 0.15)
+        XCTAssertLessThan(transport.levels.tracks[song.current.id]?.left ?? 1, 0.001)
+        let before = song
+        song.outputVolume = 0
+        song.current.muted = false
+        try transport.synchronize(from: before, to: song)
+        try await settle()
+        XCTAssertTrue(transport.isPlaying)
+        XCTAssertGreaterThan(transport.levels.tracks[song.current.id]?.left ?? 0, 0.001)
+        XCTAssertLessThan(transport.levels.master.left, 0.06)
+        transport.stop()
+        XCTAssertEqual(transport.levels.master, StereoPeak())
+        XCTAssertTrue(transport.levels.tracks.isEmpty)
+    }
+}

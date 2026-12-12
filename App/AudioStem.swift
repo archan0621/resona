@@ -284,7 +284,7 @@ final class StemPlayer {
     let cycleFrames: Double?
     private var scheduled = 0
 
-    init?(_ stem: AudioStem, region: AudioRegion, in engine: AVAudioEngine, bpm: Int, origin: Int, end: Int, loop: Bool) throws {
+    init?(_ stem: AudioStem, region: AudioRegion, in engine: AVAudioEngine, bpm: Int, origin: Int, end: Int, loop: Bool, levels: MixerLevels?) throws {
         let framesPerTick = stem.rate * 60 / Double(bpm * MIDIComposition.ticksPerBeat)
         let start = Int64((Double(region.startTick - origin) * framesPerTick).rounded())
         let length = Double(end - origin) * framesPerTick
@@ -301,7 +301,7 @@ final class StemPlayer {
         self.file = try stem.open()
         self.cycleFrames = loop && length > stem.rate * 2 ? length : nil
         engine.attach(node)
-        engine.connect(node, to: engine.mainMixerNode, format: file.processingFormat)
+        engine.connect(node, to: levels?.destination(stem.id, in: engine) ?? engine.mainMixerNode, format: file.processingFormat)
         if loop && cycleFrames == nil {
             guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: UInt32(limit)),
                   let segment = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: self.count),
@@ -337,11 +337,11 @@ final class StemPlayer {
     }
 
     static func attach(to engine: AVAudioEngine, song: MIDIComposition, origin: Int = 0,
-                       cycle: Range<Int>? = nil) throws -> [StemPlayer] {
+                       cycle: Range<Int>? = nil, levels: MixerLevels? = nil) throws -> [StemPlayer] {
         let players = try song.stems.flatMap { stem in
             try stem.playbackRegions(bpm: song.bpm).compactMap { region in
                 try StemPlayer(stem, region: region, in: engine, bpm: song.bpm, origin: cycle?.lowerBound ?? origin,
-                               end: cycle?.upperBound ?? song.bars * MIDIComposition.ticksPerBar, loop: cycle != nil)
+                               end: cycle?.upperBound ?? song.bars * MIDIComposition.ticksPerBar, loop: cycle != nil, levels: levels)
             }
         }
         mix(players, song: song)

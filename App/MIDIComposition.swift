@@ -73,6 +73,7 @@ struct MIDIComposition: Codable, Equatable, Sendable {
     var bars: Int
     var tracks: [MIDITrack]
     var stems: [AudioStem] = []
+    var outputVolume: Float = 1
     var active = 0
 
     init(bpm: Int = 120, bars: Int = 16, notes: [MIDINote] = []) {
@@ -82,8 +83,9 @@ struct MIDIComposition: Codable, Equatable, Sendable {
     }
 
     init(from decoder: Decoder) throws {
-        enum Keys: CodingKey { case bpm, bars, tracks, active, notes, regionBars, stems }
+        enum Keys: CodingKey { case bpm, bars, tracks, active, notes, regionBars, stems, outputVolume }
         let data = try decoder.container(keyedBy: Keys.self)
+        outputVolume = try data.decodeIfPresent(Float.self, forKey: .outputVolume) ?? 1
         stems = try data.decodeIfPresent([AudioStem].self, forKey: .stems) ?? []
         bpm = try data.decode(Int.self, forKey: .bpm)
         bars = try data.decode(Int.self, forKey: .bars)
@@ -287,6 +289,7 @@ final class MIDITransport: ObservableObject {
     private var duration: TimeInterval = 0
     private var instruments: [UUID: AVAudioUnitSampler] = [:]
     private var players: [StemPlayer] = []
+    private(set) var levels = MixerLevels()
 
     func synchronize(from old: MIDIComposition, to song: MIDIComposition) throws {
         if old.bpm != song.bpm || old.bars != song.bars {
@@ -313,6 +316,7 @@ final class MIDITransport: ObservableObject {
             pause()
             throw error
         }
+        engine?.mainMixerNode.outputVolume = song.outputVolume
         Self.mix(song, instruments: instruments)
         StemPlayer.mix(players, song: song)
     }
@@ -388,9 +392,11 @@ final class MIDITransport: ObservableObject {
         leadTime = Double(countInBeats) * 60 / Double(composition.bpm)
         position = max(0, startOffset - leadTime)
         let (engine, sequencer, instruments) = try Self.makeGraph(composition, cycle: cycle, start: start,
-                                                                  leadInBeats: countInBeats)
+                                                                  leadInBeats: countInBeats, levels: levels)
         let players = try StemPlayer.attach(to: engine, song: composition,
-                                            origin: start - countInBeats * MIDIComposition.ticksPerBeat, cycle: cycle)
+                                            origin: start - countInBeats * MIDIComposition.ticksPerBeat,
+                                            cycle: cycle, levels: levels)
+        levels.monitor(engine)
         clickTrack = try Self.addClick(to: sequencer, engine: engine, range: cycle ?? start..<end,
                                        loop: cycle != nil, countIn: countInBeats)
         setMetronome(metronome)
@@ -413,6 +419,7 @@ final class MIDITransport: ObservableObject {
 
     func update() {
         guard isPlaying else { return }
+        levels.update()
         for player in players { player.refill() }
         position = playTime
         if loopDuration == nil && position >= duration { stop() }
@@ -430,6 +437,7 @@ final class MIDITransport: ObservableObject {
         sequencer = nil
         instruments.removeAll()
         engine = nil
+        levels = MixerLevels()
         position = 0
         isPlaying = false
     }
@@ -502,10 +510,11 @@ final class MIDITransport: ObservableObject {
     }
 
     nonisolated static func makeGraph(_ composition: MIDIComposition, cycle: Range<Int>? = nil,
-                                      start: Int = 0, leadInBeats: Int = 0)
+                                      start: Int = 0, leadInBeats: Int = 0, levels: MixerLevels? = nil)
         throws -> (AVAudioEngine, AVAudioSequencer, [UUID: AVAudioUnitSampler]) {
         var instruments: [UUID: AVAudioUnitSampler] = [:]
         let engine = AVAudioEngine()
+        engine.mainMixerNode.outputVolume = composition.outputVolume
         let sequencer = AVAudioSequencer(audioEngine: engine)
         sequencer.tempoTrack.addEvent(AVExtendedTempoEvent(tempo: Double(composition.bpm)), at: 0)
         let ppq = Double(MIDIComposition.ticksPerBeat)
@@ -515,7 +524,7 @@ final class MIDITransport: ObservableObject {
         let range = cycle ?? max(0, origin)..<end
         let padding = cycle == nil ? Double(max(0, -origin)) / ppq : 0
         for part in composition.tracks where !part.notes.isEmpty {
-            let sampler = try attachInstrument(part, to: engine)
+            let sampler = try attachInstrument(part, to: engine, levels: levels)
             instruments[part.id] = sampler
             let track = sequencer.createAndAppendTrack()
             track.destinationAudioUnit = sampler
@@ -574,14 +583,14 @@ final class MIDILivePiano {
     }
 }
 
-private nonisolated func attachInstrument(_ part: MIDITrack, to engine: AVAudioEngine) throws -> AVAudioUnitSampler {
+private nonisolated func attachInstrument(_ part: MIDITrack, to engine: AVAudioEngine, levels: MixerLevels? = nil) throws -> AVAudioUnitSampler {
     let soundBank = MIDIInstrument.soundBank
     guard FileManager.default.fileExists(atPath: soundBank.path) else {
         throw MIDIComposerError.soundBankMissing
     }
     let sampler = AVAudioUnitSampler()
     engine.attach(sampler)
-    engine.connect(sampler, to: engine.mainMixerNode, format: nil)
+    engine.connect(sampler, to: levels?.destination(part.id, in: engine) ?? engine.mainMixerNode, format: nil)
     try loadVoice(part, into: sampler)
     return sampler
 }
@@ -852,7 +861,8 @@ final class MIDIWorkspace: ObservableObject {
 
     private func registerChange(from original: MIDIComposition) {
         guard original.bpm != composition.bpm || original.bars != composition.bars ||
-                original.tracks != composition.tracks || original.stems != composition.stems else { return }
+                original.tracks != composition.tracks || original.stems != composition.stems ||
+                original.outputVolume != composition.outputVolume else { return }
         undoManager?.registerUndo(withTarget: self) { workspace in
             workspace.gestureStart = nil
             workspace.composition = original

@@ -38,7 +38,7 @@ struct MIDIProject: Codable, Equatable {
     fileprivate func validate() throws {
         guard (composition.stems.isEmpty ? version == 1 : (2...3).contains(version)) else { throw Failure.unsupported }
         let song = composition
-        guard (4...999).contains(song.bpm), (1...1024).contains(song.bars),
+        guard (0...1).contains(song.outputVolume), (4...999).contains(song.bpm), (1...1024).contains(song.bars),
               Set(song.stems.map(\.id)).count == song.stems.count,
               song.stems.allSatisfy({ $0.isValid(bpm: song.bpm, bars: song.bars) }),
               song.tracks.indices.contains(song.active), song.tracks.count < 65535,
@@ -157,10 +157,11 @@ final class MIDIProjectSession: ObservableObject {
 
     func hasChanges(_ song: MIDIComposition) -> Bool {
         if let saved {
-            return saved.stems != song.stems || saved.tracks != song.tracks || saved.bpm != song.bpm || saved.bars != song.bars
+            return saved.outputVolume != song.outputVolume || saved.stems != song.stems ||
+                saved.tracks != song.tracks || saved.bpm != song.bpm || saved.bars != song.bars
         }
         guard song.stems.isEmpty, song.tracks.count == 1 else { return true }
-        return song.bpm != 120 || song.bars != 16 || song.current != MIDITrack(id: song.current.id)
+        return song.outputVolume != 1 || song.bpm != 120 || song.bars != 16 || song.current != MIDITrack(id: song.current.id)
     }
 
     func reset() {
