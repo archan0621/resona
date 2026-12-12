@@ -8,7 +8,8 @@ struct MIDIProject: Codable, Equatable {
     let composition: MIDIComposition
 
     init(_ song: MIDIComposition) {
-        if !song.meter.changes.isEmpty { version = 13 }
+        if !song.markers.isEmpty { version = 14 }
+        else if !song.meter.changes.isEmpty { version = 13 }
         else if let tempoVersion = Self.tempoVersion(song) { version = tempoVersion }
         else if song.meter != .common { version = 10 }
         else if Self.hasEventMutes(song) { version = 9 }
@@ -66,7 +67,8 @@ struct MIDIProject: Codable, Equatable {
         let compatibleMutes = Self.hasEventMutes(composition) ? version == 9 : supported
         let compatibleMeter = composition.meter == .common ? compatibleMutes : version == 10
         let compatibleTempo = Self.tempoVersion(composition).map { version == $0 } ?? compatibleMeter
-        guard composition.meter.changes.isEmpty ? compatibleTempo : version == 13 else { throw Failure.unsupported }
+        let compatibleChanges = composition.meter.changes.isEmpty ? compatibleTempo : version == 13
+        guard composition.markers.isEmpty ? compatibleChanges : version == 14 else { throw Failure.unsupported }
         let song = composition
         guard song.outputEQ?.valid != false, (0...1).contains(song.outputVolume), (1...1024).contains(song.bars),
               (song.meter.changes.last?.tick ?? 0) < song.endTick,
@@ -77,6 +79,7 @@ struct MIDIProject: Codable, Equatable {
         let end = song.endTick
         let tempoMap = song.tempoMap
         guard song.stems.allSatisfy({ $0.isValid(tempoMap: tempoMap, bars: song.bars, meter: song.meter) }),
+              MIDIMarker.valid(song.markers, limit: end),
               KeyChange.valid(song.keyChanges, limit: end), ChordBlock.valid(song.chords, limit: end),
               song.hasSafeLoopExpansion else { throw Failure.invalid }
         let audioIDs = song.stems.flatMap { $0.regions.map(\.id) }

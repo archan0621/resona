@@ -1141,3 +1141,83 @@ extension ArrangementMeterTests {
                                             length: 1200, meter: changingMeter, barsPerChord: 1))
     }
 }
+
+final class MIDIMarkerTests: XCTestCase {
+    func testEditingMaintainsOrderedUniqueMarkersAndHalfOpenRanges() {
+        var song = MIDIComposition(bars: 2, meter: MIDIMeter(3, 4))
+        XCTAssertTrue(song.setMarker("", at: 1440))
+        XCTAssertTrue(song.setMarker(" Intro ", at: 120))
+        XCTAssertEqual(song.markers[1].title(index: 1), "Marker 2")
+        XCTAssertEqual(song.markers[0].title(index: 0), "Intro")
+        XCTAssertTrue(song.setMarker("Verse", at: 1440))
+        XCTAssertNil(song.markerRange(at: 119))
+        XCTAssertEqual(song.markerRange(at: 120), 120..<1440)
+        XCTAssertEqual(song.markerRange(at: 1439), 120..<1440)
+        XCTAssertEqual(song.markerRange(at: 1440), 1440..<2880)
+        XCTAssertNil(song.markerRange(at: 2880))
+        XCTAssertTrue(song.moveMarker(from: 120, to: 1920))
+        XCTAssertTrue(song.moveMarker(from: 1920, to: 480, copy: true))
+        XCTAssertTrue(song.moveMarker(from: 1920, to: 960))
+        XCTAssertEqual(song.markers.map(\.tick), [480, 960, 1440])
+        let before = song
+        XCTAssertFalse(song.moveMarker(from: 480, to: 960))
+        XCTAssertFalse(song.moveMarker(from: 960, to: 1440, copy: true))
+        XCTAssertFalse(song.moveMarker(from: 1, to: 2))
+        XCTAssertFalse(song.moveMarker(from: 960, to: song.endTick))
+        XCTAssertFalse(song.setMarker("Invalid", at: -1))
+        XCTAssertFalse(song.setMarker(nil, at: 0))
+        XCTAssertEqual(song, before)
+        XCTAssertEqual(song.markers(in: 600..<1440), [.init(tick: 360, name: "Intro")])
+        XCTAssertEqual(song.markers(in: 1440..<1441), [.init(tick: 0, name: "Verse")])
+        XCTAssertTrue(song.markers(in: 600..<900).isEmpty)
+        XCTAssertTrue(song.setMarker(nil, at: 960))
+        XCTAssertEqual(song.markerRange(at: 960), 480..<1440)
+    }
+
+    func testNamesAreSingleLineAndPreserveWholeCharactersAtByteLimit() {
+        XCTAssertEqual(MIDIMarker.clean(" \t도입\n후렴\u{0} "), "도입 후렴")
+        let korean = String(repeating: "가", count: 85)
+        XCTAssertEqual(MIDIMarker.clean(korean + "나"), korean)
+        let prefix = String(repeating: "a", count: 249)
+        XCTAssertEqual(MIDIMarker.clean(prefix + " 👨‍👩‍👧"), prefix)
+        XCTAssertEqual(MIDIMarker.clean(" 👨‍👩‍👧 "), "👨‍👩‍👧")
+    }
+
+    func testMarkedProjectsRequireVersionFourteenAndOlderFilesNeedNoMarkerField() throws {
+        let meter = MIDIMeter(4, 4, changes: [.init(tick: 1920, meter: MIDIMeter(5, 8))])
+        var song = MIDIComposition(bars: 2, meter: meter)
+        song.setMarker("후렴", at: 1920)
+        song.setMarker("", at: 0)
+        let data = try MIDIProject(song).data()
+        XCTAssertEqual(try MIDIProject.read(data).composition, song)
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(object["version"] as? Int, 14)
+        object["version"] = 13
+        XCTAssertThrowsError(try MIDIProject.read(JSONSerialization.data(withJSONObject: object)))
+        var old = try XCTUnwrap(object["composition"] as? [String: Any])
+        old.removeValue(forKey: "markers")
+        object["composition"] = old
+        song.markers = []
+        let legacy = try MIDIProject.read(JSONSerialization.data(withJSONObject: object))
+        XCTAssertEqual(legacy, MIDIProject(song))
+        XCTAssertEqual(try MIDIProject.read(legacy.data()), legacy)
+    }
+
+    func testMarkerValidationRejectsMalformedInputOnBothSaveAndLoad() throws {
+        var song = MIDIComposition(bars: 1)
+        let marker = MIDIMarker(tick: 100, name: "A")
+        let invalid: [[MIDIMarker]] = [
+            [marker, marker], [marker, .init(tick: 99, name: "B")],
+            [.init(tick: -1, name: "")], [.init(tick: song.endTick, name: "")],
+            [.init(tick: 0, name: " leading")], [.init(tick: 0, name: "A\u{7}B")],
+            [.init(tick: 0, name: String(repeating: "한", count: 86))]
+        ]
+        for markers in invalid {
+            song.markers = markers
+            let project = MIDIProject(song)
+            XCTAssertThrowsError(try project.data())
+            let unchecked = try JSONEncoder().encode(project)
+            XCTAssertThrowsError(try MIDIProject.read(unchecked))
+        }
+    }
+}
