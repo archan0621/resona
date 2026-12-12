@@ -1524,6 +1524,35 @@ extension MIDICompositionTests {
         return Array(UnsafeBufferPointer(start: try XCTUnwrap(buffer.floatChannelData)[0], count: Int(buffer.frameLength)))
     }
 
+    func testVariableTempoWAVSchedulesMIDIOnsetAndRenderTail() throws {
+        var song = MIDIComposition(bpm: 120, bars: 1, notes: [
+            MIDINote(pitch: 60, startTick: 960, durationTicks: 480, velocity: 110)
+        ])
+        song.tempoEvents = [.init(tick: 480, bpm: 60), .init(tick: 1080, bpm: 120)]
+        let audio = try bounceSamples(song)
+        // 480 ticks at 120 BPM, 600 at 60, 840 at 120, plus the one-second release tail.
+        XCTAssertEqual(Double(audio.count) / 44_100, 0.5 + 1.25 + 0.875 + 1, accuracy: 1.0 / 44_100)
+        let onset = try XCTUnwrap(audio.firstIndex { abs($0) > 0.001 })
+        // Allow for the instrument's attack, independently of the transport's tick conversion.
+        XCTAssertEqual(Double(onset) / 44_100, 1.5, accuracy: 0.035)
+    }
+
+    @MainActor
+    func testVariableTempoWAVPreservesStemLengthAcrossTempoChange() throws {
+        let url = try writeStem()
+        defer { try? FileManager.default.removeItem(at: url) }
+        var song = MIDIComposition(bpm: 120, bars: 1)
+        song.tempoEvents = [.init(tick: 480, bpm: 60), .init(tick: 1080, bpm: 120)]
+        try song.addStems([AudioStem.read(url, at: 960)])
+        let audio = try bounceSamples(MIDIProject.read(MIDIProject(song).data()).composition)
+        let first = try XCTUnwrap(audio.firstIndex { abs($0) > 0.001 })
+        let last = try XCTUnwrap(audio.lastIndex { abs($0) > 0.001 })
+        // A half-second sine wave starts at 1.5 s and passes through the change at 1.75 s.
+        XCTAssertEqual(first, 66_151, accuracy: 2)
+        XCTAssertEqual(last - first + 1, 22_049, accuracy: 2)
+        XCTAssertEqual(Double(audio.count) / 44_100, 3.625, accuracy: 1.0 / 44_100)
+    }
+
     @MainActor
     func testStemProjectRoundTripOffsetsAndMixedBounce() throws {
         let url = try writeStem()
