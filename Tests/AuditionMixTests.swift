@@ -481,3 +481,100 @@ final class ArrangementMeterTests: XCTestCase {
         XCTAssertNil(ChordBlock.progression("F G", startingAt: last, length: meter.barTicks, meter: meter))
     }
 }
+
+extension ArrangementMeterTests {
+    func testSixEightClicksAccentDownbeatsAndAlignWithPaddedNotes() throws {
+        let meter = MIDIMeter(6, 8)
+        let song = MIDIComposition(bars: 2, notes: [
+            MIDINote(pitch: 60, startTick: 0), MIDINote(pitch: 64, startTick: 1440)
+        ], meter: meter)
+        let (engine, sequence, _) = try MIDITransport.makeGraph(song, leadInBeats: 6)
+        defer { engine.stop() }
+        let instrument = try XCTUnwrap(sequence.tracks.first)
+        let click = try MIDITransport.addClick(to: sequence, engine: engine, range: 0..<song.endTick,
+                                               loop: false, countIn: 6, meter: meter)
+        let range = AVMakeBeatRange(0, 12)
+        var attacks = [Double]()
+        instrument.enumerateEvents(in: range) { event, time, _ in
+            if event is AVMIDINoteEvent { attacks.append(time.pointee) }
+        }
+        XCTAssertEqual(attacks, [3, 6])
+        var beats = [Double]()
+        var accents = [Double]()
+        click.enumerateEvents(in: range) { event, time, _ in
+            guard let note = event as? AVMIDINoteEvent else { return }
+            beats.append(time.pointee)
+            if note.key == 76 { accents.append(time.pointee) }
+            XCTAssertEqual(note.velocity, note.key == 76 ? 110 : 84)
+        }
+        XCTAssertEqual(beats, (0..<18).map { Double($0) / 2 })
+        XCTAssertEqual(accents, [0, 3, 6])
+        XCTAssertEqual(click.lengthInBeats, 9, accuracy: 0.001)
+    }
+
+    @MainActor
+    func testSevenEightCountInUsesEighthNotesAndProtectsCaptureCursor() async throws {
+        var song = MIDIComposition(bpm: 210, bars: 6, meter: MIDIMeter(7, 8))
+        song.outputVolume = 0
+        let transport = MIDITransport()
+        defer { transport.stop() }
+        let start = 3360
+        transport.seek(to: start, in: song)
+        try transport.play(song, metronome: true, countIn: 14)
+        XCTAssertEqual(transport.remainingBeats, 14)
+        XCTAssertNil(transport.performanceTick(bpm: song.bpm))
+        transport.pause()
+        XCTAssertEqual(transport.tick(bpm: song.bpm), start)
+
+        try transport.play(song, countIn: 7)
+        XCTAssertEqual(transport.remainingBeats, 7)
+        XCTAssertNil(transport.captureTick(bpm: song.bpm))
+        let began = ProcessInfo.processInfo.systemUptime
+        while transport.remainingBeats > 0 && ProcessInfo.processInfo.systemUptime - began < 3 {
+            try await Task.sleep(for: .milliseconds(20))
+            transport.update()
+        }
+        // Seven eighth notes at 210 quarter notes per minute take one second.
+        let elapsed = ProcessInfo.processInfo.systemUptime - began
+        XCTAssertEqual(elapsed, 1, accuracy: 0.35)
+        let captured = try XCTUnwrap(transport.captureTick(bpm: song.bpm))
+        XCTAssertGreaterThanOrEqual(captured, start)
+        XCTAssertLessThan(captured, start + 240)
+    }
+
+    @MainActor
+    func testChangingMeterDuringSustainPreservesVoiceAndTransportClock() async throws {
+        var song = MIDIComposition(bpm: 120, bars: 8, notes: [
+            MIDINote(pitch: 69, startTick: 0, durationTicks: 7680)
+        ])
+        song.current.program = 80
+        song.outputVolume = 0
+        let id = song.current.id
+        let transport = MIDITransport()
+        try transport.play(song, metronome: true)
+        defer { transport.stop() }
+        let levels = transport.levels
+        try await Task.sleep(for: .milliseconds(350))
+        transport.update()
+        XCTAssertGreaterThan(try XCTUnwrap(levels.tracks[id]?.left), 0.001)
+        for meter in [MIDIMeter(6, 8), MIDIMeter(3, 4), MIDIMeter(7, 8)] {
+            let before = song
+            XCTAssertTrue(song.changeMeter(meter))
+            let tick = transport.tick(bpm: song.bpm)
+            let began = ProcessInfo.processInfo.systemUptime
+            try transport.synchronize(from: before, to: song)
+            XCTAssertTrue(transport.isPlaying)
+            XCTAssertTrue(transport.levels === levels)
+            XCTAssertEqual(transport.tick(bpm: song.bpm), tick, accuracy: 50)
+            // Clear the previous peak before checking that the sustained voice is still sounding.
+            try await Task.sleep(for: .milliseconds(180))
+            for _ in 0..<60 { levels.update() }
+            try await Task.sleep(for: .milliseconds(220))
+            transport.update()
+            let elapsed = ProcessInfo.processInfo.systemUptime - began
+            let advanced = transport.tick(bpm: song.bpm) - tick
+            XCTAssertEqual(Double(advanced), elapsed * 960, accuracy: 60)
+            XCTAssertGreaterThan(try XCTUnwrap(levels.tracks[id]?.left), 0.001)
+        }
+    }
+}
