@@ -45,6 +45,8 @@ struct MIDIEditorView: View {
     @State private var clipboard: MIDIPhrase?
     @State private var pastedSpan: (ids: Set<UUID>, time: Range<Int>)?
     @State private var selectedNotes: Set<UUID> = []
+    @State private var pitchDrag: PitchDrag?
+    @AppStorage("resona.midi.voiceTolerance") private var voiceTolerance = 0
     @State private var selectedTime: Range<Int>?
     @State private var audioSelection: UUID?
     @State private var showsChords = false
@@ -122,11 +124,12 @@ struct MIDIEditorView: View {
         focusedRegion?.ticks ?? 0..<(composition.bars * MIDIComposition.ticksPerBar)
     }
 
-    private var selectedNoteExcerpt: MIDIComposition? {
+    private func exportSelectedNotes() {
         let notes = composition.notes.filter { selectedNotes.contains($0.id) }
         guard let start = notes.map(\.startTick).min(),
-              let end = notes.map({ $0.startTick + $0.durationTicks }).max() else { return nil }
-        return composition.excerpt(in: start..<end, including: selectedNotes)
+              let end = notes.map({ $0.startTick + $0.durationTicks }).max(),
+              let excerpt = composition.excerpt(in: start..<end, including: selectedNotes) else { return }
+        exportMIDI(excerpt, filename: "Resona MIDI Notes", endTick: end - start)
     }
     private var minimumBars: Int { composition.requiredBars(at: composition.bpm) }
 
@@ -538,6 +541,9 @@ struct MIDIEditorView: View {
                 Menu {
                     Button("MIDI File…") { exportMIDI(composition, filename: "Resona MIDI") }
                         .disabled(composition.tracks.allSatisfy { $0.notes.isEmpty })
+                    if !selectedNotes.isEmpty {
+                        Button("Selected Notes as MIDI…", action: exportSelectedNotes)
+                    }
                     Button("Audio WAV…", action: exportWAV)
                         .disabled(!composition.hasAudibleContent)
                 } label: {
@@ -575,6 +581,11 @@ struct MIDIEditorView: View {
         .background(MIDIKeyInput { event in
             guard !readingAudio else { return false }
             let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+            if event.type == .keyDown, modifiers == .shift, event.keyCode == 125 || event.keyCode == 126,
+               !(event.window?.firstResponder is NSTextView), canSelectVoice {
+                if !event.isARepeat { selectVoice(highest: event.keyCode == 126) }
+                return true
+            }
             if event.type == .keyDown, event.keyCode == 42, modifiers.isEmpty || modifiers == .shift,
                !(event.window?.firstResponder is NSTextView), canQuantize {
                 if !event.isARepeat {
@@ -1536,6 +1547,7 @@ struct MIDIEditorView: View {
                 .disabled(!group.canPlace(in: composition, delta: group.ticks.count, rows: 0, copy: true))
             Button("Copy Selected Regions") { editPhrase(.copy) }
             Button("Cut Selected Regions") { editPhrase(.cut) }
+            separationMenu(selectedRegions)
             Button("Analyze Chords from Selected Regions") { analyzeChords(selectedRegions) }
             Button("Export Selected Regions as MIDI…") {
                 if let excerpt = group.excerpt(in: composition) {
@@ -1554,6 +1566,7 @@ struct MIDIEditorView: View {
     private func singleRegionActions(_ region: MIDIRegion, track: Int) -> some View {
         let part = composition.tracks[track]
         let destination = region.endTick..<(region.endTick + region.durationTicks)
+        separationMenu([RegionKey(track: part.id, region: region.id)])
         Button(region.loopPeriod == nil ? "Loop Region" : "Remove Loop") {
             focusRegion(region.id, track: track)
             composition.toggleLoops(selectedRegions)
@@ -2106,11 +2119,8 @@ struct MIDIEditorView: View {
         phraseMenu
         Divider()
         timeActions(composition.active)
-        let excerpt = selectedNoteExcerpt
-        Button("Export Selected Notes as MIDI…") {
-            if let excerpt { exportMIDI(excerpt, filename: "Resona MIDI Notes") }
-        }
-        .disabled(excerpt == nil || rendering)
+        Button("Export Selected Notes as MIDI…", action: exportSelectedNotes)
+            .disabled(selectedNotes.isEmpty || rendering)
     }
 
     private var statusBar: some View {
@@ -2176,8 +2186,27 @@ struct MIDIEditorView: View {
         catch { errorMessage = error.localizedDescription }
     }
 
+    private struct PitchDrag {
+        let start: Int
+        let initial: Set<UUID>
+        let rows: [Int: [MIDINote]]
+        var last: Int?
+    }
+
+    private func selectPitch(_ pitch: Int, extending: Bool) {
+        var gesture = pitchDrag ?? PitchDrag(start: pitch, initial: extending ? selectedNotes : [],
+            rows: Dictionary(grouping: scopedNotes, by: \.pitch))
+        guard gesture.last != pitch else { return }
+        gesture.last = pitch
+        pitchDrag = gesture
+        let range = min(gesture.start, pitch)...max(gesture.start, pitch)
+        let ids = range.flatMap { gesture.rows[$0] ?? [] }.map(\.id)
+        setNoteSelection(gesture.initial.symmetricDifference(ids))
+    }
+
     private var pitchLabels: some View {
-        VStack(spacing: 0) {
+        let selected = Set(composition.notes.lazy.filter { selectedNotes.contains($0.id) }.map(\.pitch))
+        return VStack(spacing: 0) {
             ForEach((lowestPitch...highestPitch).reversed(), id: \.self) { pitch in
                 ZStack(alignment: .trailing) {
                     Rectangle().fill(Color(red: 0.86, green: 0.87, blue: 0.88))
@@ -2188,7 +2217,10 @@ struct MIDIEditorView: View {
                     if scaleGuide && pitch % 12 == quantization.pitches.root {
                         Circle().fill(accent).frame(width: 6, height: 6).padding(.trailing, 40)
                     }
-                    if preview.pitches.contains(pitch) {
+                    if selected.contains(pitch) {
+                        Rectangle().fill(Color.orange.opacity(0.72))
+                    }
+                    if preview.pitches.contains(pitch) || inputNotes.velocities[pitch] != nil {
                         Rectangle().fill(accent)
                     }
                     if pitch % 12 == 0 || preview.pitches.contains(pitch) {
@@ -2203,7 +2235,12 @@ struct MIDIEditorView: View {
                 .id(pitch)
                 .accessibilityLabel("Play \(MIDINote.name(pitch))")
                 .accessibilityAddTraits(.isButton)
-                .accessibilityAction { previewKey(pitch, held: false) }
+                .accessibilityValue(selected.contains(pitch) ? "Selected" : "")
+                .accessibilityAction {
+                    selectPitch(pitch, extending: false)
+                    pitchDrag = nil
+                    previewKey(pitch, held: false)
+                }
                 .overlay(alignment: .bottom) {
                     Rectangle().fill(.black.opacity(0.15)).frame(height: 1)
                 }
@@ -2215,9 +2252,11 @@ struct MIDIEditorView: View {
                 let row = Int(floor(value.location.y / rowHeight))
                 guard (0...(highestPitch - lowestPitch)).contains(row) else { preview.stop(); return }
                 let pitch = highestPitch - row
+                selectPitch(pitch, extending: (NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags).contains(.shift))
                 if !preview.pitches.contains(pitch) { previewKey(pitch, held: true) }
             }
-            .onEnded { _ in preview.stop() })
+            .onEnded { _ in pitchDrag = nil; preview.stop() })
+        .help("Click to select a pitch · Drag for a range · Shift-click to toggle")
     }
 
     private func drawGrid(in context: inout GraphicsContext) {
@@ -2494,6 +2533,8 @@ struct MIDIEditorView: View {
             Button("Paste at Playhead    ⌘V") { editPhrase(.paste) }.disabled(clipboard == nil && regionClipboard == nil)
             Button(regionSelected ? "Repeat Regions    ⌘R" : "Repeat Notes    ⌘R") { editPhrase(.repeatNotes) }.disabled(empty)
             Divider()
+            Menu("Select") { noteSelectionMenu }.disabled(!canSelectVoice)
+            separationMenu(selectedRegions)
             Menu("Trim") { trimMenu }.disabled(!canQuantize)
             Menu("Quantize") {
                 Button("Apply Timing", action: quantizeSelected)
@@ -2513,6 +2554,94 @@ struct MIDIEditorView: View {
             Button(regionSelected ? "Select All Regions    ⌘A" : "Select All Notes    ⌘A") { editPhrase(.selectAll) }.disabled(!regionSelected && composition.notes.isEmpty)
         }
         .disabled(take != nil || rendering)
+    }
+
+    private var scopedNotes: [MIDINote] {
+        composition.current.noteScope(time: selectedTime, regions: selectedRegions)
+    }
+
+    private var canSelectVoice: Bool {
+        take == nil && !rendering && drag == nil && !editingVelocity && audioSelection == nil &&
+            chordSelection == nil && !composition.notes.isEmpty
+    }
+
+    private func setNoteSelection(_ ids: Set<UUID>) {
+        selectedTime = nil
+        selectedRegions.removeAll()
+        pastedSpan = nil
+        selectedNotes = ids
+        if let note = composition.notes.first(where: { ids.contains($0.id) }) {
+            focusedRegionID = composition.current.regions.first { $0.ticks.contains(note.startTick) }?.id
+        }
+    }
+
+    private func selectVoice(highest: Bool) {
+        let candidates = selectedNotes.isEmpty ? scopedNotes : composition.notes.filter { selectedNotes.contains($0.id) }
+        guard !candidates.isEmpty else { NSSound.beep(); return }
+        let groups = composition.current.voices(candidates, tolerance: voiceTolerance)
+        setNoteSelection(Set(groups.flatMap { $0.outside(highest: highest) }))
+    }
+
+    @ViewBuilder
+    private var noteSelectionMenu: some View {
+        Button("Highest Notes    ⇧↑") { selectVoice(highest: true) }
+        Button("Lowest Notes    ⇧↓") { selectVoice(highest: false) }
+        Picker("Chord Timing", selection: $voiceTolerance) {
+            Text("Exact").tag(0)
+            ForEach([15, 30, 60], id: \.self) { Text("\($0) Ticks").tag($0) }
+        }
+        Divider()
+        Button("Same Pitches") {
+            let pitches = Set(composition.notes.filter { selectedNotes.contains($0.id) }.map(\.pitch))
+            setNoteSelection(Set(composition.notes.filter { pitches.contains($0.pitch) }.map(\.id)))
+        }.disabled(selectedNotes.isEmpty)
+        Button("Invert Selection") {
+            setNoteSelection(Set(scopedNotes.map(\.id)).subtracting(selectedNotes))
+        }
+        Button("All Notes in Range") { setNoteSelection(Set(scopedNotes.map(\.id))) }
+            .disabled(selectedTime == nil && !regionSelected)
+    }
+
+    private func separationMenu(_ regions: Set<RegionKey>) -> some View {
+        Menu("Separate MIDI Events") {
+            if regions.isEmpty && !selectedNotes.isEmpty {
+                Button("Move Selection to New Track") { separate(.move, regions: regions) }
+                Button("Copy Selection to New Track") { separate(.copy, regions: regions) }
+                Divider()
+            }
+            Button("By Note Pitch") { separate(.pitch, regions: regions) }
+            Button("By Chord Voice") { separate(.voice, regions: regions) }
+        }
+        .disabled(take != nil || rendering || (regions.isEmpty && !canSelectVoice))
+    }
+
+    private func separate(_ mode: VoiceSplit, regions: Set<RegionKey>) {
+        var song = composition
+        var selection = [UUID: Set<UUID>]()
+        if !regions.isEmpty {
+            for track in song.tracks where regions.contains(where: { $0.track == track.id }) {
+                selection[track.id] = Set(track.noteScope(time: nil, regions: regions).map(\.id))
+            }
+        } else {
+            if let time = selectedTime {
+                for block in song.current.loopedRegions where time.overlaps(block.ticks) && time.clamped(to: block.ticks) != block.ticks {
+                    song.current.makeLoopEditable(block.id)
+                }
+            }
+            let notes = song.current.noteScope(time: selectedTime, regions: [])
+            selection[song.current.id] = selectedNotes.isEmpty ? Set(notes.map(\.id)) : selectedNotes
+        }
+        let keys = song.separate(selection, by: mode, tolerance: voiceTolerance)
+        guard !keys.isEmpty else {
+            errorMessage = mode == .pitch ? "Select at least two pitches to separate." : "Select a chord with at least two voices."
+            return
+        }
+        errorMessage = nil
+        composition = song
+        if mode == .copy || mode == .move {
+            activate(song.active)
+            setNoteSelection(Set(song.notes.map(\.id)))
+        } else { selectRegions(keys, track: song.active) }
     }
 
     @ViewBuilder
