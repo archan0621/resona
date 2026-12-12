@@ -6,7 +6,8 @@ struct AudioStemRow: View {
     let tempoMap: MIDITempoMap
     let view: ArrangementViewport
     let height: Double
-    let step: Int
+    let snap: ArrangementSnap
+    let division: Int
     let editing: (Bool) -> Void
     let selection: UUID?
     let select: (UUID?) -> Void
@@ -110,7 +111,9 @@ struct AudioStemRow: View {
                     if stem.regions[index] != start { stem.regions[index] = start }
                     return
                 }
-                let delta = view.tickDelta(value.translation.width, step: step)
+                let anchor = edit == .right ? start.startTick + start.duration(grid) : start.startTick
+                let delta = view.tickDelta(value.translation.width, from: anchor, snap: snap, division: division)
+                let step = view.step(at: anchor + delta, snap: snap, division: division)
                 stem.regions[index] = start.edited(edit, by: delta, grid: grid, frames: stem.frames,
                                                    bars: view.bars, minimum: step, meter: view.meter)
             }
@@ -162,7 +165,7 @@ struct AudioStemRow: View {
         let mapping = grid
         let offset = Double(part.firstFrame) - mapping.frames(at: Double(part.startTick))
         func bin(_ x: Double) -> Double {
-            let tick = view.position(x) * Double(view.meter.barTicks)
+            let tick = view.tick(at: x)
             let frame = offset + mapping.frames(at: tick)
             return min(Double(part.endFrame), max(Double(part.firstFrame), frame)) / framesPerPeak
         }
@@ -200,7 +203,7 @@ struct AudioStemRow: View {
         if stem.regions.isEmpty {
             Button("Restore Full Audio") {
                 stem.regions = [AudioRegion(startTick: 0, firstFrame: 0, endFrame: stem.frames)]
-            }.disabled(stem.frames > grid.frame(at: view.bars * view.meter.barTicks))
+            }.disabled(stem.frames > grid.frame(at: view.meter.tick(atBar: view.bars)))
         }
         Button("Center Pan") { stem.pan = 0 }
         Button("Relink Audio File…", action: relink)

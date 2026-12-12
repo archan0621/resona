@@ -94,7 +94,7 @@ struct AudioStem: Codable, Equatable, Identifiable, Sendable {
               equalizer?.valid != false, (0...1).contains(volume), (-1...1).contains(pan),
               Set(regions.map(\.id)).count == regions.count else { return false }
         let grid = AudioFrameGrid(rate: rate, tempoMap: tempoMap)
-        let limit = bars * meter.barTicks
+        let limit = meter.tick(atBar: bars)
         return regions.allSatisfy {
             $0.firstFrame >= 0 && $0.endFrame <= frames && $0.firstFrame < $0.endFrame &&
             (0..<limit).contains($0.startTick) && $0.startTick <= limit - $0.duration(grid)
@@ -220,7 +220,7 @@ struct AudioRegion: Codable, Equatable, Identifiable, Sendable {
     func edited(_ edit: Edit, by delta: Int, grid: AudioFrameGrid, frames: Int64, bars: Int,
                 minimum: Int, meter: MIDIMeter = .common) -> Self {
         var result = self
-        let limit = bars * meter.barTicks
+        let limit = meter.tick(atBar: bars)
         let duration = duration(grid)
         let keep = min(duration, max(1, minimum))
         switch edit {
@@ -249,7 +249,6 @@ extension MIDIComposition {
     }
 
     func requiredBars(at tempo: Int) -> Int {
-        let unit = meter.barTicks
         let map = tempo == bpm ? tempoMap : MIDITempoMap(bpm: tempo, events: tempoEvents.filter { $0.tick > 0 })
         let audioEnd = stems.compactMap { stem in
             let grid = AudioFrameGrid(rate: stem.rate, tempoMap: map)
@@ -257,8 +256,8 @@ extension MIDIComposition {
         }.max() ?? 0
         let performanceEnd = tracks.compactMap { $0.performance?.sections.last?.ticks.upperBound }.max() ?? 0
         let end = max(audioEnd, performanceEnd, chords.last?.endTick ?? 0, (keyChanges.last?.tick ?? 0) + 1,
-                      (tempoEvents.last?.tick ?? 0) + 1)
-        return max(tracks.map(\.length).max() ?? 1, (end + unit - 1) / unit)
+                      (tempoEvents.last?.tick ?? 0) + 1, (meter.changes.last?.tick ?? 0) + 1)
+        return max(tracks.map(\.length).max() ?? 1, meter.bars(covering: end))
     }
 
     enum AudioAction { case split(Int), duplicate, restore, delete }

@@ -63,6 +63,17 @@ struct AudioHarmonyEditor: View {
         }
     }
 
+    private func beats(in ticks: Range<Int>) -> Double {
+        var start = ticks.lowerBound
+        var count = 0.0
+        for change in request.meter.changes where change.tick > start {
+            if change.tick >= ticks.upperBound { break }
+            count += Double(change.tick - start) / Double(request.meter.at(start).beatTicks)
+            start = change.tick
+        }
+        return count + Double(ticks.upperBound - start) / Double(request.meter.at(start).beatTicks)
+    }
+
     private func results(_ data: AudioHarmony) -> some View {
         let blocks = data.chords.filter { !excluded.contains($0.id) }
         var cursor = 0
@@ -104,7 +115,7 @@ struct AudioHarmonyEditor: View {
                                     Text(request.meter.position(chord.startTick)).monospacedDigit().frame(width: 92, alignment: .leading)
                                     Text(chord.chord.name).bold().foregroundStyle(.cyan)
                                     Spacer()
-                                    Text(String(format: "%.2f beats", Double(chord.durationTicks) / Double(request.meter.beatTicks)))
+                                    Text(String(format: "%.2f beats", beats(in: chord.ticks)))
                                         .foregroundStyle(.secondary)
                                 }
                             }

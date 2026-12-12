@@ -1097,3 +1097,22 @@ extension ArrangementMeterTests {
         XCTAssertEqual(song.bars, 1024)
     }
 }
+
+extension ArrangementMeterTests {
+    func testMinimumBarsIncludeLastMeterEventAndAudioEndsOnRealBarLine() throws {
+        var song = MIDIComposition(bpm: 120, bars: 3, meter: changingMeter)
+        XCTAssertEqual(song.requiredBars(at: 120), 3)
+        let clip = AudioRegion(startTick: 3000, firstFrame: 0, endFrame: 60_000)
+        let stem = AudioStem(name: "Test", bookmark: Data([1]), scoped: false, rate: 48_000,
+                             frames: 60_000, peaks: Data([0]), regions: [clip])
+        XCTAssertTrue(stem.isValid(bpm: 120, bars: 3, meter: changingMeter))
+        XCTAssertFalse(stem.isValid(bpm: 121, bars: 3, meter: changingMeter))
+        XCTAssertEqual(clip.edited(.move, by: 800, scale: 50, frames: 60_000, bars: 3,
+                                   minimum: 120, meter: changingMeter), clip)
+        try song.addStems([stem])
+        XCTAssertEqual(song.requiredBars(at: 121), 4)
+        try song.editAudio(clip.id, .duplicate)
+        XCTAssertEqual(song.bars, 4)
+        XCTAssertEqual(song.stems[0].regions.last?.startTick, 4200)
+    }
+}
