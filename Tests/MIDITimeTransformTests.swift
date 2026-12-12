@@ -539,3 +539,109 @@ extension MIDITimeTransformTests {
         XCTAssertEqual(song.bars, 1024)
     }
 }
+
+extension MIDITimeTransformTests {
+    @MainActor
+    func testMeterChangeFreezesImplicitRegionsAndUndoRestoresTheirOriginalForm() throws {
+        var original = MIDIComposition(bpm: 120, bars: 4, notes: [MIDINote(pitch: 62, startTick: 240)])
+        original.current.regionBars = 4
+        original.tracks.append(MIDITrack())
+        let workspace = MIDIWorkspace(original)
+        let history = UndoManager()
+        history.groupsByEvent = false
+        workspace.undoManager = history
+        let meter = MIDIMeter(7, 8)
+        history.beginUndoGrouping()
+        XCTAssertTrue(workspace.composition.changeMeter(meter))
+        history.endUndoGrouping()
+
+        let changed = workspace.composition
+        XCTAssertEqual(changed.tracks.map(\.meter), [meter, meter])
+        XCTAssertEqual(changed.current.regionLayout, original.current.regions)
+        XCTAssertNil(changed.current.regionBars)
+        XCTAssertTrue(changed.tracks[1].isPlaceholder)
+        XCTAssertEqual(changed.tracks[1].regions.first?.durationTicks, 1680)
+        XCTAssertEqual(changed.notes, original.notes)
+        XCTAssertEqual(changed.bars, 5)
+        XCTAssertEqual(changed.duration, 8.75, accuracy: 0.000001)
+        XCTAssertEqual(try MIDIProject.read(MIDIProject(changed).data()).composition, changed)
+
+        history.undo()
+        XCTAssertEqual(workspace.composition, original)
+        XCTAssertNil(workspace.composition.current.regionLayout)
+        history.redo()
+        XCTAssertEqual(workspace.composition, changed)
+    }
+
+    func testMeterChangeAndAppendRejectOverflowAtomically() {
+        let end = 1024 * MIDIMeter.common.barTicks
+        let source = MIDIComposition(bars: 1024, notes: [MIDINote(pitch: 62, startTick: end - 60, durationTicks: 60)])
+        var edited = source
+        XCTAssertFalse(edited.changeMeter(MIDIMeter(3, 4)))
+        XCTAssertEqual(edited, source)
+
+        let original = MIDIComposition(bars: 2, meter: MIDIMeter(3, 4))
+        var destination = original
+        XCTAssertThrowsError(try destination.appendMIDI(source)) { error in
+            guard case MIDIComposition.ImportError.tooLong = error else { return XCTFail("Unexpected error: \(error)") }
+        }
+        XCTAssertEqual(destination, original)
+    }
+
+    func testAppendingLongBarsToShortBarsPreservesLateMIDIAndDestinationClock() throws {
+        let host = MIDIMeter(3, 8)
+        var song = MIDIComposition(bpm: 96, bars: 1, notes: [MIDINote(pitch: 53, startTick: 0)], meter: host)
+        song.setKey(MIDIKeySignature(fifths: 2, minor: true), at: 0)
+        let original = song
+        var source = MIDIComposition(bpm: 144, bars: 2,
+                                     notes: [MIDINote(pitch: 74, startTick: 6600, durationTicks: 120)],
+                                     meter: MIDIMeter(7, 4))
+        source.current.controls = [.init(tick: 6719, kind: .modulation, value: 72)]
+        let imported = try MIDIComposition.readMIDI(source.midiData())
+        try song.appendMIDI(imported)
+        XCTAssertEqual(song.bpm, original.bpm)
+        XCTAssertEqual(song.keyChanges, original.keyChanges)
+        XCTAssertEqual(song.current, original.current)
+        XCTAssertEqual(song.tracks.map(\.meter), [host, host])
+        XCTAssertEqual(song.bars, 10)
+        XCTAssertEqual(song.duration, 9.375, accuracy: 0.000001)
+        XCTAssertEqual(song.tracks.last?.notes, imported.notes)
+        XCTAssertEqual(song.tracks.last?.controls, source.current.controls)
+        XCTAssertEqual(try MIDIProject.read(MIDIProject(song).data()).composition, song)
+
+        let reloaded = try MIDIComposition.readMIDI(song.midiData())
+        XCTAssertEqual(reloaded.meter, host)
+        let added = try XCTUnwrap(reloaded.tracks.first { $0.notes.first?.pitch == 74 })
+        XCTAssertEqual(added.notes.first?.startTick, 6600)
+        XCTAssertEqual(added.notes.first?.durationTicks, 120)
+        XCTAssertEqual(added.controls, source.current.controls)
+    }
+
+    func testLateExcerptRebasesChasedEventsAndClipsBothEdgesAcrossMeterChange() throws {
+        var song = MIDIComposition(bpm: 120, bars: 5, notes: [
+            MIDINote(pitch: 60, startTick: 7020, durationTicks: 240),
+            MIDINote(pitch: 67, startTick: 9300, durationTicks: 240),
+            MIDINote(pitch: 72, startTick: 9420, durationTicks: 120)
+        ])
+        let initial = MIDIKeySignature(fifths: -2, minor: false)
+        let late = MIDIKeySignature(fifths: 1, minor: true)
+        song.setKey(initial, at: 6720)
+        song.setKey(late, at: 9419)
+        song.current.controls = [.init(tick: 6900, kind: .bend, value: 2048),
+                                 .init(tick: 9419, kind: .modulation, value: 40),
+                                 .init(tick: 9420, kind: .bend, value: 0)]
+        XCTAssertTrue(song.changeMeter(MIDIMeter(5, 4)))
+        let range = 7140..<9420
+        let clip = try XCTUnwrap(song.excerpt(in: range))
+        XCTAssertEqual(clip.bars, 1)
+        XCTAssertEqual(clip.meter, song.meter)
+        let data = clip.midiData(endTick: range.count)
+        let imported = try MIDIComposition.readMIDI(data)
+        XCTAssertEqual(imported.meter, song.meter)
+        XCTAssertEqual(imported.keyChanges, [KeyChange(tick: 0, key: initial), KeyChange(tick: 2279, key: late)])
+        XCTAssertEqual(imported.notes.map(\.startTick), [0, 2160])
+        XCTAssertEqual(imported.notes.map(\.durationTicks), [120, 120])
+        XCTAssertEqual(imported.current.controls, [.init(tick: 0, kind: .bend, value: 2048),
+                                                   .init(tick: 2279, kind: .modulation, value: 40)])
+    }
+}
