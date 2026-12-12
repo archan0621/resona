@@ -867,3 +867,159 @@ extension AuditionMixTests {
         XCTAssertTrue(cycle.contains(try readClock()))
     }
 }
+
+extension AuditionMixTests {
+    private func rampSong() -> MIDIComposition {
+        var song = MIDIComposition(bpm: 120, bars: 1, notes: [
+            MIDINote(pitch: 62, startTick: 150, durationTicks: 300)
+        ])
+        song.tempoEvents = [.init(tick: 480, bpm: 240, curve: MIDITempoCurve(bend: 1, division: 16))]
+        return song
+    }
+
+    func testCurvedProjectRequiresVersionTwelveAndStepProjectsRemainCompatible() throws {
+        var song = rampSong()
+        let data = try MIDIProject(song).data()
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(object["version"] as? Int, 12)
+        XCTAssertEqual(try MIDIProject.read(data).composition, song)
+        object["version"] = 11
+        XCTAssertThrowsError(try MIDIProject.read(JSONSerialization.data(withJSONObject: object)))
+
+        // A straight ramp still requires the new reader, even when its bend is zero.
+        song.tempoEvents = [.init(tick: 480, bpm: 240, curve: MIDITempoCurve())]
+        let linear = try MIDIProject(song).data()
+        let header = try XCTUnwrap(JSONSerialization.jsonObject(with: linear) as? [String: Any])
+        XCTAssertEqual(header["version"] as? Int, 12)
+        XCTAssertEqual(try MIDIProject.read(linear).composition, song)
+
+        song.tempoEvents = [.init(tick: 480, bpm: 240)]
+        let steps = try MIDIProject(song).data()
+        var old = try XCTUnwrap(JSONSerialization.jsonObject(with: steps) as? [String: Any])
+        XCTAssertEqual(old["version"] as? Int, 11)
+        XCTAssertFalse(String(decoding: steps, as: UTF8.self).contains("\"curve\""))
+        XCTAssertEqual(try MIDIProject.read(steps).composition, song)
+        old["version"] = 12
+        XCTAssertThrowsError(try MIDIProject.read(JSONSerialization.data(withJSONObject: old)))
+    }
+
+    func testProjectRejectsCorruptCurveParametersBeforeExpansion() throws {
+        let data = try MIDIProject(rampSong()).data()
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        var composition = try XCTUnwrap(object["composition"] as? [String: Any])
+        var points = try XCTUnwrap(composition["tempoEvents"] as? [[String: Any]])
+        for (bend, division) in [(1.01, 16), (-1.01, 16), (0.5, 0), (0.5, -1)] {
+            points[0]["curve"] = ["bend": bend, "division": division] as [String: Any]
+            composition["tempoEvents"] = points
+            object["composition"] = composition
+            XCTAssertThrowsError(try MIDIProject.read(JSONSerialization.data(withJSONObject: object)))
+        }
+    }
+
+    func testRampConductorBytesAndImportedTimingMatchLeftEdgeSteps() throws {
+        let song = rampSong()
+        let data = song.midiData()
+        // The four left-edge rates are 120, 172.5, 210 and 232.5 BPM.
+        let conductor = Data([
+            0, 0xff, 0x51, 3, 0x07, 0xa1, 0x20,
+            0, 0xff, 0x58, 4, 4, 2, 24, 8,
+            120, 0xff, 0x51, 3, 0x05, 0x4e, 0xb2,
+            120, 0xff, 0x51, 3, 0x04, 0x5c, 0x12,
+            120, 0xff, 0x51, 3, 0x03, 0xf0, 0x11,
+            120, 0xff, 0x51, 3, 0x03, 0xd0, 0x90,
+            0, 0xff, 0x2f, 0
+        ])
+        XCTAssertEqual(data.dropFirst(22).prefix(conductor.count), conductor)
+        let imported = try MIDIComposition.readMIDI(data)
+        XCTAssertEqual(imported.tempoEvents.map(\.tick), [120, 240, 360, 480])
+        XCTAssertEqual(imported.tempoEvents.map(\.microseconds), [347826, 285714, 258065, 250000])
+        XCTAssertTrue(imported.tempoEvents.allSatisfy { $0.curve == nil })
+        for tick in [0, 119, 120, 239, 240, 360, 479, 480, 720] {
+            XCTAssertEqual(imported.tempoMap.microseconds(at: tick), song.tempoMap.microseconds(at: tick))
+        }
+        XCTAssertEqual(imported.duration, song.duration, accuracy: 0.000001)
+    }
+
+    func testRampSelectionChasesInteriorTempoAndKeepsOriginalStepPhase() throws {
+        var song = rampSong()
+        let block = MIDIRegion(startTick: 150, durationTicks: 300)
+        song.current.regionLayout = [block]
+        let key = RegionKey(track: song.current.id, region: block.id)
+        let group = try XCTUnwrap(MIDIRegionGroup(song, selection: [key]))
+        let selected = try XCTUnwrap(RollNotes(song, ids: [song.notes[0].id]))
+        let selections = [song.excerpt(in: block.ticks), selected.excerpt(in: song), group.excerpt(in: song)]
+        for selection in selections {
+            let excerpt = try XCTUnwrap(selection)
+            let imported = try MIDIComposition.readMIDI(excerpt.midiData(endTick: block.durationTicks))
+            for result in [excerpt, imported] {
+                XCTAssertEqual(result.tempoEvents.map(\.tick), [0, 90, 210])
+                XCTAssertEqual(result.tempoEvents.map(\.microseconds), [347826, 285714, 258065])
+                XCTAssertTrue(result.tempoEvents.allSatisfy { $0.curve == nil })
+                XCTAssertEqual(result.tempoMap.seconds(at: 300),
+                               song.tempoMap.seconds(at: 450) - song.tempoMap.seconds(at: 150), accuracy: 0.000001)
+                XCTAssertEqual(result.notes.first?.startTick, 0)
+                XCTAssertEqual(result.notes.first?.durationTicks, 300)
+            }
+        }
+    }
+
+    func testRampSequencerAndStemUseSameClockThroughCycleAndCut() throws {
+        var song = rampSong()
+        let stem = try AudioStem.read(wav(sample: 0.125), at: 120)
+        try song.addStems([stem])
+        let cycle = 120..<720
+        let (engine, sequence, _) = try MIDITransport.makeGraph(song, cycle: cycle)
+        defer { engine.stop() }
+        let track = try XCTUnwrap(sequence.tracks.first)
+        let click = try MIDITransport.addClick(to: sequence, engine: engine, range: cycle,
+                                               loop: true, countIn: 0, song: song)
+        // The ramp reaches tick 480 at 0.34790125 seconds. The cycle begins at 0.125 s.
+        let rampEnd = 0.34790125 - 0.125
+        XCTAssertEqual(track.loopRange.length, (rampEnd + 0.125) * 2, accuracy: 0.000002)
+        XCTAssertEqual(click.loopRange.length, track.loopRange.length, accuracy: 0.000002)
+        var starts = [Double]()
+        var lengths = [Double]()
+        track.enumerateEvents(in: AVMakeBeatRange(0, 2)) { event, time, _ in
+            guard let note = event as? AVMIDINoteEvent else { return }
+            starts.append(time.pointee)
+            lengths.append(note.duration)
+        }
+        XCTAssertEqual(try XCTUnwrap(starts.first), 0.347826 / 8, accuracy: 0.000002)
+        let expectedDuration = (90 * 0.347826 + 120 * 0.285714 + 90 * 0.258065) / 480
+        XCTAssertEqual(try XCTUnwrap(lengths.first), expectedDuration * 2, accuracy: 0.000002)
+        let seek = try XCTUnwrap(StemPlayer.attach(to: AVAudioEngine(), song: song, origin: 480).first)
+        XCTAssertEqual(seek.offset, 10_699)
+        XCTAssertEqual(seek.count, 13_301)
+        try song.editAudio(stem.regions[0].id, .split(480))
+        XCTAssertEqual(song.stems[0].regions.map(\.firstFrame), [0, 10_699])
+        XCTAssertEqual(song.stems[0].playbackRegions(tempoMap: song.tempoMap), stem.regions)
+        let loop = try XCTUnwrap(StemPlayer.attach(to: AVAudioEngine(), song: song, cycle: cycle).first)
+        XCTAssertEqual(loop.count, 16_699)
+    }
+
+    func testRampWAVPlacesMIDIAndUnwarpedStemAtSameBeat() throws {
+        var song = rampSong()
+        song.notes[0].startTick = 480
+        try song.addStems([AudioStem.read(wav(sample: 0.125), at: 480)])
+        var restored = try MIDIProject.read(MIDIProject(song).data()).composition
+        for stemOnly in [false, true] {
+            restored.stems[0].muted = !stemOnly
+            restored.current.muted = stemOnly
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+            defer { try? FileManager.default.removeItem(at: url) }
+            try MIDITransport.renderWAV(restored, to: url)
+            let file = try AVAudioFile(forReading: url)
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: UInt32(file.length)))
+            try file.read(into: buffer)
+            let samples = try XCTUnwrap(buffer.floatChannelData)[0]
+            let frames = 0..<Int(buffer.frameLength)
+            let first = try XCTUnwrap(frames.first { abs(samples[$0]) > 0.001 })
+            XCTAssertEqual(Double(first) / 44_100, 0.34790125, accuracy: stemOnly ? 0.002 : 0.035)
+            XCTAssertEqual(Double(file.length) / 44_100, 2.09790125, accuracy: 0.00005)
+            if stemOnly {
+                let last = try XCTUnwrap(frames.last { abs(samples[$0]) > 0.001 })
+                XCTAssertEqual(last - first + 1, 22_050, accuracy: 128)
+            }
+        }
+    }
+}

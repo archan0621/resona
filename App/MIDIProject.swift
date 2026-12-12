@@ -8,7 +8,7 @@ struct MIDIProject: Codable, Equatable {
     let composition: MIDIComposition
 
     init(_ song: MIDIComposition) {
-        if !song.tempoEvents.isEmpty { version = 11 }
+        if let tempoVersion = Self.tempoVersion(song) { version = tempoVersion }
         else if song.meter != .common { version = 10 }
         else if Self.hasEventMutes(song) { version = 9 }
         else if song.tracks.contains(where: { !$0.controls.isEmpty }) { version = 8 }
@@ -48,6 +48,12 @@ struct MIDIProject: Codable, Equatable {
         }
     }
 
+    // A step-only reader would silently discard the shape of a tempo transition.
+    private static func tempoVersion(_ song: MIDIComposition) -> Int? {
+        guard !song.tempoEvents.isEmpty else { return nil }
+        return song.tempoEvents.contains { $0.curve != nil } ? 12 : 11
+    }
+
     fileprivate func validate() throws {
         let legacy = composition.stems.isEmpty ? version == 1 : (2...3).contains(version)
         let linked = composition.tracks.contains { $0.accompaniment != nil }
@@ -58,7 +64,8 @@ struct MIDIProject: Codable, Equatable {
         let supported = hasControls ? version == 8 : earlier
         let compatibleMutes = Self.hasEventMutes(composition) ? version == 9 : supported
         let compatibleMeter = composition.meter == .common ? compatibleMutes : version == 10
-        guard composition.tempoEvents.isEmpty ? compatibleMeter : version == 11 else { throw Failure.unsupported }
+        let compatibleTempo = Self.tempoVersion(composition).map { version == $0 } ?? compatibleMeter
+        guard compatibleTempo else { throw Failure.unsupported }
         let song = composition
         guard song.outputEQ?.valid != false, (0...1).contains(song.outputVolume), (1...1024).contains(song.bars),
               MIDITempoPoint.valid(song.tempoEvents, bpm: song.bpm, limit: song.endTick),
