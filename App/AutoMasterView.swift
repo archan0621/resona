@@ -6,6 +6,8 @@ struct AutoMasterView: View {
     @ObservedObject var handoff: MasterHandoff
     @State private var projectID: UUID?
     @State private var visible = false
+    @State private var meters: AuditionReading?
+    @State private var monoCheck = false
     @State private var source: MasterSource?
     @State private var session: FactoryAudition?
     @State private var mix = MasterComparison()
@@ -72,7 +74,13 @@ struct AutoMasterView: View {
             case .failure(let failure): error = failure.localizedDescription
             }
         }
-        .onReceive(timer) { _ in if transport.isPlaying { transport.update() } }
+        .onReceive(timer) { _ in
+            if transport.isPlaying {
+                transport.update()
+                if let reading = transport.readMeters() { meters = reading }
+            }
+        }
+        .onChange(of: transport.isPlaying) { if !transport.isPlaying { meters = nil } }
         .onAppear {
             visible = true
             receiveMix()
@@ -190,7 +198,7 @@ struct AutoMasterView: View {
                 .help("Loop a sustained high-energy passage, or drag across the waveform to choose a range")
                 Spacer(minLength: 0)
                 if blind {
-                    Label("Level matched", systemImage: "checkmark").foregroundStyle(mint)
+                    Label(monoCheck ? "Level matched · Mono" : "Level matched", systemImage: "checkmark").foregroundStyle(mint)
                 } else {
                     monitorButtons
                 }
@@ -257,14 +265,64 @@ struct AutoMasterView: View {
     }
 
     @ViewBuilder private func controls(_ session: FactoryAudition, _ preview: FactoryPreview, width: CGFloat) -> some View {
-        if width > 1000 {
+        if width >= 1180 {
             HStack(alignment: .top, spacing: 14) {
-                styles(session, columns: width > 1190 ? 3 : 2)
-                output(session, preview).frame(width: min(382, width * 0.34))
+                styles(session, columns: 2)
+                tone.frame(width: min(395, width * 0.3))
+                output(session, preview).frame(width: min(362, width * 0.275))
             }
         } else {
-            output(session, preview)
-            styles(session, columns: 3)
+            HStack(alignment: .top, spacing: 14) {
+                tone.frame(maxWidth: .infinity)
+                output(session, preview).frame(maxWidth: .infinity)
+            }
+            styles(session, columns: width >= 950 ? 4 : 3)
+        }
+    }
+
+    @ViewBuilder private var tone: some View {
+        if let source {
+            let stereo = source.info.channelCount == 2
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("Tone & stereo").font(.headline)
+                    Spacer()
+                    Text(transport.isPlaying ? "Live spectrum" : "Play for spectrum")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                MasterToneView(settings: $settings, rate: Int(source.info.sampleRate),
+                               stereo: stereo, spectrum: meters?.spectrum ?? [])
+                    .disabled(busy)
+                if stereo {
+                    Divider()
+                    HStack(spacing: 8) {
+                        Text("Correlation").font(.callout)
+                        let correlation = meters?.correlation
+                        GeometryReader { geometry in
+                            ZStack {
+                                Capsule().fill(.white.opacity(0.12)).frame(height: 4)
+                                Rectangle().fill(.secondary).frame(width: 1, height: 10)
+                                if let correlation {
+                                    Circle().fill(correlation < 0 ? Color.orange : mint)
+                                        .frame(width: 8, height: 8)
+                                        .offset(x: correlation * max(0, geometry.size.width - 8) / 2)
+                                }
+                            }.frame(height: geometry.size.height)
+                        }.frame(height: 16)
+                        Text(correlation.map { String(format: "%+.2f", $0) } ?? "—")
+                            .font(.caption.monospacedDigit()).frame(width: 43, alignment: .trailing)
+                            .foregroundStyle((correlation ?? 0) < 0 ? Color.orange : mint)
+                            .accessibilityLabel("Stereo correlation")
+                    }
+                    .help("L/R correlation before mono monitoring. Negative values indicate cancellation in mono.")
+                    Toggle("Monitor in mono", isOn: $monoCheck)
+                        .toggleStyle(.checkbox)
+                        .onChange(of: monoCheck) { transport.setMono(monoCheck) }
+                        .help("Check the sum of left and right. This does not change the export.")
+                }
+            }
+            .controlSize(.small)
+            .padding(16).background(panel, in: RoundedRectangle(cornerRadius: 10))
         }
     }
 
@@ -509,6 +567,9 @@ struct AutoMasterView: View {
                     // Menu and view closures may keep old values alive after the graph swap.
                     let oldSession = session
                     let oldSource = source
+                    meters = nil
+                    if !adjusting { monoCheck = false }
+                    transport.setMono(monoCheck)
                     projectID = nextProjectID
                     source = input
                     session = prepared
