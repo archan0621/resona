@@ -68,3 +68,20 @@ extension MIDIComposition {
         notes = remaining.sorted { $0.startTick < $1.startTick }
     }
 }
+
+extension MIDIComposition {
+    /// Keep intervals intact even when just one voice would cross the MIDI range.
+    mutating func transpose(_ ids: Set<UUID>, by semitones: Int) -> Bool {
+        guard !ids.isEmpty, (-127...127).contains(semitones) else { return false }
+        var changed = notes
+        var found = false
+        for index in changed.indices where ids.contains(changed[index].id) {
+            let pitch = changed[index].pitch + semitones
+            guard (0...127).contains(pitch) else { return false }
+            changed[index].pitch = pitch
+            found = true
+        }
+        if found { notes = changed }
+        return found
+    }
+}

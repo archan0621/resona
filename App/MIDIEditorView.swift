@@ -40,6 +40,7 @@ struct MIDIEditorView: View {
     @State private var focusedRegionID: UUID?
     @State private var placement: RegionPlacement?
     @State private var resizingRegionFrom: Int?
+    @State private var togglingNote = false
     @State private var selectionBox: CGRect?
     @State private var editorTool: EditorTool = .draw
     @State private var drag: NoteDrag?
@@ -408,8 +409,16 @@ struct MIDIEditorView: View {
         }
         .frame(height: 60)
         .background(MIDIKeyInput { event in
+            let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
             if event.type == .keyDown, !(event.window?.firstResponder is NSTextView),
-               event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
+               modifiers == .option || modifiers == [.option, .shift],
+               event.keyCode == 125 || event.keyCode == 126, !selectedNotes.isEmpty {
+                let step = modifiers.contains(.shift) ? 12 : 1
+                transpose(event.keyCode == 126 ? step : -step)
+                return true
+            }
+            if event.type == .keyDown, !(event.window?.firstResponder is NSTextView),
+               modifiers == .command,
                let action = PhraseAction(rawValue: event.keyCode) {
                 if !event.isARepeat { editPhrase(action) }
                 return true
@@ -739,7 +748,7 @@ struct MIDIEditorView: View {
                         let destination = min(composition.tracks.count - 1, max(0, track + rows))
                         placement = delta == 0 && destination == track ? nil : RegionPlacement(
                             source: region, destination: destination, start: region.start + delta,
-                            copy: NSEvent.modifierFlags.contains(.option))
+                            copy: (NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags).contains(.option))
                     }
                     .onEnded { _ in
                         defer { placement = nil }
@@ -1183,7 +1192,7 @@ struct MIDIEditorView: View {
     private var statusBar: some View {
         HStack {
             Text(editorTool == .select
-                 ? "Drag around notes to select · Drag notes to move · Drag edges to resize"
+                 ? "Drag to select · ⇧ click to toggle · ⌥ drag to copy · Drag edges to resize"
                  : "Click to add · Drag the ruler to select time")
                 .lineLimit(1)
             Spacer()
@@ -1344,7 +1353,18 @@ struct MIDIEditorView: View {
     private var noteGesture: some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { value in
+                if togglingNote { return }
                 if drag == nil {
+                    if (NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags).contains(.shift), let note = note(at: value.startLocation) {
+                        togglingNote = true
+                        selectedBars = nil
+                        selectedRegionRange = nil
+                        regionSelected = false
+                        pastedSpan = nil
+                        selectedNotes.formSymmetricDifference([note.id])
+                        if !selectedNotes.isEmpty { previewSelection() }
+                        return
+                    }
                     if editorTool == .select, note(at: value.startLocation) == nil {
                         updateNoteSelection(from: value.startLocation, to: value.location)
                         return
@@ -1381,6 +1401,10 @@ struct MIDIEditorView: View {
                 }
             }
             .onEnded { value in
+                if togglingNote {
+                    togglingNote = false
+                    return
+                }
                 if editorTool == .select && drag == nil {
                     updateNoteSelection(from: value.startLocation, to: value.location)
                 }
@@ -1447,7 +1471,7 @@ struct MIDIEditorView: View {
             let rect = noteRect(note)
             drag = NoteDrag(originals: Dictionary(uniqueKeysWithValues: originals.map { ($0.id, $0) }),
                             resizing: point.x >= rect.maxX - min(8, rect.width / 3),
-                            copying: NSEvent.modifierFlags.contains(.option))
+                            copying: (NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags).contains(.option))
         } else {
             let pitch = max(lowestPitch, min(highestPitch,
                 highestPitch - Int(point.y / rowHeight)))
@@ -1495,9 +1519,24 @@ struct MIDIEditorView: View {
             Button("Paste at Playhead    ⌘V") { editPhrase(.paste) }.disabled(clipboard == nil)
             Button("Repeat Notes    ⌘R") { editPhrase(.repeatNotes) }.disabled(empty)
             Divider()
+            Menu("Transpose") {
+                Button("Up a Semitone    ⌥↑") { transpose(1) }
+                Button("Down a Semitone    ⌥↓") { transpose(-1) }
+                Button("Up an Octave    ⇧⌥↑") { transpose(12) }
+                Button("Down an Octave    ⇧⌥↓") { transpose(-12) }
+            }.disabled(selectedNotes.isEmpty)
             Button("Select All Notes    ⌘A") { editPhrase(.selectAll) }.disabled(composition.notes.isEmpty)
         }
         .disabled(take != nil || rendering)
+    }
+
+    private func transpose(_ semitones: Int) {
+        guard take == nil, !rendering, drag == nil, !editingVelocity else { return }
+        if composition.transpose(selectedNotes, by: semitones) {
+            previewSelection()
+        } else {
+            NSSound.beep()
+        }
     }
 
     private func editPhrase(_ action: PhraseAction) {

@@ -745,3 +745,17 @@ extension MIDICompositionTests {
         XCTAssertEqual(song, try MIDIProject.read(saved).composition)
     }
 }
+
+extension MIDICompositionTests {
+    func testTranspositionPreservesIntervalsOrRejectsWholeSelection() {
+        var song = MIDIComposition(notes: [60, 64, 67, 116].map { MIDINote(pitch: $0, startTick: 120) })
+        let chord = Set(song.notes.prefix(3).map(\.id))
+        XCTAssertTrue(song.transpose(chord, by: -12))
+        XCTAssertTrue(song.transpose(chord, by: 1))
+        XCTAssertEqual(song.notes.map(\.pitch), [49, 53, 56, 116])
+        let original = song
+        XCTAssertFalse(song.transpose(Set(song.notes.map(\.id)), by: 12))
+        XCTAssertFalse(song.transpose(chord, by: -50))
+        XCTAssertEqual(song, original)
+    }
+}
