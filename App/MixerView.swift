@@ -1,13 +1,25 @@
+import Combine
 import SwiftUI
 
 struct MixerView: View {
     @Binding var song: MIDIComposition
     @ObservedObject var transport: MIDITransport
+    let piano: MIDILivePiano
+    let preview: MIDILivePiano
+    @State private var monitored = [UUID: StereoPeak]()
+    @State private var output = StereoPeak()
     let editing: (Bool) -> Void
     let activate: (Int) -> Void
     let close: () -> Void
     @State private var filter = Filter.all
     @State private var audioFocus: UUID?
+
+    // Separate engines run on different clocks. Display the largest observed peak per side.
+    private func combinedPeak(_ id: UUID?) -> StereoPeak {
+        var result = id.map { transport.levels.tracks[$0] ?? StereoPeak() } ?? transport.levels.master
+        result.combine(id.map { monitored[$0] ?? StereoPeak() } ?? output)
+        return result
+    }
 
     private enum Filter: String, CaseIterable { case all = "All", instruments = "Instruments", audio = "Audio" }
 
@@ -42,7 +54,7 @@ struct MixerView: View {
                                 MixerStrip(title: part.title, number: index + 1, icon: "pianokeys", color: .mint,
                                            active: audioFocus == nil && song.active == index,
                                            volume: $part.volume, pan: $part.pan, muted: $part.muted, solo: $part.solo,
-                                           peak: transport.levels.tracks[part.id] ?? StereoPeak(), editing: editing) {
+                                           peak: combinedPeak(part.id), editing: editing) {
                                     audioFocus = nil
                                     activate(index)
                                 }
@@ -67,11 +79,22 @@ struct MixerView: View {
                 Divider()
                 MixerStrip(title: "Stereo Out", number: nil, icon: "speaker.wave.2.fill", color: .orange, active: false,
                            volume: $song.outputVolume, pan: nil, muted: nil, solo: nil,
-                           peak: transport.levels.master, editing: editing, select: {})
+                           peak: combinedPeak(nil), editing: editing, select: {})
             }
             .font(.system(size: 10, weight: .medium))
         }
         .background(Color(white: 0.105))
+        .onReceive(Timer.publish(every: 0.05, on: .main, in: .common).autoconnect()) { _ in
+            var next = [UUID: StereoPeak]()
+            var master = StereoPeak()
+            for source in [piano, preview] {
+                source.levels.update()
+                for (id, peak) in source.levels.tracks { next[id, default: StereoPeak()].combine(peak) }
+                master.combine(source.levels.master)
+            }
+            if monitored != next { monitored = next }
+            if output != master { output = master }
+        }
         .onChange(of: song.current.id) { audioFocus = nil }
         .onChange(of: song.stems.count) { audioFocus = nil }
     }

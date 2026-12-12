@@ -78,6 +78,7 @@ struct MIDIEditorView: View {
     @StateObject private var project = MIDIProjectSession()
     @StateObject private var transport = MIDITransport()
     @StateObject private var preview = MIDINotePreview()
+    @State private var piano = MIDILivePiano()
     @AppStorage("resona.midi.audition") private var audition = true
     @AppStorage("resona.midi.velocityLane") private var showsVelocity = false
     @State private var scrollX = 0.0
@@ -321,10 +322,10 @@ struct MIDIEditorView: View {
                 }
             }
             if showsLivePiano {
-                LivePianoView(accent: accent, panel: panel, part: composition.current, receive: capture) {
+                LivePianoView(accent: accent, panel: panel, part: composition.current, piano: piano,
+                              mix: composition.monitorMix, receive: capture) {
                     closeKeyboard()
                 }
-                    .id(composition.current.voice?.id)
             }
             if let errorMessage {
                 Label(errorMessage, systemImage: "exclamationmark.circle")
@@ -366,6 +367,7 @@ struct MIDIEditorView: View {
         }
         .onChange(of: composition) { previous, value in
             if drag == nil && resizingRegionFrom == nil && !editingVelocity && !editingStem && !editingMixer { checkpoint() }
+            preview.player.apply(value.monitorMix)
             do { try transport.synchronize(from: previous, to: value) }
             catch { errorMessage = error.localizedDescription }
         }
@@ -407,7 +409,7 @@ struct MIDIEditorView: View {
 
     @ViewBuilder private var lowerPane: some View {
         if showsMixer {
-            MixerView(song: $workspace.composition, transport: transport, editing: { started in
+            MixerView(song: $workspace.composition, transport: transport, piano: piano, preview: preview.player, editing: { started in
                 editingMixer = started
                 workspace.editing(started)
                 if !started { checkpoint() }
@@ -1812,13 +1814,13 @@ struct MIDIEditorView: View {
     private func previewSelection() {
         guard audition else { return }
         let notes = composition.notes.filter { selectedNotes.contains($0.id) }
-        do { try preview.play(notes, on: composition.current) }
+        do { try preview.play(notes, on: composition.current, mix: composition.monitorMix) }
         catch { errorMessage = error.localizedDescription }
     }
 
     private func previewKey(_ pitch: Int, held: Bool) {
         let note = MIDINote(pitch: pitch, startTick: 0)
-        do { try preview.play([note], on: composition.current, held: held) }
+        do { try preview.play([note], on: composition.current, mix: composition.monitorMix, held: held) }
         catch { errorMessage = error.localizedDescription }
     }
 

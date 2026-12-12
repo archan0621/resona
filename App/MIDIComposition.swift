@@ -546,21 +546,52 @@ final class MIDITransport: ObservableObject {
     }
 }
 
+struct InstrumentMix: Equatable {
+    let volume: Float
+    let pan: Float
+    let output: Float
+
+    init(_ part: MIDITrack, soloing: Bool = false, output: Float = 1) {
+        volume = part.muted || (soloing && !part.solo) ? 0 : part.volume
+        pan = part.pan
+        self.output = output
+    }
+}
+
+extension MIDIComposition {
+    var monitorMix: InstrumentMix { InstrumentMix(current, soloing: soloing, output: outputVolume) }
+}
+
 @MainActor
 final class MIDILivePiano {
     private var graph: (engine: AVAudioEngine, sampler: AVAudioUnitSampler)?
 
-    func prepare(_ part: MIDITrack = MIDITrack()) throws {
+    private(set) var levels = MixerLevels()
+    private var trackID: UUID?
+
+    func prepare(_ part: MIDITrack, mix: InstrumentMix) throws {
+        if trackID != part.id { close() }
         if graph == nil {
             let engine = AVAudioEngine()
-            graph = (engine, try attachInstrument(part, to: engine))
+            graph = (engine, try attachInstrument(part, to: engine, levels: levels))
+            levels.monitor(engine)
+            trackID = part.id
         }
+        apply(mix)
         if let graph, !graph.engine.isRunning { try graph.engine.start() }
     }
 
+    func apply(_ mix: InstrumentMix) {
+        guard let graph else { return }
+        graph.sampler.volume = mix.volume
+        graph.sampler.pan = mix.pan
+        graph.engine.mainMixerNode.outputVolume = mix.output
+    }
+
     func noteOn(_ pitch: UInt8, velocity: UInt8) throws {
-        try prepare()
-        graph?.sampler.startNote(pitch, withVelocity: velocity, onChannel: 0)
+        guard let graph else { throw MIDIComposerError.renderingFailed }
+        if !graph.engine.isRunning { try graph.engine.start() }
+        graph.sampler.startNote(pitch, withVelocity: velocity, onChannel: 0)
     }
 
     func noteOff(_ pitch: UInt8) {
@@ -580,6 +611,8 @@ final class MIDILivePiano {
         silence()
         graph?.engine.stop()
         graph = nil
+        levels = MixerLevels()
+        trackID = nil
     }
 }
 
@@ -875,17 +908,17 @@ final class MIDIWorkspace: ObservableObject {
 @MainActor
 final class MIDINotePreview: ObservableObject {
     @Published private(set) var pitches = Set<Int>()
-    private let player = MIDILivePiano()
+    let player = MIDILivePiano()
     private var voice: (UInt8, Bool, UInt8?)?
     private var releaseTask: Task<Void, Never>?
 
-    func play(_ notes: [MIDINote], on track: MIDITrack, held: Bool = false) throws {
+    func play(_ notes: [MIDINote], on track: MIDITrack, mix: InstrumentMix? = nil, held: Bool = false) throws {
         let instrument = (track.program, track.drums, track.variation)
         if let voice, voice != instrument { close() }
         stop()
         guard !notes.isEmpty else { return }
         do {
-            try player.prepare(track)
+            try player.prepare(track, mix: mix ?? InstrumentMix(track))
             voice = instrument
             for note in notes where pitches.insert(note.pitch).inserted {
                 try player.noteOn(UInt8(note.pitch), velocity: UInt8(note.velocity))

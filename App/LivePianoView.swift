@@ -5,10 +5,11 @@ struct LivePianoView: View {
     let accent: Color
     let panel: Color
     let part: MIDITrack
+
+    let piano: MIDILivePiano
+    let mix: InstrumentMix
     let receive: (MIDITake.Event) -> Void
     let dismiss: () -> Void
-
-    @State private var piano = MIDILivePiano()
     @State private var octaveShift = 0
     @State private var velocity = 96
     @State private var sustain = false
@@ -75,14 +76,23 @@ struct LivePianoView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
             releaseAll()
         }
-        .onAppear {
-            do { try piano.prepare(part) }
-            catch { audioError = error.localizedDescription }
-        }
+        .onAppear(perform: prepareInstrument)
+        .onChange(of: part.id) { prepareInstrument() }
+        .onChange(of: part.voice?.id) { prepareInstrument() }
+        .onChange(of: mix) { piano.apply(mix) }
         .onDisappear {
             releaseAll()
             piano.close()
         }
+    }
+
+    private func prepareInstrument() {
+        releaseAll()
+        piano.close()
+        do {
+            try piano.prepare(part, mix: mix)
+            audioError = nil
+        } catch { audioError = error.localizedDescription }
     }
 
     private var keyboard: some View {

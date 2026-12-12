@@ -1439,3 +1439,35 @@ extension MIDICompositionTests {
         XCTAssertTrue(transport.levels.tracks.isEmpty)
     }
 }
+
+extension MIDICompositionTests {
+    @MainActor
+    func testKeyboardMonitorOnEmptyTrackFollowsMixerAndSolo() async throws {
+        var song = MIDIComposition()
+        song.current.pan = 1
+        song.current.volume = 0.7
+        song.outputVolume = 0.5
+        let piano = MIDILivePiano()
+        try piano.prepare(song.current, mix: song.monitorMix)
+        defer { piano.close() }
+        try piano.noteOn(64, velocity: 110)
+        try await Task.sleep(for: .milliseconds(350))
+        piano.levels.update()
+        let track = try XCTUnwrap(piano.levels.tracks[song.current.id])
+        XCTAssertGreaterThan(track.right, 0.001)
+        XCTAssertLessThan(track.left, 0.0001)
+        XCTAssertEqual(piano.levels.master.right, track.right * 0.5, accuracy: 0.001)
+        song.tracks.append(MIDITrack(solo: true))
+        XCTAssertEqual(song.monitorMix.volume, 0)
+        piano.apply(song.monitorMix)
+        for _ in 0..<24 {
+            try await Task.sleep(for: .milliseconds(30))
+            piano.levels.update()
+        }
+        XCTAssertLessThan(piano.levels.master.right, track.right * 0.02)
+        song.current.solo = true
+        XCTAssertEqual(song.monitorMix.volume, 0.7)
+        song.current.muted = true
+        XCTAssertEqual(song.monitorMix.volume, 0)
+    }
+}
