@@ -299,7 +299,7 @@ struct MIDIEditorView: View {
                 arrangementStart = 0
                 zoomRecall = nil
             }
-            if !transport.isPlaying && composition.chords.isEmpty && composition.stems.isEmpty &&
+            if !transport.isPlaying && composition.keyChanges.isEmpty && composition.chords.isEmpty && composition.stems.isEmpty &&
                 composition.tracks.count == 1 && composition.notes.isEmpty {
                 composition = imported
                 activate(0)
@@ -937,6 +937,7 @@ struct MIDIEditorView: View {
         let length = last.endTick - first.startTick
         let unit = MIDIComposition.ticksPerBar
         var song = MIDIComposition(bpm: composition.bpm, bars: (length + unit - 1) / unit)
+        song.keyChanges = composition.keys(in: first.startTick..<last.endTick)
         song.current = composition.chordInstrument(blocks, offset: first.startTick)
         exportMIDI(song, filename: "Chord Progression", endTick: length)
     }

@@ -98,6 +98,7 @@ struct MIDIComposition: Codable, Equatable, Sendable {
     var bars: Int
     var tracks: [MIDITrack]
     var stems: [AudioStem] = []
+    var keyChanges: [KeyChange] = []
     var chords: [ChordBlock] = [] {
         didSet {
             guard chords != oldValue, ChordBlock.valid(chords, limit: 1024 * Self.ticksPerBar) else { return }
@@ -119,7 +120,7 @@ struct MIDIComposition: Codable, Equatable, Sendable {
     }
 
     init(from decoder: Decoder) throws {
-        enum Keys: CodingKey { case bpm, bars, tracks, active, notes, regionBars, stems, outputVolume, outputEQ, chords }
+        enum Keys: CodingKey { case bpm, bars, tracks, active, notes, regionBars, stems, outputVolume, outputEQ, chords, keyChanges }
         let data = try decoder.container(keyedBy: Keys.self)
         outputEQ = try data.decodeIfPresent(ChannelEQ.self, forKey: .outputEQ)
         outputVolume = try data.decodeIfPresent(Float.self, forKey: .outputVolume) ?? 1
@@ -128,6 +129,10 @@ struct MIDIComposition: Codable, Equatable, Sendable {
         guard ChordBlock.valid(chords, limit: 1024 * Self.ticksPerBar) else { throw MIDIProject.Failure.invalid }
         bpm = try data.decode(Int.self, forKey: .bpm)
         bars = try data.decode(Int.self, forKey: .bars)
+        keyChanges = try data.decodeIfPresent([KeyChange].self, forKey: .keyChanges) ?? []
+        guard (1...1024).contains(bars), KeyChange.valid(keyChanges, limit: bars * Self.ticksPerBar) else {
+            throw MIDIProject.Failure.invalid
+        }
         if let saved = try data.decodeIfPresent([MIDITrack].self, forKey: .tracks), !saved.isEmpty {
             tracks = saved
             active = min(saved.count - 1, max(0, try data.decodeIfPresent(Int.self, forKey: .active) ?? 0))
@@ -169,6 +174,7 @@ struct MIDIComposition: Codable, Equatable, Sendable {
         guard !excerptNotes.isEmpty else { return nil }
         let excerptBars = (end - start + Self.ticksPerBar - 1) / Self.ticksPerBar
         var result = MIDIComposition(bpm: bpm, bars: excerptBars, notes: excerptNotes)
+        result.keyChanges = keys(in: start..<end)
         result.current.name = current.name
         result.current.program = current.program
         result.current.drums = current.drums
@@ -181,18 +187,29 @@ struct MIDIComposition: Codable, Equatable, Sendable {
         let output = parts.isEmpty ? [current] : parts
         var data = Data("MThd".utf8)
         data.append(bigEndian: 6, bytes: 4)
-        data.append(bigEndian: output.count > 1 ? 1 : 0, bytes: 2)
-        data.append(bigEndian: output.count > 1 ? output.count + 1 : 1, bytes: 2)
+        let end = endTick ?? bars * Self.ticksPerBar
+        let changes = keyChanges.filter { $0.tick < end }
+        let conductor = output.count > 1 || changes.contains { $0.tick > 0 }
+        data.append(bigEndian: conductor ? 1 : 0, bytes: 2)
+        data.append(bigEndian: conductor ? output.count + 1 : 1, bytes: 2)
         data.append(bigEndian: Self.ticksPerBeat, bytes: 2)
         let tempo = 60_000_000 / bpm
         let meta: [UInt8] = [0, 0xFF, 0x51, 3, UInt8(tempo >> 16), UInt8((tempo >> 8) & 255),
                              UInt8(tempo & 255), 0, 0xFF, 0x58, 4, 4, 2, 24, 8]
-        if output.count > 1 { data.appendTrack(Data(meta + [0, 255, 47, 0])) }
+        var metadata = Data(meta)
+        var last = 0
+        for change in changes {
+            metadata.append(variableLength: change.tick - last)
+            metadata.append(contentsOf: [0xFF, 0x59, 2, UInt8(truncatingIfNeeded: change.key.fifths),
+                                         change.key.minor ? 1 : 0])
+            last = change.tick
+        }
+        if conductor { data.appendTrack(metadata + Data([0, 255, 47, 0])) }
         var channel: UInt8 = 0
         for part in output {
             let body = Self.trackData(part, channel: part.drums ? 9 : channel,
-                                      end: endTick ?? bars * Self.ticksPerBar)
-            data.appendTrack(output.count == 1 ? Data(meta) + body : body)
+                                      end: end)
+            data.appendTrack(conductor ? body : metadata + body)
             if !part.drums { channel = channel == 8 ? 10 : (channel + 1) % 16 }
         }
         return data
@@ -984,7 +1001,11 @@ extension MIDIComposition {
         }
         guard !parts.isEmpty else { throw ImportError.empty }
         guard bars <= 1024 else { throw ImportError.tooLong }
+        let keys = data.midiKeys()
+        if let last = keys.last { bars = max(bars, last.tick / ticksPerBar + 1) }
+        guard bars <= 1024 else { throw ImportError.tooLong }
         var result = MIDIComposition(bpm: tempo ?? 120, bars: bars)
+        result.keyChanges = keys
         result.tracks = parts
         return result
     }
@@ -1152,7 +1173,7 @@ final class MIDIWorkspace: ObservableObject {
     }
 
     private func registerChange(from original: MIDIComposition) {
-        guard original.chords != composition.chords || original.bpm != composition.bpm || original.bars != composition.bars ||
+        guard original.keyChanges != composition.keyChanges || original.chords != composition.chords || original.bpm != composition.bpm || original.bars != composition.bars ||
                 original.tracks != composition.tracks || original.stems != composition.stems ||
                 original.outputVolume != composition.outputVolume || original.outputEQ != composition.outputEQ else { return }
         undoManager?.registerUndo(withTarget: self) { workspace in

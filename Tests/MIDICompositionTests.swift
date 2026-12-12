@@ -2449,4 +2449,74 @@ extension MIDICompositionTests {
         XCTAssertEqual(song.notes.map(\.originalTick), [38, nil, 3878])
         XCTAssertEqual(try MIDIProject.read(MIDIProject(song).data()).composition, song)
     }
+
+    @MainActor
+    func testKeyChangesRoundTripAndRebaseSelection() throws {
+        var song = MIDIComposition(bars: 4, notes: [MIDINote(pitch: 60, startTick: 0, durationTicks: 5760)])
+        song.current.name = "Piano"
+        let flat = MIDIKeySignature(fifths: -3, minor: false)
+        let sharp = MIDIKeySignature(fifths: 3, minor: true)
+        XCTAssertEqual(flat.name, "E♭ Major")
+        XCTAssertEqual(sharp.name, "F♯ Minor")
+        song.setKey(flat, at: 0)
+        let single = song.midiData()
+        XCTAssertNotNil(single.range(of: Data([0xff, 0x59, 2, 253, 0])))
+        XCTAssertEqual(try MIDIComposition.readMIDI(single).keyChanges, song.keyChanges)
+        song.setKey(sharp, at: 1920)
+        song.setKey(flat, at: 3840)
+        XCTAssertEqual(song.requiredBars(at: 120), 3)
+        let loaded = try MIDIComposition.readMIDI(song.midiData())
+        XCTAssertEqual(loaded.keyChanges, song.keyChanges)
+        XCTAssertEqual(loaded.current.name, "Piano")
+        song.duplicateTrack(0)
+        XCTAssertEqual(try MIDIComposition.readMIDI(song.midiData()).keyChanges, song.keyChanges)
+        let cut = try XCTUnwrap(song.excerpt(in: 960..<3840))
+        XCTAssertEqual(try MIDIComposition.readMIDI(cut.midiData(endTick: 2880)).keyChanges,
+                       [KeyChange(tick: 0, key: flat), KeyChange(tick: 960, key: sharp)])
+        XCTAssertEqual(try MIDIProject.read(MIDIProject(song).data()).composition, song)
+        var invalid = song
+        invalid.keyChanges[0].tick = 1920
+        XCTAssertThrowsError(try MIDIProject(invalid).data())
+        let workspace = MIDIWorkspace(MIDIComposition())
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        workspace.undoManager = undo
+        undo.beginUndoGrouping()
+        workspace.composition.setKey(sharp, at: 0)
+        undo.endUndoGrouping()
+        XCTAssertTrue(MIDIProjectSession().hasChanges(workspace.composition))
+        undo.undo()
+        XCTAssertNil(workspace.composition.key(at: 0))
+    }
+
+    func testKeyMetadataRespectsRunningStatusAndDivision() {
+        let body: [UInt8] = [0, 0x90, 60, 90, 10, 62, 80, 0, 0xff, 1, 5, 0xff, 0x59, 2, 3, 1,
+                             0, 0xff, 0x59, 2, 9, 1, 0x87, 0x36, 0xff, 0x59, 2, 0xfe, 1, 0, 0xff, 47, 0]
+        let header: [UInt8] = [77,84,104,100,0,0,0,6,0,0,0,1,3,192,77,84,114,107,0,0,0,UInt8(body.count)]
+        XCTAssertEqual(Data(header + body).midiKeys(), [KeyChange(tick: 480, key: MIDIKeySignature(fifths: -2, minor: true))])
+        XCTAssertTrue(Data(header + body.dropLast(7)).midiKeys().isEmpty)
+    }
+
+    func testKeyEstimatesUsePitchedMaterialAndCadenceAcrossAllRoots() throws {
+        var song = MIDIComposition()
+        song.current.drums = true
+        song.notes = [36, 38, 40, 42].map { MIDINote(pitch: $0, startTick: 0) }
+        XCTAssertTrue(song.keyEstimates.isEmpty)
+        for minor in [false, true] {
+            let blocks = try XCTUnwrap(ChordBlock.progression(minor ? "Am Dm Em Am" : "C F G C", startingAt: 0, length: 480))
+            song.tracks = [song.current]
+            song.chords = blocks
+            XCTAssertEqual(song.keyEstimates.first?.key.minor, minor)
+            for offset in 0..<12 {
+                var track = song.chordInstrument(blocks)
+                for i in track.notes.indices { track.notes[i].pitch += offset }
+                song.tracks = [song.current, track]
+                let estimates = song.keyEstimates
+                XCTAssertEqual(estimates.count, 24)
+                XCTAssertEqual(estimates.first?.key.root, ((minor ? 9 : 0) + offset) % 12)
+                XCTAssertEqual(estimates.first?.key.minor, minor)
+                XCTAssertEqual(estimates.first?.coverage ?? 0, 1, accuracy: 0.001)
+            }
+        }
+    }
 }

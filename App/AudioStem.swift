@@ -197,7 +197,7 @@ extension MIDIComposition {
             stem.regions.map { $0.startTick + $0.duration(stem.framesPerTick(tempo)) }.max()
         }.max() ?? 0
         let performanceEnd = tracks.compactMap { $0.performance?.sections.last?.ticks.upperBound }.max() ?? 0
-        let end = max(audioEnd, performanceEnd, chords.last?.endTick ?? 0)
+        let end = max(audioEnd, performanceEnd, chords.last?.endTick ?? 0, (keyChanges.last?.tick ?? 0) + 1)
         return max(tracks.map(\.length).max() ?? 1, (end + unit - 1) / unit)
     }
 

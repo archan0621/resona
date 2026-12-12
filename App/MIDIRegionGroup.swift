@@ -56,6 +56,7 @@ struct MIDIRegionGroup {
 
     func excerpt(in song: MIDIComposition) -> MIDIComposition? {
         var result = MIDIComposition(bpm: song.bpm, bars: (ticks.count + MIDIComposition.ticksPerBar - 1) / MIDIComposition.ticksPerBar)
+        result.keyChanges = song.keys(in: ticks)
         result.tracks = lanes.compactMap { lane in
             guard !lane.notes.isEmpty else { return nil }
             var track = song.tracks[lane.index]
