@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreMIDI
 import XCTest
 @testable import Resona
@@ -234,5 +235,66 @@ extension MIDIExpressionTests {
         XCTAssertThrowsError(try MIDIComposition.readMIDI(file([[0, 0xC5, 21, 0, 0xB5, 7, 100]]))) { error in
             guard case MIDIComposition.ImportError.empty = error else { return XCTFail("Expected an empty file error") }
         }
+    }
+}
+
+extension MIDIExpressionTests {
+    private func changingTempo() -> MIDIComposition {
+        var song = MIDIComposition(bpm: 120, bars: 2, notes: [
+            MIDINote(pitch: 60, startTick: 240, durationTicks: 960),
+            MIDINote(pitch: 67, startTick: 1680, durationTicks: 720)
+        ])
+        song.tempoEvents = [.init(tick: 960, bpm: 60), .init(tick: 1440, bpm: 240)]
+        song.current.controls = [.init(tick: 1200, kind: .modulation, value: 40)]
+        return song
+    }
+
+    func testVariableTempoCycleKeepsNotesControlsAndClickInPhase() throws {
+        let song = changingTempo()
+        let cycle = 480..<1920
+        let (engine, sequence, _) = try MIDITransport.makeGraph(song, cycle: cycle)
+        defer { engine.stop() }
+        let track = sequence.tracks[0]
+        let click = try MIDITransport.addClick(to: sequence, engine: engine, range: cycle, loop: true, countIn: 0, song: song)
+        XCTAssertEqual(track.loopRange.length, 3.5, accuracy: 0.00001)
+        XCTAssertEqual(click.loopRange.length, track.loopRange.length, accuracy: 0.00001)
+        var starts = [Double](), lengths = [Double](), wheels = [Double](), clicks = [Double]()
+        track.enumerateEvents(in: AVMakeBeatRange(0, 10)) { event, time, _ in
+            if let note = event as? AVMIDINoteEvent {
+                starts.append(time.pointee)
+                lengths.append(note.duration)
+            } else if event is AVMIDIControlChangeEvent { wheels.append(time.pointee) }
+        }
+        click.enumerateEvents(in: AVMakeBeatRange(0, 10)) { _, time, _ in clicks.append(time.pointee) }
+        XCTAssertEqual(starts, [0, 3.25])
+        XCTAssertEqual(lengths, [2, 0.25])
+        XCTAssertEqual(wheels, [0, 0, 2, 2])
+        XCTAssertEqual(clicks, [0, 1, 3])
+        let window = PlaybackWindow(end: song.endTick, start: 480, cycle: cycle, leadInBeats: 0, song: song)
+        XCTAssertEqual(window.performanceTick(atBeat: 3.5 * 10 + 2), 10 * cycle.count + 1200)
+        var next = song.current
+        next.controls[0].tick = 1440
+        next.notes[1].startTick = 1560
+        window.replace(song.current, with: next, on: track)
+        var edited = [Double]()
+        track.enumerateEvents(in: AVMakeBeatRange(0, 10)) { _, time, _ in edited.append(time.pointee) }
+        XCTAssertEqual(edited, [0, 0, 0, 3, 3, 3.125])
+    }
+
+    @MainActor
+    func testVariableTempoSeekRetimeAndCountInUseMusicalPosition() throws {
+        let song = changingTempo()
+        let transport = MIDITransport()
+        transport.seek(to: 1680, in: song)
+        XCTAssertEqual(transport.position, 2.125, accuracy: 0.00001)
+        var next = song
+        next.tempoEvents.removeFirst()
+        try transport.synchronize(from: song, to: next)
+        XCTAssertEqual(transport.position, 1.625, accuracy: 0.00001)
+        XCTAssertEqual(transport.tick(bpm: next.bpm), 1680)
+        let window = PlaybackWindow(end: song.endTick, start: 1440, cycle: nil, leadInBeats: 4, song: song)
+        XCTAssertEqual(window.tick(atBeat: 0), -480)
+        XCTAssertEqual(window.beat(at: 1440), 5)
+        XCTAssertEqual(window.tick(atBeat: 5.25), 1680)
     }
 }
