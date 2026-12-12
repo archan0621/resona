@@ -1149,7 +1149,7 @@ struct MIDIEditorView: View {
 
     private func arrangementRuler(_ view: ArrangementViewport) -> some View {
         HStack(spacing: 0) {
-            HStack(spacing: 4) {
+            HStack(spacing: 3) {
                 Button {
                     composition.tracks.append(MIDITrack())
                     activate(composition.tracks.count - 1)
@@ -1164,8 +1164,8 @@ struct MIDIEditorView: View {
                 .accessibilityLabel("Chord Track")
                 .accessibilityValue(showsChords ? "On" : "Off")
                 .help("Show Chord Track (G when the keyboard is closed)")
-                Text("Tracks").font(.caption.bold()).lineLimit(1)
-                Spacer()
+                Text("Tracks").font(.caption.bold()).fixedSize()
+                Spacer(minLength: 0)
                 Button { zoomSelection(view) } label: {
                     Image(systemName: "magnifyingglass").foregroundStyle(zoomRecall == nil ? Color.secondary : accent)
                 }
@@ -1182,7 +1182,7 @@ struct MIDIEditorView: View {
                 .help("Scroll the arrangement with the playhead")
             }
             .controlSize(.small)
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 6)
             .frame(width: 185)
             Canvas { context, size in
                 drawArrangementGrid(in: &context, size: size, view: view, ruler: true)
@@ -2311,7 +2311,7 @@ struct MIDIEditorView: View {
         if regionSelected, let region = focusedRegion {
             return "MIDI Region · \(beatPosition(region.startTick)) · \(beatLength(region.durationTicks))"
         }
-        return "\(composition.notes.count) notes"
+        return composition.notes.count == 1 ? "1 note" : "\(composition.notes.count) notes"
     }
 
     private func beatPosition(_ tick: Int) -> String {
