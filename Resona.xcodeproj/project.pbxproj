@@ -27,6 +27,7 @@
 		A10101010101010101010107 /* LivePianoView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010108 /* LivePianoView.swift */; };
 		A10101010101010101010109 /* MIDIRegion.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1010101010101010101010A /* MIDIRegion.swift */; };
 		A10101010101010101010117 /* MIDIRegionLoop.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010118 /* MIDIRegionLoop.swift */; };
+		A10101010101010101010119 /* AudioStem.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1010101010101010101011A /* AudioStem.swift */; };
 		A10101010101010101010115 /* MIDIRegionGroup.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010116 /* MIDIRegionGroup.swift */; };
 		A10101010101010101010113 /* ArrangementViewport.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010114 /* ArrangementViewport.swift */; };
 		A1010101010101010101010B /* MIDIProject.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1010101010101010101010C /* MIDIProject.swift */; };
@@ -111,6 +112,7 @@
 		A10101010101010101010108 /* LivePianoView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LivePianoView.swift; sourceTree = "<group>"; };
 		A1010101010101010101010A /* MIDIRegion.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIRegion.swift; sourceTree = "<group>"; };
 		A10101010101010101010118 /* MIDIRegionLoop.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIRegionLoop.swift; sourceTree = "<group>"; };
+		A1010101010101010101011A /* AudioStem.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AudioStem.swift; sourceTree = "<group>"; };
 		A10101010101010101010116 /* MIDIRegionGroup.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIRegionGroup.swift; sourceTree = "<group>"; };
 		A10101010101010101010114 /* ArrangementViewport.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ArrangementViewport.swift; sourceTree = "<group>"; };
 		A1010101010101010101010C /* MIDIProject.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIProject.swift; sourceTree = "<group>"; };
@@ -170,6 +172,7 @@
 				A10101010101010101010108 /* LivePianoView.swift */,
 				A1010101010101010101010A /* MIDIRegion.swift */,
 				A10101010101010101010118 /* MIDIRegionLoop.swift */,
+				A1010101010101010101011A /* AudioStem.swift */,
 				A10101010101010101010116 /* MIDIRegionGroup.swift */,
 				A10101010101010101010114 /* ArrangementViewport.swift */,
 				A1010101010101010101010C /* MIDIProject.swift */,
@@ -393,6 +396,7 @@
 				A10101010101010101010107 /* LivePianoView.swift in Sources */,
 				A10101010101010101010109 /* MIDIRegion.swift in Sources */,
 				A10101010101010101010117 /* MIDIRegionLoop.swift in Sources */,
+				A10101010101010101010119 /* AudioStem.swift in Sources */,
 				A10101010101010101010115 /* MIDIRegionGroup.swift in Sources */,
 				A10101010101010101010113 /* ArrangementViewport.swift in Sources */,
 				A1010101010101010101010B /* MIDIProject.swift in Sources */,

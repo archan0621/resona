@@ -1097,3 +1097,88 @@ extension MIDICompositionTests {
         XCTAssertEqual(up.selection, expected.union([extra]))
     }
 }
+
+extension MIDICompositionTests {
+    private func writeStem(rate: Double = 44100, frequency: Double = 440) throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2))
+        let file = try AVAudioFile(forWriting: url, settings: format.settings)
+        let frames = UInt32(rate / 2)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
+        buffer.frameLength = frames
+        let samples = try XCTUnwrap(buffer.floatChannelData)
+        for i in 0..<Int(frames) {
+            samples[0][i] = Float(sin(Double(i) * 2 * .pi * frequency / rate)) * 0.4
+            samples[1][i] = samples[0][i]
+        }
+        try file.write(from: buffer)
+        return url
+    }
+
+    private func bounceSamples(_ song: MIDIComposition) throws -> [Float] {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MIDITransport.renderWAV(song, to: url)
+        let file = try AVAudioFile(forReading: url)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: UInt32(file.length)))
+        try file.read(into: buffer)
+        return Array(UnsafeBufferPointer(start: try XCTUnwrap(buffer.floatChannelData)[0], count: Int(buffer.frameLength)))
+    }
+
+    @MainActor
+    func testStemProjectRoundTripOffsetsAndMixedBounce() throws {
+        let url = try writeStem()
+        defer { try? FileManager.default.removeItem(at: url) }
+        var song = MIDIComposition(bars: 1)
+        let stem = try AudioStem.read(url, at: 480)
+        XCTAssertGreaterThan(stem.peaks.max() ?? 0, 90)
+        try song.addStems([stem])
+        let restored = try MIDIProject.read(MIDIProject(song).data()).composition
+        XCTAssertEqual(restored, song)
+        let audio = try bounceSamples(restored)
+        let first = try XCTUnwrap(audio.firstIndex { abs($0) > 0.001 })
+        XCTAssertEqual(first, 22051, accuracy: 2)
+        XCTAssertGreaterThan(audio[23000..<40000].map(abs).max() ?? 0, 0.35)
+        XCTAssertLessThan(audio[45000...].map(abs).max() ?? 1, 0.0001)
+        song.notes = [MIDINote(pitch: 60, startTick: 0, durationTicks: 240)]
+        let mixed = try bounceSamples(song)
+        XCTAssertGreaterThan(mixed[0..<18000].map(abs).max() ?? 0, 0.001)
+        XCTAssertGreaterThan(mixed[23000..<40000].map(abs).max() ?? 0, 0.25)
+        song.stems[0].solo = true
+        XCTAssertTrue(song.audibleTracks.isEmpty)
+        let solo = try bounceSamples(song)
+        XCTAssertLessThan(solo[0..<20000].map(abs).max() ?? 1, 0.0001)
+        song.stems[0].muted = true
+        XCTAssertFalse(song.hasAudibleContent)
+        XCTAssertLessThan(try bounceSamples(song).map(abs).max() ?? 1, 0.0001)
+    }
+
+    @MainActor
+    func testStemSeekCountInCycleAndLiveMix() throws {
+        let url = try writeStem(rate: 48000)
+        defer { try? FileManager.default.removeItem(at: url) }
+        var song = MIDIComposition(bars: 1)
+        try song.addStems([AudioStem.read(url, at: 1800)])
+        XCTAssertEqual(song.bars, 2)
+        let engine = AVAudioEngine()
+        let seek = try XCTUnwrap(StemPlayer.attach(to: engine, song: song, origin: 1920).first)
+        XCTAssertEqual(seek.offset, 6000)
+        XCTAssertEqual(seek.count, 18000)
+        let lead = try XCTUnwrap(StemPlayer.attach(to: engine, song: song, origin: -480).first)
+        XCTAssertEqual(lead.delay, 114000)
+        let cycle = try XCTUnwrap(StemPlayer.attach(to: engine, song: song, cycle: 1680..<2040).first)
+        XCTAssertEqual(cycle.delay, 6000)
+        XCTAssertEqual(cycle.count, 12000)
+        let transport = MIDITransport()
+        try transport.play(song, cycle: 1680..<2040)
+        defer { transport.stop() }
+        var changed = song
+        changed.stems[0].volume = 0.25
+        changed.stems[0].pan = -0.2
+        try transport.synchronize(from: song, to: changed)
+        XCTAssertTrue(transport.isPlaying)
+        changed.stems[0].startTick += 120
+        try transport.synchronize(from: song, to: changed)
+        XCTAssertFalse(transport.isPlaying)
+    }
+}

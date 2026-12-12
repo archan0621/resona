@@ -72,6 +72,7 @@ struct MIDIComposition: Codable, Equatable, Sendable {
     var bpm: Int
     var bars: Int
     var tracks: [MIDITrack]
+    var stems: [AudioStem] = []
     var active = 0
 
     init(bpm: Int = 120, bars: Int = 16, notes: [MIDINote] = []) {
@@ -81,8 +82,9 @@ struct MIDIComposition: Codable, Equatable, Sendable {
     }
 
     init(from decoder: Decoder) throws {
-        enum Keys: CodingKey { case bpm, bars, tracks, active, notes, regionBars }
+        enum Keys: CodingKey { case bpm, bars, tracks, active, notes, regionBars, stems }
         let data = try decoder.container(keyedBy: Keys.self)
+        stems = try data.decodeIfPresent([AudioStem].self, forKey: .stems) ?? []
         bpm = try data.decode(Int.self, forKey: .bpm)
         bars = try data.decode(Int.self, forKey: .bars)
         if let saved = try data.decodeIfPresent([MIDITrack].self, forKey: .tracks), !saved.isEmpty {
@@ -104,7 +106,7 @@ struct MIDIComposition: Codable, Equatable, Sendable {
     }
     var resolvedRegionBars: Int { min(bars, current.length) }
     var audibleTracks: [MIDITrack] {
-        let soloing = tracks.contains(where: \.solo)
+        let soloing = self.soloing
         return tracks.filter { !$0.muted && (!soloing || $0.solo) && !$0.notes.isEmpty }
     }
     mutating func resizeRegion(to requestedBars: Int) {
@@ -284,6 +286,7 @@ final class MIDITransport: ObservableObject {
     private var sequencer: AVAudioSequencer?
     private var duration: TimeInterval = 0
     private var instruments: [UUID: AVAudioUnitSampler] = [:]
+    private var players: [StemPlayer] = []
 
     func synchronize(from old: MIDIComposition, to song: MIDIComposition) throws {
         if old.bpm != song.bpm || old.bars != song.bars {
@@ -292,7 +295,9 @@ final class MIDITransport: ObservableObject {
             return
         }
         guard isPlaying else { return }
-        guard old.tracks.count == song.tracks.count,
+        guard old.stems.count == song.stems.count,
+              zip(old.stems, song.stems).allSatisfy({ $0.matchesTimeline($1) }),
+              old.tracks.count == song.tracks.count,
               zip(old.tracks, song.tracks).allSatisfy({ a, b in
                   a.id == b.id && a.notes == b.notes && a.loopedRegions == b.loopedRegions
               }) else { pause(); return }
@@ -309,6 +314,7 @@ final class MIDITransport: ObservableObject {
             throw error
         }
         Self.mix(song, instruments: instruments)
+        StemPlayer.mix(players, song: song)
     }
 
     nonisolated private static func mix(_ song: MIDIComposition, instruments: [UUID: AVAudioUnitSampler]) {
@@ -383,6 +389,8 @@ final class MIDITransport: ObservableObject {
         position = max(0, startOffset - leadTime)
         let (engine, sequencer, instruments) = try Self.makeGraph(composition, cycle: cycle, start: start,
                                                                   leadInBeats: countInBeats)
+        let players = try StemPlayer.attach(to: engine, song: composition,
+                                            origin: start - countInBeats * MIDIComposition.ticksPerBeat, cycle: cycle)
         clickTrack = try Self.addClick(to: sequencer, engine: engine, range: cycle ?? start..<end,
                                        loop: cycle != nil, countIn: countInBeats)
         setMetronome(metronome)
@@ -390,6 +398,13 @@ final class MIDITransport: ObservableObject {
         try engine.start()
         sequencer.prepareToPlay()
         try sequencer.start()
+        if !players.isEmpty {
+            // Beat-to-host conversion is unavailable until the sequencer's first render.
+            // Give all players the same host timestamp at transport start.
+            let startTime = AVAudioTime(hostTime: mach_absolute_time())
+            for player in players { player.node.play(at: startTime) }
+        }
+        self.players = players
         self.engine = engine
         self.sequencer = sequencer
         duration = composition.duration
@@ -398,6 +413,7 @@ final class MIDITransport: ObservableObject {
 
     func update() {
         guard isPlaying else { return }
+        for player in players { player.refill() }
         position = playTime
         if loopDuration == nil && position >= duration { stop() }
     }
@@ -408,6 +424,8 @@ final class MIDITransport: ObservableObject {
         leadTime = 0
         clickTrack = nil
         sequencer?.stop()
+        for player in players { player.node.stop() }
+        players.removeAll()
         engine?.stop()
         sequencer = nil
         instruments.removeAll()
@@ -418,12 +436,15 @@ final class MIDITransport: ObservableObject {
 
     nonisolated static func renderWAV(_ composition: MIDIComposition, to url: URL) throws {
         let (engine, sequencer, _) = try makeGraph(composition)
+        let players = try StemPlayer.attach(to: engine, song: composition)
         let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 2)!
         try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 4096)
         try engine.start()
         sequencer.prepareToPlay()
-        try sequencer.start()
+        if !sequencer.tracks.isEmpty { try sequencer.start() }
+        for player in players { player.node.play() }
         defer {
+            for player in players { player.node.stop() }
             sequencer.stop()
             engine.stop()
         }
@@ -831,7 +852,7 @@ final class MIDIWorkspace: ObservableObject {
 
     private func registerChange(from original: MIDIComposition) {
         guard original.bpm != composition.bpm || original.bars != composition.bars ||
-                original.tracks != composition.tracks else { return }
+                original.tracks != composition.tracks || original.stems != composition.stems else { return }
         undoManager?.registerUndo(withTarget: self) { workspace in
             workspace.gestureStart = nil
             workspace.composition = original
