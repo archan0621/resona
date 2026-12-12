@@ -11,16 +11,51 @@ struct MIDINote: Codable, Equatable, Identifiable, Sendable {
 
 struct MIDIComposition: Codable, Equatable, Sendable {
     static let ticksPerBeat = 480
+    static let ticksPerBar = ticksPerBeat * 4
     static let gridTicks = 120
     var bpm = 120
     var bars = 16
     var notes: [MIDINote] = []
+    var regionBars: Int?
+
+    var minimumRegionBars: Int {
+        let lastTick = notes.map { $0.startTick + $0.durationTicks }.max() ?? 0
+        return max(1, (lastTick + Self.ticksPerBar - 1) / Self.ticksPerBar)
+    }
+
+    var resolvedRegionBars: Int {
+        min(bars, max(minimumRegionBars, regionBars ?? 1))
+    }
+
+    mutating func resizeRegion(to requestedBars: Int) {
+        regionBars = min(bars, max(minimumRegionBars, requestedBars))
+    }
 
     var duration: TimeInterval {
         Double(bars * 4 * Self.ticksPerBeat) * 60 / Double(bpm * Self.ticksPerBeat)
     }
 
-    func midiData() -> Data {
+    func excerpt(in ticks: Range<Int>, including ids: Set<UUID>? = nil) -> MIDIComposition? {
+        let start = max(0, ticks.lowerBound)
+        let end = min(bars * Self.ticksPerBar, ticks.upperBound)
+        guard start < end else { return nil }
+
+        let excerptNotes = notes.compactMap { note -> MIDINote? in
+            if let ids, !ids.contains(note.id) { return nil }
+            let noteStart = max(start, note.startTick)
+            let noteEnd = min(end, note.startTick + note.durationTicks)
+            guard noteStart < noteEnd else { return nil }
+            var excerptNote = note
+            excerptNote.startTick = noteStart - start
+            excerptNote.durationTicks = noteEnd - noteStart
+            return excerptNote
+        }
+        guard !excerptNotes.isEmpty else { return nil }
+        let excerptBars = (end - start + Self.ticksPerBar - 1) / Self.ticksPerBar
+        return MIDIComposition(bpm: bpm, bars: excerptBars, notes: excerptNotes)
+    }
+
+    func midiData(endTick: Int? = nil) -> Data {
         struct Event {
             let tick: Int
             let order: Int
@@ -47,7 +82,7 @@ struct MIDIComposition: Codable, Equatable, Sendable {
             track.append(contentsOf: event.bytes)
             previousTick = event.tick
         }
-        track.append(variableLength: max(0, bars * 4 * Self.ticksPerBeat - previousTick))
+        track.append(variableLength: max(0, (endTick ?? bars * Self.ticksPerBar) - previousTick))
         track.append(contentsOf: [0xFF, 0x2F, 0])
 
         var data = Data([0x4D, 0x54, 0x68, 0x64]) // MThd

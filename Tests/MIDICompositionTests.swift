@@ -3,6 +3,67 @@ import XCTest
 @testable import Resona
 
 final class MIDICompositionTests: XCTestCase {
+    func testRegionResizePreservesExistingNotesAndPersistsLength() throws {
+        let saved = Data(#"{"bpm":120,"bars":8,"notes":[]}"#.utf8)
+        var composition = try JSONDecoder().decode(MIDIComposition.self, from: saved)
+        XCTAssertEqual(composition.resolvedRegionBars, 1)
+        let note = MIDINote(pitch: 60, startTick: 1800, durationTicks: 240)
+        composition.notes.append(note)
+        composition.resizeRegion(to: 1)
+        XCTAssertEqual(composition.resolvedRegionBars, 2)
+        composition.resizeRegion(to: 4)
+
+        let reloaded = try JSONDecoder().decode(MIDIComposition.self, from: JSONEncoder().encode(composition))
+        XCTAssertEqual(reloaded.resolvedRegionBars, 4)
+        XCTAssertEqual(reloaded.notes, [note])
+    }
+
+    func testRegionSectionExportsExactDuration() throws {
+        let composition = MIDIComposition(notes: [MIDINote(pitch: 60, startTick: 0, durationTicks: 480)])
+        let range = 120..<360
+        let section = try XCTUnwrap(composition.excerpt(in: range))
+        let sequencer = AVAudioSequencer(audioEngine: AVAudioEngine())
+        try sequencer.load(from: section.midiData(endTick: range.count), options: [])
+        XCTAssertEqual(sequencer.tracks[0].lengthInBeats, 0.5, accuracy: 0.01)
+    }
+
+    func testBarExcerptClipsNotesAtBothEdgesAndPreservesLeadingSilence() throws {
+        let composition = MIDIComposition(bpm: 92, bars: 5, notes: [
+            MIDINote(pitch: 55, startTick: 1440, durationTicks: 480),
+            MIDINote(pitch: 60, startTick: 2040, durationTicks: 480, velocity: 73),
+            MIDINote(pitch: 64, startTick: 3360, durationTicks: 960),
+            MIDINote(pitch: 67, startTick: 3840, durationTicks: 480)
+        ])
+        let range = 1920..<3840
+        let excerpt = try XCTUnwrap(composition.excerpt(in: range))
+        XCTAssertEqual(excerpt.bpm, 92)
+        XCTAssertEqual(excerpt.bars, 1)
+        XCTAssertEqual(excerpt.notes.map(\.pitch), [60, 64])
+        XCTAssertEqual(excerpt.notes.map(\.startTick), [120, 1440])
+        XCTAssertEqual(excerpt.notes.map(\.durationTicks), [480, 480])
+        XCTAssertEqual(excerpt.notes[0].velocity, 73)
+
+        let clippedHead = try XCTUnwrap(composition.excerpt(in: 2160..<3840))
+        XCTAssertEqual(clippedHead.notes[0].startTick, 0)
+        XCTAssertEqual(clippedHead.notes[0].durationTicks, 360)
+        XCTAssertNil(composition.excerpt(in: 5760..<7680))
+    }
+
+    func testNoteExcerptExcludesUnselectedNotesAndRebasesSelectedNotes() throws {
+        let first = MIDINote(pitch: 60, startTick: 1920, durationTicks: 120)
+        let second = MIDINote(pitch: 67, startTick: 2880, durationTicks: 240)
+        let composition = MIDIComposition(bars: 2, notes: [first,
+            MIDINote(pitch: 64, startTick: 2160), second])
+        let excerpt = try XCTUnwrap(composition.excerpt(in: 1920..<3120, including: [first.id, second.id]))
+        XCTAssertEqual(excerpt.notes.map(\.id), [first.id, second.id])
+        XCTAssertEqual(excerpt.notes.map(\.startTick), [0, 960])
+
+        let sequencer = AVAudioSequencer(audioEngine: AVAudioEngine())
+        try sequencer.load(from: excerpt.midiData(), options: [])
+        XCTAssertEqual(sequencer.tracks.count, 1)
+        XCTAssertEqual(sequencer.tracks[0].lengthInBeats, 4, accuracy: 0.01)
+    }
+
     func testMIDIExportIsReadableAndPreservesTempoAndNotes() throws {
         let composition = MIDIComposition(bpm: 90, bars: 2, notes: [
             MIDINote(pitch: 60, startTick: 0, durationTicks: 480),
