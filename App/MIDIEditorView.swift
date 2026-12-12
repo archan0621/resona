@@ -62,6 +62,38 @@ struct MIDIEditorView: View {
     @State private var chordProposal = [ChordBlock]()
     @State private var confirmChords = false
     @State private var selectedRegions: Set<RegionKey> = []
+    @State private var regionSolo = MIDIRegionSolo()
+
+    // Compare the source values before building a temporary solo mix. The playhead
+    // redraws at 20 Hz even when the song and its monitored selection are unchanged.
+    private struct MonitorState: Equatable {
+        let song: MIDIComposition
+        let solo: MIDIRegionSolo
+        let selection: Set<RegionKey>
+        var expiredLock: Bool {
+            solo.mode == .locked && solo.targets(in: song, selection: selection).isEmpty
+        }
+
+        var mix: MIDIComposition {
+            expiredLock ? song : solo.monitoring(song, selection: selection)
+        }
+
+        // The live keyboard redraws with the playhead. Only its active strip needs projecting.
+        var previewMix: InstrumentMix {
+            guard solo.mode != .off else { return song.monitorMix }
+            let targets = solo.targets(in: song, selection: selection)
+            if solo.mode == .locked && targets.isEmpty { return song.monitorMix }
+            var part = song.current
+            if !targets.contains(where: { $0.track == part.id }) { part.muted = true }
+            return InstrumentMix(part, output: song.outputVolume, outputEQ: song.outputEQ)
+        }
+    }
+
+    private var monitorState: MonitorState {
+        MonitorState(song: composition, solo: regionSolo,
+                     selection: regionSolo.mode == .follow ? selectedRegions : [])
+    }
+
     @State private var regionClipboard: MIDIRegionGroup?
     @State private var copiedFromTrack: UUID?
     @State private var draggingRegions: MIDIRegionGroup?
@@ -252,6 +284,7 @@ struct MIDIEditorView: View {
     }
 
     private func loadProject(_ song: MIDIComposition) {
+        regionSolo.reset()
         rollScope = .track
         rollClipboard = nil
         eqTarget = nil
@@ -380,6 +413,7 @@ struct MIDIEditorView: View {
             if !transport.isPlaying && composition.keyChanges.isEmpty && composition.chords.isEmpty && composition.stems.isEmpty &&
                 composition.tracks.count == 1 && composition.notes.isEmpty && composition.current.controls.isEmpty {
                 flashbacks.removeAll()
+                regionSolo.reset()
                 composition = imported
                 activate(0)
             } else {
@@ -417,7 +451,7 @@ struct MIDIEditorView: View {
             }
             LivePianoView(accent: accent, panel: panel, part: composition.current,
                           visible: showsLivePiano, midi: midiInput, piano: piano,
-                          mix: composition.monitorMix, input: $inputNotes,
+                          mix: monitorState.previewMix, input: $inputNotes,
                           canStep: !transport.isPlaying && take == nil && !rendering,
                           insert: insertStep, tie: tieStep, receive: capture, dismiss: closeKeyboard)
             if let errorMessage {
@@ -457,7 +491,15 @@ struct MIDIEditorView: View {
             if take != nil { stopPlayback() }
             let scope = rollScope
             let previous = previousScope
+            let following: Set<RegionKey> = regionSolo.mode == .follow
+                ? regionSolo.targets(in: composition, selection: selectedRegions) : []
             activate(composition.active)
+            if !following.isEmpty {
+                selectedRegions = following
+                focusedRegionID = composition.current.regions.first {
+                    following.contains(RegionKey(track: composition.current.id, region: $0.id))
+                }?.id
+            }
             if case .regions(let keys) = scope, MIDIRegionGroup(composition, selection: keys) != nil {
                 rollScope = scope
                 previousScope = previous
@@ -513,10 +555,14 @@ struct MIDIEditorView: View {
             do { importFile(try result.get()) }
             catch { errorMessage = error.localizedDescription }
         }
-        .onChange(of: composition) { previous, value in
+        .onChange(of: composition) { _, _ in
             if noteStroke == nil && brush == nil && drag == nil && resizingRegionFrom == nil && !editingVelocity && !editingStem && !editingTempo && !editingMixer { checkpoint() }
-            preview.player.apply(value.monitorMix)
-            do { try transport.synchronize(from: previous, to: value) }
+        }
+        .onChange(of: monitorState) { previous, value in
+            if value.expiredLock { regionSolo.reset() }
+            let mix = value.mix
+            preview.player.apply(mix.monitorMix)
+            do { try transport.synchronize(from: previous.mix, to: mix) }
             catch { errorMessage = error.localizedDescription }
         }
         .onChange(of: composition.bars) { _, bars in
@@ -679,6 +725,11 @@ struct MIDIEditorView: View {
         .background(MIDIKeyInput { event in
             guard !readingAudio else { return false }
             let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+            if event.type == .keyDown, event.keyCode == 1, !showsLivePiano,
+               (modifiers.isEmpty || modifiers == .option), !(event.window?.firstResponder is NSTextView) {
+                if !event.isARepeat { toggleRegionSolo(lock: modifiers == .option) }
+                return true
+            }
             if event.type == .keyDown, event.keyCode == 46, !(event.window?.firstResponder is NSTextView) {
                 if modifiers == .control, canMute {
                     if !event.isARepeat { muteSelection(!selectionMuted) }
@@ -752,6 +803,31 @@ struct MIDIEditorView: View {
         .overlay(alignment: .bottom) { Divider() }
     }
 
+    private func toggleRegionSolo(lock: Bool) {
+        guard take == nil, !rendering else { return }
+        if lock && selectedRegions.isEmpty && regionSolo.mode != .locked { NSSound.beep(); return }
+        regionSolo.toggle(lock: lock, selection: selectedRegions)
+    }
+
+    private var soloButton: some View {
+        let active = regionSolo.mode != .off
+        let locked = regionSolo.mode == .locked
+        return Button {
+            toggleRegionSolo(lock: NSEvent.modifierFlags.contains(.option))
+        } label: {
+            controlIcon(locked ? "lock.fill" : "s.square", active: active ? .yellow : nil)
+                .foregroundStyle(active ? Color.black : .white)
+        }
+        .accessibilityLabel("Region Solo")
+        .accessibilityValue(locked ? "Locked" : active ? "Follow Selection" : "Off")
+        .help("Solo regions (S) · Option-click to lock the selection (⌥S)")
+        .disabled(take != nil || rendering)
+        .contextMenu {
+            Button(locked ? "Disable Locked Solo" : "Lock Solo to Selected Regions") { toggleRegionSolo(lock: true) }
+                .disabled(!locked && selectedRegions.isEmpty)
+        }
+    }
+
     private var playbackButtons: some View {
         HStack(spacing: 1) {
             Button { seek(to: 0) } label: { controlIcon("backward.end.fill") }
@@ -790,6 +866,7 @@ struct MIDIEditorView: View {
             .contextMenu {
                 Toggle("Flashback Capture MIDI in Stop Mode", isOn: $timedFlashback)
             }
+            soloButton
             Button(action: toggleCycle) { controlIcon("repeat", active: cycle == nil ? nil : .yellow) }
                 .disabled(take != nil || rendering)
                 .accessibilityLabel(cycle == nil ? "Cycle Selection" : "Disable Cycle")
@@ -1108,7 +1185,7 @@ struct MIDIEditorView: View {
         chordSelection = block?.id
         guard let block, audition, !transport.isPlaying else { return }
         let instrument = composition.current.drums ? MIDITrack() : composition.current
-        do { try preview.play(block.notes(), on: instrument, mix: composition.monitorMix) }
+        do { try preview.play(block.notes(), on: instrument, mix: monitorState.previewMix) }
         catch { errorMessage = error.localizedDescription }
     }
 
@@ -1857,6 +1934,7 @@ struct MIDIEditorView: View {
         context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.white.opacity(active ? 0.05 : 0.025)))
         context.fill(Path(CGRect(x: 0, y: laneHeight - 1, width: size.width, height: 1)),
                      with: .color(.white.opacity(0.08)))
+        let soloTargets = regionSolo.targets(in: composition, selection: selectedRegions)
         for block in part.regions where view.visible.overlaps(block.range) {
             let width = view.tickWidth(block.durationTicks)
             let rect = CGRect(x: view.xForTick(block.startTick) + 1, y: 8,
@@ -1865,10 +1943,12 @@ struct MIDIEditorView: View {
             let focused = selectedRegions.contains(RegionKey(track: part.id, region: block.id))
             let index = composition.tracks.firstIndex { $0.id == part.id } ?? 0
             let trackColor = layered ? rollColor(index) : Color(red: 0.28, green: 0.83, blue: 0.47)
-            let trackMuted = part.muted || (composition.soloing && !part.solo)
+            let soloed = soloTargets.contains(RegionKey(track: part.id, region: block.id))
+            let trackMuted = part.muted || (regionSolo.mode == .off ? composition.soloing && !part.solo : !soloed)
             let color = block.isMuted || trackMuted ? Color.gray : trackColor
             context.fill(path, with: .color(color.opacity(focused ? 0.57 : 0.33)))
-            context.stroke(path, with: .color(focused ? .white : color.opacity(0.75)))
+            context.stroke(path, with: .color(soloed ? .yellow : focused ? .white : color.opacity(0.75)),
+                           lineWidth: soloed ? 2 : 1)
             if let period = block.loopPeriod {
                 let start = view.xForTick(block.sourceEnd)
                 let tail = CGRect(x: start, y: rect.minY, width: max(0, rect.maxX - start), height: rect.height)
@@ -2437,6 +2517,11 @@ struct MIDIEditorView: View {
                 .lineLimit(1)
             Spacer()
             if rendering { ProgressView().controlSize(.small); Text("Rendering WAV…") }
+            if regionSolo.mode != .off {
+                let count = regionSolo.targets(in: composition, selection: selectedRegions).count
+                Text(count == 0 ? "Solo · Select regions" : regionSolo.mode == .locked ? "Solo locked · \(count)" : "Solo · \(count)")
+                    .foregroundStyle(.yellow)
+            }
             Text(selectionSummary)
         }
         .font(.caption)
@@ -2508,13 +2593,13 @@ struct MIDIEditorView: View {
         guard audition else { return }
         let notes = composition.notes.filter { selectedNotes.contains($0.id) && !composition.current.isSilenced($0) }
         guard !notes.isEmpty else { preview.stop(); return }
-        do { try preview.play(notes, on: composition.current, mix: composition.monitorMix) }
+        do { try preview.play(notes, on: composition.current, mix: monitorState.previewMix) }
         catch { errorMessage = error.localizedDescription }
     }
 
     private func previewKey(_ pitch: Int, held: Bool) {
         let note = MIDINote(pitch: pitch, startTick: 0)
-        do { try preview.play([note], on: composition.current, mix: composition.monitorMix, held: held) }
+        do { try preview.play([note], on: composition.current, mix: monitorState.previewMix, held: held) }
         catch { errorMessage = error.localizedDescription }
     }
 
@@ -2758,7 +2843,7 @@ struct MIDIEditorView: View {
             lastVelocityPreview = Date()
             var note = edit.anchor
             note.velocity = value
-            do { try preview.play([note], on: composition.current, mix: composition.monitorMix) }
+            do { try preview.play([note], on: composition.current, mix: monitorState.previewMix) }
             catch { errorMessage = error.localizedDescription }
         }
     }
@@ -2779,7 +2864,7 @@ struct MIDIEditorView: View {
         setNoteSelection(brush.ids)
         if audition && !transport.isPlaying {
             let notes = added.filter { $0.startTick == last.startTick }
-            do { try preview.play(notes, on: composition.current, mix: composition.monitorMix) }
+            do { try preview.play(notes, on: composition.current, mix: monitorState.previewMix) }
             catch { errorMessage = error.localizedDescription }
         }
     }
@@ -3567,7 +3652,7 @@ struct MIDIEditorView: View {
         chordSelection = nil
         cycle = nil
         selectedTime = nil
-        selectedRegions.removeAll()
+        if regionSolo.mode != .follow { selectedRegions.removeAll() }
         if let time = transport.performanceTick(bpm: composition.bpm) { finishFlashbacks(at: time) }
         transport.seek(to: tick, in: composition)
         if resume { play() }
@@ -3584,6 +3669,7 @@ struct MIDIEditorView: View {
 
     private func toggleRecord() {
         if take != nil { stopPlayback(); return }
+        if regionSolo.mode == .follow { regionSolo.reset() }
         if let cycle {
             if let time = transport.performanceTick(bpm: composition.bpm) { finishFlashbacks(at: time) }
             transport.seek(to: cycle.lowerBound, in: composition)
@@ -3630,7 +3716,7 @@ struct MIDIEditorView: View {
         do {
             errorMessage = nil
             if let time = transport.performanceTick(bpm: composition.bpm) { finishFlashbacks(at: time) }
-            try transport.play(composition, cycle: cycle, metronome: metronome, countIn: leadIn)
+            try transport.play(monitorState.mix, cycle: cycle, metronome: metronome, countIn: leadIn)
         } catch { errorMessage = error.localizedDescription }
     }
 
