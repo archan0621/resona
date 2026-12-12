@@ -767,6 +767,9 @@ struct MIDIEditorView: View {
                                 editingStem = started
                                 workspace.editing(started)
                                 if !started { checkpoint() }
+                            }, restore: {
+                                do { try composition.restoreStem(stem.id) }
+                                catch { errorMessage = error.localizedDescription }
                             }, relink: { chooseAudio(replacing: stem.id) },
                             remove: { composition.stems.removeAll { $0.id == stem.id } })
     }

@@ -10,6 +10,11 @@ struct AudioStem: Codable, Equatable, Identifiable, Sendable {
     let frames: Int64
     let peaks: Data
     var startTick: Int
+    var trimIn: Int64?
+    var trimOut: Int64?
+    var firstFrame: Int64 { trimIn ?? 0 }
+    var endFrame: Int64 { trimOut ?? frames }
+    var visibleFrames: Int64 { endFrame - firstFrame }
     var volume: Float = 1
     var pan: Float = 0
     var muted = false
@@ -79,18 +84,52 @@ struct AudioStem: Codable, Equatable, Identifiable, Sendable {
     }
 
     func durationTicks(bpm: Int) -> Int {
-        max(1, Int(ceil(Double(frames) / rate * Double(bpm * MIDIComposition.ticksPerBeat) / 60)))
+        max(1, Int(ceil((Double(visibleFrames) - 0.5) / framesPerTick(bpm))))
+    }
+
+    private func framesPerTick(_ bpm: Int) -> Double {
+        rate * 60 / Double(bpm * MIDIComposition.ticksPerBeat)
+    }
+
+    enum Edit { case move, left, right }
+
+    func edited(_ edit: Edit, by delta: Int, bpm: Int, bars: Int, minimum: Int) -> Self {
+        var result = self
+        let limit = bars * MIDIComposition.ticksPerBar
+        let duration = durationTicks(bpm: bpm)
+        let keep = min(duration, max(1, minimum))
+        let scale = framesPerTick(bpm)
+        switch edit {
+        case .move:
+            result.startTick = min(limit - duration, max(0, startTick + delta))
+        case .left:
+            let available = Int((Double(firstFrame) / scale).rounded())
+            let shift = min(duration - keep, max(-min(startTick, available), delta))
+            let frame = max(0, firstFrame + Int64((Double(shift) * scale).rounded()))
+            guard frame < endFrame else { return self }
+            result.startTick += shift
+            result.trimIn = frame == 0 ? nil : frame
+        case .right:
+            let length = min(limit - startTick, max(keep, duration + delta))
+            guard length != duration else { return self }
+            let frame = min(frames, firstFrame + Int64((Double(length) * scale).rounded()))
+            guard frame > firstFrame else { return self }
+            result.trimOut = frame == frames ? nil : frame
+        }
+        return result.isValid(bpm: bpm, bars: bars) ? result : self
     }
 
     func isValid(bpm: Int, bars: Int) -> Bool {
         (1...Int64(UInt32.max)).contains(frames) && (1...768000).contains(rate) &&
+        firstFrame >= 0 && endFrame <= frames && firstFrame < endFrame &&
         !bookmark.isEmpty && (1...4096).contains(peaks.count) &&
         (0...1).contains(volume) && (-1...1).contains(pan) &&
         startTick >= 0 && startTick <= bars * MIDIComposition.ticksPerBar - durationTicks(bpm: bpm)
     }
 
     func matchesTimeline(_ other: Self) -> Bool {
-        id == other.id && startTick == other.startTick && bookmark == other.bookmark
+        id == other.id && startTick == other.startTick && bookmark == other.bookmark &&
+            firstFrame == other.firstFrame && endFrame == other.endFrame
     }
 }
 
@@ -106,6 +145,16 @@ extension MIDIComposition {
         return max(tracks.map(\.length).max() ?? 1, (audioEnd + unit - 1) / unit)
     }
 
+    mutating func restoreStem(_ id: UUID) throws {
+        guard let index = stems.firstIndex(where: { $0.id == id }) else { return }
+        var full = stems[index].edited(.left, by: -stems[index].startTick, bpm: bpm, bars: bars, minimum: 1)
+        full.trimIn = nil
+        full.trimOut = nil
+        guard full.isValid(bpm: bpm, bars: 1024) else { throw AudioStem.Failure.tooLong }
+        stems[index] = full
+        bars = max(bars, requiredBars(at: bpm))
+    }
+
     mutating func addStems(_ incoming: [AudioStem], replacing id: UUID? = nil) throws {
         var song = self
         if let id {
@@ -115,6 +164,12 @@ extension MIDIComposition {
             let old = stems[index]
             replacement.id = old.id
             replacement.startTick = old.startTick
+            let ratio = replacement.rate / old.rate
+            if let start = old.trimIn { replacement.trimIn = Int64((Double(start) * ratio).rounded()) }
+            if let end = old.trimOut {
+                replacement.trimOut = min(replacement.frames, Int64((Double(end) * ratio).rounded()))
+            }
+            guard replacement.firstFrame < replacement.endFrame else { throw AudioStem.Failure.unsupported(replacement.name) }
             replacement.volume = old.volume
             replacement.pan = old.pan
             replacement.muted = old.muted
@@ -148,8 +203,8 @@ final class StemPlayer {
         let length = Double(end - origin) * framesPerTick
         let limit = Int64(length.rounded())
         let delay = max(0, start)
-        let offset = max(0, -start)
-        let count = min(stem.frames - offset, limit - delay)
+        let offset = stem.firstFrame + max(0, -start)
+        let count = min(stem.endFrame - offset, limit - delay)
         guard count > 0 else { return nil }
         self.id = stem.id
         self.rate = stem.rate

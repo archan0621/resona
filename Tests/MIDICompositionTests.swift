@@ -1251,3 +1251,33 @@ extension MIDICompositionTests {
         XCTAssertThrowsError(try MIDIProject(invalid).data())
     }
 }
+
+extension MIDICompositionTests {
+    func testStemEdgeTrimsMatchSourceFramesAndBounceWithoutChangingFile() throws {
+        let source = try writeStem()
+        defer { try? FileManager.default.removeItem(at: source) }
+        let bytes = try Data(contentsOf: source)
+        let full = try AudioStem.read(source, at: 480)
+        let left = full.edited(.left, by: 120, bpm: 120, bars: 1, minimum: 120)
+        XCTAssertEqual(left.startTick, 600)
+        XCTAssertEqual(left.firstFrame, 5513)
+        let both = left.edited(.right, by: -120, bpm: 120, bars: 1, minimum: 120)
+        XCTAssertEqual(both.durationTicks(bpm: 120), 240)
+        XCTAssertEqual(both.visibleFrames, 11025)
+        var song = MIDIComposition(bars: 1)
+        try song.addStems([both])
+        let saved = try MIDIProject.read(MIDIProject(song).data()).composition
+        XCTAssertEqual(saved.stems[0], both)
+        let output = try bounceSamples(saved)
+        let start = 27563
+        XCTAssertLessThan(output[..<(start - 2)].map(abs).max() ?? 1, 0.0001)
+        XCTAssertLessThan(output[(start + 11027)...].map(abs).max() ?? 1, 0.0001)
+        XCTAssertGreaterThan(output[start..<(start + 11025)].map(abs).max() ?? 0, 0.35)
+        let seek = try XCTUnwrap(StemPlayer.attach(to: AVAudioEngine(), song: song, origin: 720).first)
+        XCTAssertEqual(seek.offset, 11026)
+        XCTAssertEqual(seek.count, 5512)
+        try song.restoreStem(full.id)
+        XCTAssertEqual(song.stems[0], full)
+        XCTAssertEqual(try Data(contentsOf: source), bytes)
+    }
+}

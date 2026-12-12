@@ -8,10 +8,13 @@ struct AudioStemRow: View {
     let height: Double
     let step: Int
     let editing: (Bool) -> Void
+    let restore: () -> Void
     let relink: () -> Void
     let remove: () -> Void
 
-    @State private var dragStart: Int?
+    @State private var dragStart: AudioStem?
+    @State private var edit = AudioStem.Edit.move
+    private var length: String { String(format: "%.3f s", Double(stem.visibleFrames) / stem.rate) }
     private let blue = Color(red: 0.24, green: 0.65, blue: 1)
     private var duration: Int { stem.durationTicks(bpm: bpm) }
     private var position: String {
@@ -61,17 +64,19 @@ struct AudioStemRow: View {
                 let color = stem.muted ? Color.gray : blue
                 context.fill(outline, with: .color(color.opacity(0.32)))
                 context.stroke(outline, with: .color(color.opacity(0.9)))
-                let title = dragStart == nil ? stem.name : position + "    " + stem.name
+                let title = dragStart == nil ? stem.name : position + "    " + length
                 if visible.width > 32 {
                     context.draw(Text(title).font(.system(size: 10, weight: .semibold)).foregroundColor(.white),
                                  in: CGRect(x: visible.minX + 5, y: rect.minY + 3, width: visible.width - 10, height: 14))
                 }
                 let center = rect.midY + 7
-                let scale = Double(stem.peaks.count) / width
+                let framesPerPeak = Double((stem.frames + 4095) / 4096)
+                let binOffset = Double(stem.firstFrame) / framesPerPeak
+                let scale = Double(stem.visibleFrames) / framesPerPeak / width
                 var waveform = Path()
                 for x in stride(from: visible.minX, to: visible.maxX, by: 1) {
-                    let first = max(0, Int((x - left) * scale))
-                    let end = min(stem.peaks.count, Int(ceil((x + 1 - left) * scale)))
+                    let first = max(0, Int(binOffset + (x - left) * scale))
+                    let end = min(stem.peaks.count, Int(ceil(binOffset + (x + 1 - left) * scale)))
                     guard first < end else { continue }
                     let peak = Double(stem.peaks[first..<end].max() ?? 0) / 255
                     let amplitude = max(0.5, peak * (rect.height - 22) / 2)
@@ -79,27 +84,41 @@ struct AudioStemRow: View {
                     waveform.addLine(to: CGPoint(x: x, y: center + amplitude))
                 }
                 context.stroke(waveform, with: .color(.white.opacity(stem.muted ? 0.38 : 0.88)), lineWidth: 1)
+                if width > 12 {
+                    for x in [rect.minX + 3, rect.maxX - 5] {
+                        let grip = CGRect(x: x, y: rect.maxY - 15, width: 2, height: 12)
+                        context.fill(Path(roundedRect: grip, cornerRadius: 1), with: .color(.white.opacity(0.8)))
+                    }
+                }
             }
             .frame(width: view.width, height: height)
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .local)
                 .onChanged { value in
                     if dragStart == nil {
-                        guard (view.xForTick(stem.startTick)...view.xForTick(stem.startTick + duration))
-                            .contains(value.startLocation.x) else { return }
-                        dragStart = stem.startTick
+                        let left = view.xForTick(stem.startTick)
+                        let right = view.xForTick(stem.startTick + duration)
+                        let point = value.startLocation
+                        guard (left...right).contains(point.x), (8...height - 8).contains(point.y) else { return }
+                        let grip = min(12, (right - left) / 3)
+                        edit = .move
+                        if point.y >= height - 29 {
+                            if point.x < left + grip { edit = .left }
+                            if point.x > right - grip { edit = .right }
+                        }
+                        dragStart = stem
                         editing(true)
                     }
                     guard let start = dragStart else { return }
-                    let tick = start + view.tickDelta(value.translation.width, step: step)
-                    stem.startTick = max(0, min(view.bars * MIDIComposition.ticksPerBar - duration, tick))
+                    let delta = view.tickDelta(value.translation.width, step: step)
+                    stem = start.edited(edit, by: delta, bpm: bpm, bars: view.bars, minimum: step)
                 }
                 .onEnded { _ in
                     if dragStart != nil { dragStart = nil; editing(false) }
                 })
             .accessibilityLabel("Audio region \(stem.name)")
-            .accessibilityValue(position)
-            .help("Drag to position the audio region · Right-click for track options")
+            .accessibilityValue(position + " · " + length)
+            .help("Drag to move · Drag lower corners to trim · Right-click for track options")
         }
         .frame(height: height)
         .contextMenu { actions }
@@ -108,6 +127,8 @@ struct AudioStemRow: View {
 
     @ViewBuilder
     private var actions: some View {
+        Button("Restore Full Audio", action: restore)
+            .disabled(stem.trimIn == nil && stem.trimOut == nil)
         Button("Move to Project Start") { stem.startTick = 0 }
         Button("Center Pan") { stem.pan = 0 }
         Button("Relink Audio File…", action: relink)
