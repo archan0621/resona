@@ -1803,6 +1803,96 @@ extension MIDICompositionTests {
         return Array(UnsafeBufferPointer(start: try XCTUnwrap(buffer.floatChannelData)[0], count: Int(buffer.frameLength)))
     }
 
+    func testBounceFrameCountRoundsSharedCutsAndOnlyAddsReleaseForFullProject() throws {
+        var song = MIDIComposition(bpm: 120, bars: 1)
+        song.tempoEvents = [.init(tick: 480, bpm: 60)]
+        let first = try MIDITransport.bounceFrameCount(song, range: 0..<360, tail: false)
+        let middle = try MIDITransport.bounceFrameCount(song, range: 360..<840, tail: false)
+        let last = try MIDITransport.bounceFrameCount(song, range: 840..<1920, tail: true)
+        XCTAssertEqual(first, 16538)
+        XCTAssertEqual(middle, 55125 - 16538)
+        XCTAssertEqual(first + middle + last, 154350)
+        XCTAssertEqual(try MIDITransport.bounceFrameCount(song, range: nil, tail: false), 154350)
+        XCTAssertEqual(try MIDITransport.bounceFrameCount(song, range: nil, tail: true), 198450)
+        XCTAssertEqual(try MIDITransport.bounceFrameCount(song, range: 0..<1920, tail: true), 198450)
+    }
+
+    func testFloatSelectionBounceKeepsHeldNoteAcrossTempoChangeWithoutTail() throws {
+        var song = MIDIComposition(bpm: 120, bars: 1, notes: [
+            .init(pitch: 60, startTick: 120, durationTicks: 960, velocity: 110)
+        ])
+        song.tempoEvents = [.init(tick: 480, bpm: 60)]
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MIDITransport.renderWAV(song, to: url, range: 360..<840, tail: false, floatingPoint: true)
+        let file = try AVAudioFile(forReading: url)
+        let format = file.fileFormat.streamDescription.pointee
+        XCTAssertEqual(format.mSampleRate, 44100)
+        XCTAssertEqual(format.mChannelsPerFrame, 2)
+        XCTAssertEqual(format.mBitsPerChannel, 32)
+        XCTAssertNotEqual(format.mFormatFlags & kAudioFormatFlagIsFloat, 0)
+        XCTAssertEqual(file.length, 38587)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 2048))
+        try file.read(into: buffer)
+        let samples = try XCTUnwrap(buffer.floatChannelData)[0]
+        let peak = (0..<Int(buffer.frameLength)).map { abs(samples[$0]) }.max() ?? 0
+        XCTAssertGreaterThan(peak, 0.001)
+    }
+
+    func testSelectionBounceMatchesFullStemPhaseAndEqualizerAtUnalignedCuts() throws {
+        let source = try writeStem()
+        let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        defer {
+            try? FileManager.default.removeItem(at: source)
+            try? FileManager.default.removeItem(at: output)
+        }
+        var song = MIDIComposition(bpm: 120, bars: 1)
+        song.tempoEvents = [.init(tick: 240, bpm: 60)]
+        try song.addStems([AudioStem.read(source, at: 0)])
+        var eq = ChannelEQ()
+        eq.bands[3].gain = -9
+        song.outputEQ = eq
+        let full = try bounceSamples(song)
+        try MIDITransport.renderWAV(song, to: output, range: 181..<330)
+        let file = try AVAudioFile(forReading: output)
+        let format = file.fileFormat.streamDescription.pointee
+        XCTAssertEqual(format.mBitsPerChannel, 24)
+        XCTAssertEqual(format.mFormatFlags & kAudioFormatFlagIsFloat, 0)
+        XCTAssertEqual(file.length, 19294 - 8315)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 10979))
+        try file.read(into: buffer)
+        let samples = try XCTUnwrap(buffer.floatChannelData)[0]
+        XCTAssertEqual(buffer.frameLength, 10979)
+        let error = (0..<Int(buffer.frameLength)).map { abs(samples[$0] - full[8315 + $0]) }.max() ?? 1
+        XCTAssertLessThan(error, 0.00001)
+    }
+
+    func testInvalidBounceRangesFailBeforeCreatingOutput() {
+        let song = MIDIComposition(bars: 1)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        for range in [-1..<480, 120..<120, 0..<1921, 1920..<2400] {
+            XCTAssertThrowsError(try MIDITransport.bounceFrameCount(song, range: range, tail: false))
+            XCTAssertThrowsError(try MIDITransport.renderWAV(song, to: url, range: range))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    @MainActor
+    func testCancelledBounceDoesNotCreateOutput() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let job = Task.detached {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try MIDITransport.renderWAV(MIDIComposition(bars: 1), to: url)
+        }
+        do {
+            try await job.value
+            XCTFail("Expected a cancelled render")
+        } catch is CancellationError {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+    }
+
     func testVariableTempoWAVSchedulesMIDIOnsetAndRenderTail() throws {
         var song = MIDIComposition(bpm: 120, bars: 1, notes: [
             MIDINote(pitch: 60, startTick: 960, durationTicks: 480, velocity: 110)

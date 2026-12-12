@@ -529,11 +529,13 @@ private extension Data {
 enum MIDIComposerError: LocalizedError {
     case soundBankMissing
     case renderingFailed
+    case invalidBounceRange
 
     var errorDescription: String? {
         switch self {
         case .soundBankMissing: "The macOS instrument sound bank is unavailable."
         case .renderingFailed: "The audio engine could not render the MIDI composition."
+        case .invalidBounceRange: "Choose a nonempty range inside the project."
         }
     }
 }
@@ -1165,7 +1167,32 @@ final class MIDITransport: ObservableObject {
         isPlaying = false
     }
 
-    nonisolated static func renderWAV(_ composition: MIDIComposition, to url: URL) throws {
+    nonisolated private static func bounceFrames(_ composition: MIDIComposition, range: Range<Int>?,
+                                                tail: Bool) throws -> Range<Int64> {
+        guard (1...1024).contains(composition.bars) else { throw MIDIComposerError.invalidBounceRange }
+        let project = 0..<composition.endTick
+        let ticks = range ?? project
+        guard !ticks.isEmpty, ticks.lowerBound >= 0, ticks.upperBound <= project.upperBound else {
+            throw MIDIComposerError.invalidBounceRange
+        }
+        // Round absolute endpoints so neighboring selections share an exact cut.
+        let grid = AudioFrameGrid(rate: 44_100, tempoMap: composition.tempoMap)
+        let start = grid.frame(at: ticks.lowerBound)
+        let end = grid.frame(at: ticks.upperBound)
+        guard start < end else { throw MIDIComposerError.invalidBounceRange }
+        return start..<(end + (tail && ticks == project ? 44_100 : 0))
+    }
+
+    nonisolated static func bounceFrameCount(_ composition: MIDIComposition, range: Range<Int>?,
+                                            tail: Bool) throws -> Int64 {
+        let frames = try bounceFrames(composition, range: range, tail: tail)
+        return frames.upperBound - frames.lowerBound
+    }
+
+    nonisolated static func renderWAV(_ composition: MIDIComposition, to url: URL, range: Range<Int>? = nil,
+                                     tail: Bool = true, floatingPoint: Bool = false) throws {
+        let frames = try bounceFrames(composition, range: range, tail: tail)
+        try Task.checkCancellation()
         let channels = MixerLevels(offline: true)
         let (engine, sequencer, _) = try makeGraph(composition, levels: channels)
         let players = try StemPlayer.attach(to: engine, song: composition, levels: channels)
@@ -1173,30 +1200,56 @@ final class MIDITransport: ObservableObject {
         let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 2)!
         try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 4096)
         try engine.start()
-        sequencer.prepareToPlay()
-        if !sequencer.tracks.isEmpty { try sequencer.start() }
-        for player in players { player.node.play() }
         defer {
             for player in players { player.node.stop() }
             sequencer.stop()
             engine.stop()
         }
+        sequencer.prepareToPlay()
+        if !sequencer.tracks.isEmpty { try sequencer.start() }
+        for player in players { player.node.play() }
+        try Task.checkCancellation()
+        // On macOS 14 AVAudioFile finalizes its WAV header on release.
+        try autoreleasepool {
+            let file = try AVAudioFile(forWriting: url, settings: [
+                AVFormatIDKey: kAudioFormatLinearPCM,
+                AVSampleRateKey: 44_100,
+                AVNumberOfChannelsKey: 2,
+                AVLinearPCMBitDepthKey: floatingPoint ? 32 : 24,
+                AVLinearPCMIsFloatKey: floatingPoint
+            ])
+            defer { if #available(macOS 15.0, *) { file.close() } }
+            try writeBounce(engine, to: file, frames: frames)
+        }
+    }
 
-        let file = try AVAudioFile(forWriting: url, settings: [
-            AVFormatIDKey: kAudioFormatLinearPCM,
-            AVSampleRateKey: 44_100,
-            AVNumberOfChannelsKey: 2,
-            AVLinearPCMBitDepthKey: 24,
-            AVLinearPCMIsFloatKey: false
-        ])
-        let buffer = AVAudioPCMBuffer(pcmFormat: engine.manualRenderingFormat, frameCapacity: 4096)!
-        let totalFrames = AVAudioFramePosition((composition.duration + 1) * 44_100)
+    nonisolated private static func writeBounce(_ engine: AVAudioEngine, to file: AVAudioFile,
+                                               frames: Range<Int64>) throws {
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: engine.manualRenderingFormat, frameCapacity: 4096)
+        else { throw MIDIComposerError.renderingFailed }
         var retryCount = 0
-        while engine.manualRenderingSampleTime < totalFrames {
-            let count = AVAudioFrameCount(min(4096, totalFrames - engine.manualRenderingSampleTime))
+        // Warm up from frame zero to retain held notes, effects and stem phase.
+        // Only the block containing the left cut needs to be moved in memory.
+        while engine.manualRenderingSampleTime < frames.upperBound {
+            try Task.checkCancellation()
+            let start = engine.manualRenderingSampleTime
+            let count = AVAudioFrameCount(min(4096, frames.upperBound - start))
             switch try engine.renderOffline(count, to: buffer) {
             case .success:
                 retryCount = 0
+                guard buffer.frameLength == count, engine.manualRenderingSampleTime == start + Int64(count) else {
+                    throw MIDIComposerError.renderingFailed
+                }
+                if engine.manualRenderingSampleTime <= frames.lowerBound { continue }
+                if start < frames.lowerBound {
+                    guard let channels = buffer.floatChannelData else { throw MIDIComposerError.renderingFailed }
+                    let discard = Int(frames.lowerBound - start)
+                    let keep = Int(count) - discard
+                    for channel in 0..<Int(buffer.format.channelCount) {
+                        memmove(channels[channel], channels[channel].advanced(by: discard), keep * MemoryLayout<Float>.stride)
+                    }
+                    buffer.frameLength = AVAudioFrameCount(keep)
+                }
                 try file.write(from: buffer)
             case .cannotDoInCurrentContext:
                 retryCount += 1
@@ -1206,6 +1259,7 @@ final class MIDITransport: ObservableObject {
             @unknown default: throw MIDIComposerError.renderingFailed
             }
         }
+        try Task.checkCancellation()
     }
 
     // Only the live transport attaches this track. Offline renders use the instrument graph alone.
