@@ -43,7 +43,7 @@ struct MIDIProject: Codable, Equatable {
               Set(song.tracks.map(\.id)).count == song.tracks.count else { throw Failure.invalid }
         let end = song.bars * MIDIComposition.ticksPerBar
         for track in song.tracks {
-            guard track.program < 128, (0...1).contains(track.volume), (-1...1).contains(track.pan),
+            guard track.program < 128, (track.variation ?? 0) < 128, (0...1).contains(track.volume), (-1...1).contains(track.pan),
                   Set(track.notes.map(\.id)).count == track.notes.count else { throw Failure.invalid }
             for note in track.notes {
                 guard (0...127).contains(note.pitch), (1...127).contains(note.velocity),

@@ -48,6 +48,7 @@ struct MIDIEditorView: View {
     @State private var rendering = false
     @State private var errorMessage: String?
     @State private var showsLivePiano = false
+    @State private var showsLibrary = false
     @State private var showsInspector = true
     @State private var isFocused = false
     @State private var beatWidth = 36.0
@@ -243,21 +244,30 @@ struct MIDIEditorView: View {
     var body: some View {
         VStack(spacing: 0) {
             transportBar
-            if isFocused {
-                editorArea.disabled(take != nil)
-            } else {
-                VSplitView {
-                    trackArea.frame(minHeight: showsLivePiano ? 106 : 124,
-                                    idealHeight: 180, maxHeight: showsLivePiano ? 160 : 240)
-                    editorArea.frame(minHeight: showsLivePiano ? 160 : 260)
+            HStack(spacing: 0) {
+                if showsLibrary {
+                    MIDIInstrumentLibrary(part: composition.current, choose: chooseInstrument) {
+                        showsLibrary = false
+                    }
+                    .disabled(take != nil)
+                    Divider()
                 }
-                .disabled(take != nil)
+                if isFocused {
+                    editorArea.disabled(take != nil)
+                } else {
+                    VSplitView {
+                        trackArea.frame(minHeight: showsLivePiano ? 106 : 124,
+                                        idealHeight: 180, maxHeight: showsLivePiano ? 160 : 240)
+                        editorArea.frame(minHeight: showsLivePiano ? 160 : 260)
+                    }
+                    .disabled(take != nil)
+                }
             }
             if showsLivePiano {
                 LivePianoView(accent: accent, panel: panel, part: composition.current, receive: capture) {
                     closeKeyboard()
                 }
-                    .id(composition.current.instrument)
+                    .id(composition.current.voice?.id)
             }
             if let errorMessage {
                 Label(errorMessage, systemImage: "exclamationmark.circle")
@@ -268,7 +278,7 @@ struct MIDIEditorView: View {
         }
         .background(surface)
         .foregroundStyle(.white)
-        .frame(minWidth: 740, minHeight: 520)
+        .frame(minWidth: showsLibrary ? 960 : 740, minHeight: 520)
         .focusedSceneValue(\.projectActions, take == nil && !rendering ? projectActions : nil)
         .onAppear {
             workspace.undoManager = undoManager
@@ -285,7 +295,8 @@ struct MIDIEditorView: View {
         }
         .onChange(of: composition) { previous, value in
             if drag == nil && resizingRegionFrom == nil && !editingVelocity { checkpoint() }
-            transport.synchronize(from: previous, to: value)
+            do { try transport.synchronize(from: previous, to: value) }
+            catch { errorMessage = error.localizedDescription }
         }
         .onChange(of: composition.bars) { _, bars in
             selectedBars = nil
@@ -342,6 +353,11 @@ struct MIDIEditorView: View {
         GeometryReader { geometry in
             let compact = geometry.size.width < 1000
             HStack(spacing: compact ? 5 : 10) {
+                Button { showsLibrary.toggle() } label: { Image(systemName: "books.vertical") }
+                    .keyboardShortcut("y", modifiers: [])
+                    .tint(showsLibrary ? .blue : nil)
+                    .accessibilityLabel("Instrument Library")
+                    .help("Instrument Library (Y when the keyboard is closed)")
                 projectMenu.frame(maxWidth: compact ? 100 : 164)
                 if !compact {
                     Button { importing = true } label: {
@@ -529,19 +545,32 @@ struct MIDIEditorView: View {
         .background(surface)
     }
 
+    private func chooseInstrument(_ voice: MIDIInstrument) {
+        voice.apply(to: &composition.current)
+        guard !transport.isPlaying, audition else { return }
+        let pitch = voice.drums ? 38 : (voice.family == "Bass" ? 40 : 60)
+        if selectedNotes.isEmpty { previewKey(pitch, held: false) }
+        else { previewSelection() }
+    }
+
     private func instrumentMenu(_ index: Int) -> some View {
         Menu {
+            Button("Browse Library…") {
+                activate(index)
+                showsLibrary = true
+            }
+            Divider()
             ForEach(MIDITrack.voices, id: \.0) { program, name in
                 Button(name) {
                     activate(index)
-                    composition.current.drums = false
-                    composition.current.program = program
+                    if let voice = MIDIInstrument.lookup(program, drums: false, bank: 0) {
+                        chooseInstrument(voice)
+                    }
                 }
             }
             Button("Drum Kit") {
                 activate(index)
-                composition.current.program = 0
-                composition.current.drums = true
+                if let voice = MIDIInstrument.lookup(0, drums: true, bank: 0) { chooseInstrument(voice) }
             }
             Divider()
             Button("Duplicate Track") {

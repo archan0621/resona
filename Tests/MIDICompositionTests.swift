@@ -169,10 +169,15 @@ extension MIDICompositionTests {
         song.current.solo = true
         song.current.pan = 0.7
         song.current.volume = 0.5
-        transport.synchronize(from: old, to: song)
+        try transport.synchronize(from: old, to: song)
+        XCTAssertTrue(transport.isPlaying)
+        let mixed = song
+        song.current.drums = false
+        song.current.program = 24
+        try transport.synchronize(from: mixed, to: song)
         XCTAssertTrue(transport.isPlaying)
         song.notes.removeAll()
-        transport.synchronize(from: old, to: song)
+        try transport.synchronize(from: old, to: song)
         XCTAssertFalse(transport.isPlaying)
     }
 }
@@ -481,7 +486,7 @@ extension MIDICompositionTests {
         XCTAssertEqual(transport.position, 2, accuracy: 0.001)
         let before = song
         song.bpm = 60
-        transport.synchronize(from: before, to: song)
+        try transport.synchronize(from: before, to: song)
         XCTAssertEqual(transport.position, 4, accuracy: 0.001)
         try transport.play(song)
         transport.pause()
@@ -661,5 +666,33 @@ extension MIDICompositionTests {
         let tick = try XCTUnwrap(transport.captureTick(bpm: song.bpm))
         XCTAssertGreaterThanOrEqual(tick, 3840)
         XCTAssertLessThan(tick, 4800)
+    }
+}
+
+extension MIDICompositionTests {
+    func testLibraryProgramsAndVariationsRoundTrip() throws {
+        let voices = MIDIInstrument.catalog
+        XCTAssertEqual(Set(voices.map(\.id)).count, voices.count)
+        XCTAssertEqual(voices.filter { !$0.drums && $0.bank == 0 }.count, 128)
+        let variation = try XCTUnwrap(voices.first { $0.bank == 8 })
+        let kit = try XCTUnwrap(voices.first { $0.drums && $0.program == 32 })
+        var song = MIDIComposition(notes: [MIDINote(pitch: 48, startTick: 0)])
+        variation.apply(to: &song.current)
+        song.tracks.append(MIDITrack(notes: [MIDINote(pitch: 38, startTick: 0)]))
+        kit.apply(to: &song.tracks[1])
+        let restored = try MIDIProject.read(MIDIProject(song).data()).composition
+        XCTAssertEqual(restored.tracks.map(\.voice), [variation, kit])
+        let midi = try MIDIComposition.readMIDI(song.midiData())
+        XCTAssertEqual(midi.tracks.map(\.voice), [variation, kit])
+        let range = try XCTUnwrap(song.excerpt(in: 0..<480))
+        XCTAssertEqual(range.current.voice, variation)
+    }
+
+    func testLibraryLoadsEveryReportedInstrument() throws {
+        let sampler = AVAudioUnitSampler()
+        for voice in MIDIInstrument.catalog {
+            try sampler.loadSoundBankInstrument(at: MIDIInstrument.soundBank, program: voice.program,
+                                                 bankMSB: voice.drums ? 120 : 121, bankLSB: voice.bank)
+        }
     }
 }

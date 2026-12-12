@@ -18,6 +18,7 @@ struct MIDITrack: Codable, Equatable, Identifiable, Sendable {
     var regionLayout: [MIDIRegion]?
     var program: UInt8 = 0
     var drums = false
+    var variation: UInt8?
     var muted = false
     var solo = false
     var volume: Float = 1
@@ -29,9 +30,11 @@ struct MIDITrack: Codable, Equatable, Identifiable, Sendable {
         (33, "Finger Bass"), (40, "Violin"), (48, "Strings"), (56, "Trumpet"),
         (65, "Alto Sax"), (73, "Flute"), (80, "Square Lead"), (89, "Warm Pad")
     ]
-    var instrument: String {
-        drums ? "Drum Kit" : Self.voices.first { $0.0 == program }?.1 ?? "GM \(Int(program) + 1)"
+    var voice: MIDIInstrument? {
+        MIDIInstrument.lookup(program, drums: drums, bank: variation ?? 0)
     }
+    var instrument: String { voice?.name ?? (drums ? "Drum Kit" : "GM \(Int(program) + 1)") }
+
     func clipped(to range: Range<Int>, including ids: Set<UUID>? = nil) -> [MIDINote] {
         let start = range.lowerBound
         let end = range.upperBound
@@ -117,6 +120,7 @@ struct MIDIComposition: Codable, Equatable, Sendable {
         var result = MIDIComposition(bpm: bpm, bars: excerptBars, notes: excerptNotes)
         result.current.program = current.program
         result.current.drums = current.drums
+        result.current.variation = current.variation
         return result
     }
 
@@ -150,6 +154,9 @@ struct MIDIComposition: Codable, Equatable, Sendable {
         }
 
         var events = [Event(tick: 0, order: 0, bytes: [0xC0 | channel, part.program])]
+        if let bank = part.variation {
+            events.append(Event(tick: 0, order: -1, bytes: [0xB0 | channel, 0, bank]))
+        }
         for note in part.notes {
             events.append(Event(tick: note.startTick, order: 2,
                                 bytes: [0x90 | channel, UInt8(note.pitch), UInt8(note.velocity)]))
@@ -219,7 +226,7 @@ final class MIDITransport: ObservableObject {
     private var duration: TimeInterval = 0
     private var instruments: [UUID: AVAudioUnitSampler] = [:]
 
-    func synchronize(from old: MIDIComposition, to song: MIDIComposition) {
+    func synchronize(from old: MIDIComposition, to song: MIDIComposition) throws {
         if old.bpm != song.bpm || old.bars != song.bars {
             let current = tick(bpm: old.bpm)
             seek(to: current, in: song)
@@ -228,8 +235,20 @@ final class MIDITransport: ObservableObject {
         guard isPlaying else { return }
         guard old.tracks.count == song.tracks.count,
               zip(old.tracks, song.tracks).allSatisfy({ a, b in
-                  a.id == b.id && a.notes == b.notes && a.program == b.program && a.drums == b.drums
+                  a.id == b.id && a.notes == b.notes
               }) else { pause(); return }
+        do {
+            for (before, after) in zip(old.tracks, song.tracks) {
+                guard let sampler = instruments[after.id],
+                      before.program != after.program || before.drums != after.drums ||
+                        before.variation != after.variation else { continue }
+                sampler.sendController(120, withValue: 0, onChannel: 0)
+                try loadVoice(after, into: sampler)
+            }
+        } catch {
+            pause()
+            throw error
+        }
         Self.mix(song, instruments: instruments)
     }
 
@@ -476,16 +495,20 @@ final class MIDILivePiano {
 }
 
 private nonisolated func attachInstrument(_ part: MIDITrack, to engine: AVAudioEngine) throws -> AVAudioUnitSampler {
-    let soundBank = URL(fileURLWithPath:
-        "/System/Library/Components/CoreAudio.component/Contents/Resources/gs_instruments.dls")
+    let soundBank = MIDIInstrument.soundBank
     guard FileManager.default.fileExists(atPath: soundBank.path) else {
         throw MIDIComposerError.soundBankMissing
     }
     let sampler = AVAudioUnitSampler()
     engine.attach(sampler)
     engine.connect(sampler, to: engine.mainMixerNode, format: nil)
-    try sampler.loadSoundBankInstrument(at: soundBank, program: part.program, bankMSB: part.drums ? 0x78 : 0x79, bankLSB: 0)
+    try loadVoice(part, into: sampler)
     return sampler
+}
+
+private nonisolated func loadVoice(_ part: MIDITrack, into sampler: AVAudioUnitSampler) throws {
+    try sampler.loadSoundBankInstrument(at: MIDIInstrument.soundBank, program: part.program,
+                                        bankMSB: part.drums ? 0x78 : 0x79, bankLSB: part.variation ?? 0)
 }
 
 extension MIDIComposition {
@@ -522,6 +545,10 @@ extension MIDIComposition {
             guard (0...4096).contains(track.lengthInBeats) else { throw ImportError.tooLong }
             var invalid = false
             track.enumerateEvents(in: range) { event, time, _ in
+                if let bank = event as? AVMIDIControlChangeEvent, bank.messageType.rawValue == 0,
+                   bank.value < 128, channels[bank.channel]?.notes.isEmpty != false {
+                    channels[bank.channel, default: MIDITrack()].variation = UInt8(bank.value)
+                }
                 if let change = event as? AVMIDIProgramChangeEvent {
                     if channels[change.channel]?.notes.isEmpty != false {
                         channels[change.channel, default: MIDITrack()].program = UInt8(change.programNumber)
@@ -541,7 +568,8 @@ extension MIDIComposition {
             for key in channels.keys.sorted() {
                 guard var part = channels[key], !part.notes.isEmpty else { continue }
                 part.drums = key == 9
-                if part.drums { part.program = 0 }
+                if part.variation == 0 || part.voice == nil { part.variation = nil }
+                if part.drums && part.voice == nil { part.program = 0 }
                 bars = max(bars, part.minimumBars, Int(ceil(track.lengthInBeats / 4)))
                 parts.append(part)
             }
@@ -744,11 +772,11 @@ final class MIDIWorkspace: ObservableObject {
 final class MIDINotePreview: ObservableObject {
     @Published private(set) var pitches = Set<Int>()
     private let player = MIDILivePiano()
-    private var voice: (UInt8, Bool)?
+    private var voice: (UInt8, Bool, UInt8?)?
     private var releaseTask: Task<Void, Never>?
 
     func play(_ notes: [MIDINote], on track: MIDITrack, held: Bool = false) throws {
-        let instrument = (track.program, track.drums)
+        let instrument = (track.program, track.drums, track.variation)
         if let voice, voice != instrument { close() }
         stop()
         guard !notes.isEmpty else { return }
