@@ -34,7 +34,7 @@ extension MIDITrack {
     // Check bounds before any addition because project data can still be unvalidated.
     fileprivate func fitsLoopBudget(_ remaining: inout Int) -> Bool {
         guard let layout = regionLayout, layout.contains(where: { $0.loopPeriod != nil }) else { return true }
-        let limit = 1024 * meter.barTicks
+        let limit = meter.tick(atBar: 1024)
         var previous = 0
         for block in layout {
             guard block.startTick >= previous, block.startTick < limit, block.durationTicks > 0,
@@ -137,7 +137,7 @@ extension MIDITrack {
         var layout = regions
         guard (1...1024).contains(limit), let index = layout.firstIndex(where: { $0.id == id }) else { return false }
         let region = layout[index]
-        let next = index + 1 < layout.count ? layout[index + 1].startTick : limit * meter.barTicks
+        let next = index + 1 < layout.count ? layout[index + 1].startTick : meter.tick(atBar: limit)
         let end = max(region.sourceEnd, min(next, requested ?? region.sourceEnd))
         layout[index].loopPeriod = end > region.sourceEnd ? region.sourceLength : nil
         layout[index].durationTicks = end - region.startTick

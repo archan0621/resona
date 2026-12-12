@@ -1023,3 +1023,46 @@ extension AuditionMixTests {
         }
     }
 }
+
+extension ArrangementMeterTests {
+    // 4/4, then a shortened 3/4 bar, then 5/8 from tick 3000 onwards.
+    private var changingMeter: MIDIMeter {
+        MIDIMeter(4, 4, changes: [.init(tick: 1920, meter: MIDIMeter(3, 4)),
+                                  .init(tick: 3000, meter: MIDIMeter(5, 8))])
+    }
+
+    func testVariableBarsDriveRegionCreationResizeSplitAndLoopBounds() throws {
+        var song = MIDIComposition(bars: 4, meter: changingMeter)
+        let id = try XCTUnwrap(song.current.createRegion(1..<3, limit: 4))
+        XCTAssertEqual(song.current.regions.first?.ticks, 1920..<4200)
+        XCTAssertEqual(song.current.regions.first?.range(in: changingMeter), 1..<3)
+        song.current.resizeRegion(id, bars: 1, limit: 4)
+        XCTAssertEqual(song.current.regions.first?.ticks, 1920..<3000)
+        song.notes = [MIDINote(pitch: 63, startTick: 1920, durationTicks: 300)]
+        XCTAssertTrue(song.current.setLoop(id, until: 9000, limit: 4))
+        XCTAssertEqual(song.current.regions.first?.endTick, 5400)
+        XCTAssertEqual(song.current.playbackNotes.map(\.startTick), [1920, 3000, 4080, 5160])
+        XCTAssertNotNil(song.current.splitRegion(at: 2))
+        XCTAssertEqual(song.current.regions.map(\.ticks), [1920..<3000, 3000..<5400])
+        XCTAssertEqual(song.current.playbackNotes.last?.durationTicks, 240)
+    }
+
+    func testRegionAndLayerExportsRebaseMeterAndClipLastShortBar() throws {
+        let note = MIDINote(pitch: 64, startTick: 2100, durationTicks: 2100)
+        var song = MIDIComposition(bars: 4, notes: [note], meter: changingMeter)
+        let block = MIDIRegion(startTick: 2100, durationTicks: 2100)
+        song.current.regionLayout = [block]
+        let key = RegionKey(track: song.current.id, region: block.id)
+        let group = try XCTUnwrap(MIDIRegionGroup(song, selection: [key]))
+        let notes = try XCTUnwrap(RollNotes(song, ids: [note.id]))
+        for selection in [group.excerpt(in: song), notes.excerpt(in: song)] {
+            let excerpt = try XCTUnwrap(selection)
+            XCTAssertEqual(excerpt.meter, MIDIMeter(3, 4, changes: [.init(tick: 900, meter: MIDIMeter(5, 8))]))
+            XCTAssertEqual(excerpt.current.meter, excerpt.meter)
+            XCTAssertEqual(excerpt.bars, 2)
+            XCTAssertEqual(excerpt.endTick, 2100)
+        }
+        XCTAssertNotNil(notes.paste(into: &song, at: 4200))
+        XCTAssertEqual(song.bars, 5)
+    }
+}

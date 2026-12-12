@@ -1,5 +1,16 @@
 import Foundation
 
+extension MIDIMeter {
+    /// Preserve a mid-bar offset when changing a length in whole bars. If the
+    /// destination bar is shorter, stop at its end instead of crossing another bar.
+    func tick(_ start: Int, advancingBars count: Int) -> Int {
+        let source = bar(at: start)
+        let destination = range(ofBar: source + count)
+        let offset = start - tick(atBar: source)
+        return destination.lowerBound + min(offset, destination.count)
+    }
+}
+
 struct MIDIRegion: Codable, Equatable, Identifiable, Sendable {
     var id: UUID
     var startTick: Int
@@ -18,8 +29,7 @@ struct MIDIRegion: Codable, Equatable, Identifiable, Sendable {
     var range: Range<Int> { range(in: .common) }
 
     func range(in meter: MIDIMeter) -> Range<Int> {
-        let unit = meter.barTicks
-        return (startTick / unit)..<((endTick + unit - 1) / unit)
+        meter.bar(at: startTick)..<meter.bars(covering: endTick)
     }
 
     init(id: UUID = UUID(), startTick: Int, durationTicks: Int) {
@@ -29,9 +39,9 @@ struct MIDIRegion: Codable, Equatable, Identifiable, Sendable {
     }
 
     init(id: UUID = UUID(), start: Int, bars: Int, meter: MIDIMeter = .common) {
-        let unit = meter.barTicks
-        self.init(id: id, startTick: (0...1024).contains(start) ? start * unit : -1,
-                  durationTicks: (1...1024).contains(bars) ? bars * unit : 0)
+        let first = (0...1024).contains(start) ? meter.tick(atBar: start) : -1
+        let valid = first >= 0 && (1...1024).contains(bars)
+        self.init(id: id, startTick: first, durationTicks: valid ? meter.tick(atBar: start + bars) - first : 0)
     }
 
     init(from decoder: Decoder) throws {
@@ -80,7 +90,6 @@ extension MIDITrack {
             makeLoopEditable(loop.id)
             return
         }
-        let unit = meter.barTicks
         var next = 0
         for note in notes.sorted(by: { $0.startTick < $1.startTick }) {
             let tick = note.startTick
@@ -94,8 +103,8 @@ extension MIDITrack {
             } else {
                 // Fill only the free part of a bar when a new note lands in a gap.
                 let previous = next > 0 ? layout[next - 1].endTick : 0
-                let start = max(previous, tick / unit * unit)
-                let limit = min(ceiling, ((end + unit - 1) / unit) * unit)
+                let start = max(previous, meter.tick(atBar: meter.bar(at: tick)))
+                let limit = min(ceiling, meter.tick(atBar: meter.bars(covering: end)))
                 layout.insert(MIDIRegion(startTick: start, durationTicks: limit - start), at: next)
                 next += 1
             }
@@ -104,14 +113,15 @@ extension MIDITrack {
     }
 
     func canPlaceTicks(_ target: Range<Int>, excluding source: UUID? = nil, limit: Int) -> Bool {
-        !target.isEmpty && target.lowerBound >= 0 && target.upperBound <= limit * meter.barTicks &&
+        !target.isEmpty && target.lowerBound >= 0 && target.upperBound <= meter.tick(atBar: limit) &&
             !regions.contains { $0.id != source && $0.ticks.overlaps(target) }
     }
 
     @discardableResult
     mutating func createRegion(_ range: Range<Int>, limit: Int) -> UUID? {
-        let unit = meter.barTicks
-        return createRegion(ticks: (range.lowerBound * unit)..<(range.upperBound * unit), limit: limit)
+        guard range.lowerBound >= 0, range.upperBound <= limit else { return nil }
+        let ticks = meter.tick(atBar: range.lowerBound)..<meter.tick(atBar: range.upperBound)
+        return createRegion(ticks: ticks, limit: limit)
     }
 
     func canCreateRegion(ticks: Range<Int>, limit: Int) -> Bool {
@@ -141,7 +151,8 @@ extension MIDITrack {
 
     @discardableResult
     mutating func placeRegion(_ id: UUID, at start: Int, copy: Bool, limit: Int) -> UUID? {
-        placeRegion(id, atTick: start * meter.barTicks, copy: copy, limit: limit)
+        guard (0..<limit).contains(start) else { return nil }
+        return placeRegion(id, atTick: meter.tick(atBar: start), copy: copy, limit: limit)
     }
 
     @discardableResult
@@ -160,7 +171,7 @@ extension MIDITrack {
             shifted[i].startTick += delta
             if copy { shifted[i].id = UUID() }
         }
-        guard shifted.allSatisfy({ $0.startTick + $0.durationTicks <= limit * meter.barTicks })
+        guard shifted.allSatisfy({ $0.startTick + $0.durationTicks <= meter.tick(atBar: limit) })
         else { return nil }
         let expression = MIDIRegionControls(original, playback: expandedControls)
         if !copy { removeControls(in: [original]) }
@@ -172,7 +183,9 @@ extension MIDITrack {
     }
 
     mutating func resizeRegion(_ id: UUID, bars: Int, limit: Int) {
-        resizeRegion(id, durationTicks: bars * meter.barTicks, limit: limit)
+        guard let start = regions.first(where: { $0.id == id })?.startTick else { return }
+        let end = meter.tick(start, advancingBars: max(0, min(limit, bars)))
+        resizeRegion(id, durationTicks: end - start, limit: limit)
     }
 
     @discardableResult
@@ -180,7 +193,7 @@ extension MIDITrack {
         var layout = regions
         guard let index = layout.firstIndex(where: { $0.id == id }) else { return false }
         let region = layout[index]
-        let next = index + 1 < layout.count ? layout[index + 1].startTick : limit * meter.barTicks
+        let next = index + 1 < layout.count ? layout[index + 1].startTick : meter.tick(atBar: limit)
         if region.loopPeriod != nil {
             return setLoop(id, until: region.startTick + durationTicks, limit: limit)
         }
@@ -219,7 +232,8 @@ extension MIDITrack {
 
     @discardableResult
     mutating func splitRegion(at bar: Int) -> UUID? {
-        splitRegion(atTick: bar * meter.barTicks)
+        guard (0...1024).contains(bar) else { return nil }
+        return splitRegion(atTick: meter.tick(atBar: bar))
     }
 
     @discardableResult
@@ -275,7 +289,8 @@ extension MIDIComposition {
     @discardableResult
     mutating func transfer(_ region: MIDIRegion, from source: Int, to destination: Int,
                            at start: Int, copy: Bool) -> UUID? {
-        transfer(region, from: source, to: destination, atTick: start * meter.barTicks, copy: copy)
+        guard (0..<bars).contains(start) else { return nil }
+        return transfer(region, from: source, to: destination, atTick: meter.tick(atBar: start), copy: copy)
     }
 
     @discardableResult
