@@ -113,3 +113,84 @@ extension MIDITrack {
         controls = merged
     }
 }
+
+struct MIDIControlStroke {
+    enum Mode { case pencil, ramp, erase }
+
+    private let source: MIDITrack
+    private let kind: MIDIControlPoint.Kind
+    private let end: Int
+    private let mode: Mode
+    private var anchor: MIDIControlPoint?
+    private var rampBase: MIDITrack
+    private var previousRamp: ClosedRange<Int>?
+
+    init(_ track: MIDITrack, kind: MIDIControlPoint.Kind, end: Int, mode: Mode) {
+        self.source = track
+        self.kind = kind
+        self.end = end
+        self.mode = mode
+        rampBase = track
+    }
+
+    mutating func draw(_ track: inout MIDITrack, tick: Int, value: Int, tolerance: Int) {
+        guard track.id == source.id, end > 0 else { return }
+        let point = MIDIControlPoint(tick: max(0, min(end - 1, tick)), kind: kind,
+                                     value: max(kind.range.lowerBound, min(kind.range.upperBound, value)))
+        let start = anchor ?? point
+        if anchor == nil || mode != .ramp { anchor = point }
+        let padding = mode == .erase ? min(end, max(0, tolerance)) : 0
+        let lower = max(0, min(start.tick, point.tick) - padding)
+        let upper = min(end - 1, max(start.tick, point.tick) + padding)
+        let range = lower...upper
+
+        if mode == .ramp {
+            restoreRamp(&track, replacing: range)
+        }
+        for block in track.loopedRegions {
+            let repeats = block.sourceEnd..<block.endTick
+            guard repeats.overlaps(lower..<(upper + 1)) else { continue }
+            // A stroke starting in the source may already have changed it. Detach
+            // from the original pass so earlier marks cannot bleed into later ones.
+            let points = source.playbackControls.filter { $0.kind == kind && repeats.contains($0.tick) }
+            if mode == .erase && !points.contains(where: { range.contains($0.tick) }) { continue }
+            track.makeLoopEditable(block.id)
+            track.controls = track.controls.filter { $0.kind != kind || !repeats.contains($0.tick) } + points
+            if mode == .ramp { rampBase = track }
+        }
+        if mode == .ramp { previousRamp = range }
+        var points = track.controls.filter { $0.kind != kind || !range.contains($0.tick) }
+        if mode != .erase {
+            let distance = abs(point.tick - start.tick)
+            let direction = point.tick >= start.tick ? 1 : -1
+            for offset in stride(from: 0, to: distance, by: 8) {
+                let fraction = Double(offset) / Double(distance)
+                let value = Double(start.value) + Double(point.value - start.value) * fraction
+                points.append(MIDIControlPoint(tick: start.tick + direction * offset, kind: kind,
+                                               value: Int(value.rounded())))
+            }
+            points.append(point)
+        }
+        track.controls = points
+    }
+
+    private mutating func restoreRamp(_ track: inout MIDITrack, replacing range: ClosedRange<Int>) {
+        guard let previousRamp else { return }
+        let restore = rampBase.controls.filter { $0.kind == kind && previousRamp.contains($0.tick) }
+        track.controls = track.controls.filter { $0.kind != kind || !previousRamp.contains($0.tick) } + restore
+
+        // Retracting a line out of a repeated pass should restore its link. Avoid
+        // rewinding project changes made while the user held the pointer down.
+        guard source.loopedRegions.contains(where: { block in
+            let repeats = block.sourceEnd...(block.endTick - 1)
+            return repeats.overlaps(previousRamp) && !repeats.overlaps(range)
+        }), track.regionLayout == rampBase.regionLayout, track.notes == rampBase.notes,
+            track.controls == rampBase.controls else { return }
+        track.regionLayout = source.regionLayout
+        track.notes = source.notes
+        track.controls = source.controls
+        track.accompaniment = source.accompaniment
+        track.performance = source.performance
+        rampBase = source
+    }
+}
