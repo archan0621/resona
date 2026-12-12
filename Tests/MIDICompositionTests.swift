@@ -198,7 +198,11 @@ final class MIDICompositionTests: XCTestCase {
         var song = MIDIComposition(bars: 2, notes: [.init(pitch: 65, startTick: 0)], meter: meter)
         song.tempoEvents = [.init(tick: 480, bpm: 90)]
         song.setKey(.init(fifths: -2, minor: true), at: 480)
-        song.markers = [.init(tick: 480, name: label), .init(tick: 1920, name: "끝")]
+        XCTAssertEqual(song.endTick, 1920)
+        XCTAssertTrue(song.setMarker(label, at: 480))
+        XCTAssertTrue(song.setMarker("끝", at: song.endTick - 1))
+        XCTAssertFalse(song.setMarker("Outside", at: song.endTick))
+        XCTAssertEqual(try song.midiData(endTick: 1919).midiSignatures().markers, [MIDIMarker(tick: 480, name: label)])
         let bytes = song.midiData()
         var event = Data([255, 6, 0x81, 0x7f])
         event.append(contentsOf: label.utf8)

@@ -72,6 +72,7 @@ struct MIDIRegionGroup {
         var result = MIDIComposition(bpm: song.bpm, bars: meter.bars(covering: ticks.count), meter: meter)
         result.copyTempo(from: song, in: ticks)
         result.keyChanges = song.keys(in: ticks)
+        result.markers = song.markers(in: ticks)
         result.tracks = lanes.compactMap { lane in
             guard lane.hasMIDIContent else { return nil }
             var track = song.tracks[lane.index]

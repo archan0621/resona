@@ -80,6 +80,7 @@ struct RollNotes {
         var result = MIDIComposition(bpm: song.bpm, bars: meter.bars(covering: ticks.count), meter: meter)
         result.copyTempo(from: song, in: ticks)
         result.keyChanges = song.keys(in: ticks)
+        result.markers = song.markers(in: ticks)
         result.tracks = song.tracks.compactMap { source in
             guard let selected = lanes[source.id] else { return nil }
             let events = selected.filter { !source.isSilenced($0) }

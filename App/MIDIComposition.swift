@@ -148,7 +148,7 @@ struct MIDIComposition: Codable, Equatable, Sendable {
     // Compiling a curve may create thousands of steps. Reuse the value across playhead redraws.
     private(set) var tempoMap: MIDITempoMap
     private enum CodingKeys: CodingKey {
-        case bpm, tempoEvents, bars, meter, tracks, active, stems, outputVolume, outputEQ, chords, keyChanges
+        case bpm, tempoEvents, bars, meter, tracks, active, stems, outputVolume, outputEQ, chords, keyChanges, markers
     }
     var bars: Int
     private(set) var meter: MIDIMeter
@@ -162,6 +162,7 @@ struct MIDIComposition: Codable, Equatable, Sendable {
     }
     var stems: [AudioStem] = []
     var keyChanges: [KeyChange] = []
+    var markers: [MIDIMarker] = []
     var chords: [ChordBlock] = [] {
         didSet {
             guard chords != oldValue, ChordBlock.valid(chords, limit: 1024 * MIDIMeter.maxBarTicks) else { return }
@@ -185,7 +186,7 @@ struct MIDIComposition: Codable, Equatable, Sendable {
     }
 
     init(from decoder: Decoder) throws {
-        enum Keys: CodingKey { case bpm, tempoEvents, bars, meter, tracks, active, notes, regionBars, stems, outputVolume, outputEQ, chords, keyChanges }
+        enum Keys: CodingKey { case bpm, tempoEvents, bars, meter, tracks, active, notes, regionBars, stems, outputVolume, outputEQ, chords, keyChanges, markers }
         let data = try decoder.container(keyedBy: Keys.self)
         meter = try data.decodeIfPresent(MIDIMeter.self, forKey: .meter) ?? .common
         outputEQ = try data.decodeIfPresent(ChannelEQ.self, forKey: .outputEQ)
@@ -195,10 +196,12 @@ struct MIDIComposition: Codable, Equatable, Sendable {
         guard ChordBlock.valid(chords, limit: 1024 * MIDIMeter.maxBarTicks) else { throw MIDIProject.Failure.invalid }
         bpm = try data.decode(Int.self, forKey: .bpm)
         bars = try data.decode(Int.self, forKey: .bars)
+        markers = try data.decodeIfPresent([MIDIMarker].self, forKey: .markers) ?? []
         keyChanges = try data.decodeIfPresent([KeyChange].self, forKey: .keyChanges) ?? []
         tempoEvents = try data.decodeIfPresent([MIDITempoPoint].self, forKey: .tempoEvents) ?? []
         guard (1...1024).contains(bars), (meter.changes.last?.tick ?? 0) < meter.tick(atBar: bars),
               MIDITempoPoint.valid(tempoEvents, bpm: bpm, limit: meter.tick(atBar: bars)),
+              MIDIMarker.valid(markers, limit: meter.tick(atBar: bars)),
               KeyChange.valid(keyChanges, limit: meter.tick(atBar: bars)) else {
             throw MIDIProject.Failure.invalid
         }
@@ -284,21 +287,37 @@ struct MIDIComposition: Codable, Equatable, Sendable {
         let end = min(endTick, ticks.upperBound)
         guard start < end else { return nil }
 
-        let excerptNotes = current.clipped(to: start..<end, including: ids)
-        guard !excerptNotes.isEmpty || (ids == nil && current.playbackControls.contains {
-            (start..<end).contains($0.tick)
-        }) else { return nil }
-        let grid = meter.excerpt(in: start..<end)
-        var result = MIDIComposition(bpm: bpm, bars: grid.bars(covering: end - start),
-                                     notes: excerptNotes, meter: grid)
-        result.copyTempo(from: self, in: start..<end)
-        result.keyChanges = keys(in: start..<end)
-        result.current.name = current.name
-        result.current.program = current.program
-        result.current.drums = current.drums
-        result.current.variation = current.variation
-        result.current.sourceChannel = current.sourceChannel
-        result.current.controls = current.clippedControls(to: start..<end)
+        return excerpt(in: start..<end, tracks: [current], including: ids)
+    }
+
+    func markerExcerpt(at tick: Int) -> MIDIComposition? {
+        guard let range = markerRange(at: tick) else { return nil }
+        return excerpt(in: range, tracks: tracks, including: nil)
+    }
+
+    private func excerpt(in range: Range<Int>, tracks: [MIDITrack], including ids: Set<UUID>?) -> MIDIComposition? {
+        let grid = meter.excerpt(in: range)
+        var parts = [MIDITrack]()
+        for source in tracks {
+            let notes = source.clipped(to: range, including: ids)
+            guard !notes.isEmpty || (ids == nil && source.playbackControls.contains {
+                range.contains($0.tick)
+            }) else { continue }
+            var part = MIDITrack(notes: notes)
+            part.name = source.name
+            part.program = source.program
+            part.drums = source.drums
+            part.variation = source.variation
+            part.sourceChannel = source.sourceChannel
+            part.controls = source.clippedControls(to: range)
+            parts.append(part)
+        }
+        guard !parts.isEmpty else { return nil }
+        var result = MIDIComposition(bpm: bpm, bars: grid.bars(covering: range.count), meter: grid)
+        result.copyTempo(from: self, in: range)
+        result.keyChanges = keys(in: range)
+        result.markers = markers(in: range)
+        result.tracks = parts
         return result
     }
 
@@ -311,7 +330,9 @@ struct MIDIComposition: Codable, Equatable, Sendable {
         let changes = keyChanges.filter { $0.tick < end }
         let tempos = tempoMap.changes(in: 0..<max(0, end))
         let meters = meter.changes.prefix { $0.tick < end }
-        let conductor = output.count > 1 || !tempos.isEmpty || !meters.isEmpty || changes.contains { $0.tick > 0 }
+        var pendingMarkers = markers.prefix { $0.tick < end }
+        let conductor = output.count > 1 || !tempos.isEmpty || !meters.isEmpty ||
+            !pendingMarkers.isEmpty || changes.contains { $0.tick > 0 }
         data.append(bigEndian: conductor ? 1 : 0, bytes: 2)
         data.append(bigEndian: conductor ? output.count + 1 : 1, bytes: 2)
         data.append(bigEndian: Self.ticksPerBeat, bytes: 2)
@@ -332,13 +353,13 @@ struct MIDIComposition: Codable, Equatable, Sendable {
         }
         appendTempo(at: 0, microseconds: tempoMap.microseconds(at: 0))
         appendMeter(at: 0, signature: meter)
-        // Merge all three ordered event streams on one delta clock, with tempo first at ties.
+        // Merge ordered event streams on one delta clock, with tempo first at ties.
         var pendingTempos = tempos[...]
         var pendingMeters = meters[...]
         var pendingKeys = changes[...]
-        while !pendingTempos.isEmpty || !pendingMeters.isEmpty || !pendingKeys.isEmpty {
+        while !pendingTempos.isEmpty || !pendingMeters.isEmpty || !pendingKeys.isEmpty || !pendingMarkers.isEmpty {
             let tick = min(pendingTempos.first?.tick ?? Int.max, pendingMeters.first?.tick ?? Int.max,
-                           pendingKeys.first?.tick ?? Int.max)
+                           pendingKeys.first?.tick ?? Int.max, pendingMarkers.first?.tick ?? Int.max)
             if pendingTempos.first?.tick == tick {
                 appendTempo(at: tick, microseconds: pendingTempos.removeFirst().microseconds)
             }
@@ -349,6 +370,14 @@ struct MIDIComposition: Codable, Equatable, Sendable {
                 let key = pendingKeys.removeFirst().key
                 metadata.append(variableLength: tick - last)
                 metadata.append(contentsOf: [0xFF, 0x59, 2, UInt8(truncatingIfNeeded: key.fifths), key.minor ? 1 : 0])
+                last = tick
+            }
+            if pendingMarkers.first?.tick == tick {
+                let name = pendingMarkers.removeFirst().name.utf8
+                metadata.append(variableLength: tick - last)
+                metadata.append(contentsOf: [0xFF, 0x06])
+                metadata.append(variableLength: name.count)
+                metadata.append(contentsOf: name)
                 last = tick
             }
         }
@@ -1468,6 +1497,7 @@ extension MIDIComposition {
         guard parts.count < 65535 else { throw ImportError.tooManyTracks }
         guard bars <= 1024 else { throw ImportError.tooLong }
         let keys = signatures.keys
+        if let last = signatures.markers.last { bars = max(bars, meter.bar(at: last.tick) + 1) }
         if let last = meter.changes.last { bars = max(bars, meter.bar(at: last.tick) + 1) }
         if let last = signatures.tempos.last { bars = max(bars, meter.bar(at: last.tick) + 1) }
         if let last = keys.last { bars = max(bars, meter.bar(at: last.tick) + 1) }
@@ -1475,6 +1505,7 @@ extension MIDIComposition {
         var result = MIDIComposition(bpm: signatures.bpm, bars: bars, meter: meter)
         result.tempoEvents = signatures.tempos
         result.keyChanges = keys
+        result.markers = signatures.markers
         result.tracks = parts
         return result
     }
@@ -1661,7 +1692,9 @@ final class MIDIWorkspace: ObservableObject {
     }
 
     private func registerChange(from original: MIDIComposition) {
-        guard original.tempoEvents != composition.tempoEvents || original.meter != composition.meter || original.keyChanges != composition.keyChanges || original.chords != composition.chords || original.bpm != composition.bpm || original.bars != composition.bars ||
+        guard original.markers != composition.markers || original.tempoEvents != composition.tempoEvents ||
+                original.meter != composition.meter || original.keyChanges != composition.keyChanges ||
+                original.chords != composition.chords || original.bpm != composition.bpm || original.bars != composition.bars ||
                 original.tracks != composition.tracks || original.stems != composition.stems ||
                 original.outputVolume != composition.outputVolume || original.outputEQ != composition.outputEQ else { return }
         undoManager?.registerUndo(withTarget: self) { workspace in

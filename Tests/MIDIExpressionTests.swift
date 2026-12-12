@@ -383,3 +383,44 @@ extension MIDIExpressionTests {
         XCTAssertEqual(song.key(at: 3840), first)
     }
 }
+
+extension MIDIExpressionTests {
+    @MainActor
+    func testMarkerOnlyUndoAndMultitrackSectionClipping() throws {
+        let grid = MIDIMeter(4, 4, changes: [.init(tick: 1920, meter: MIDIMeter(7, 8))])
+        var song = MIDIComposition(bars: 4, notes: [
+            .init(pitch: 60, startTick: 1440, durationTicks: 960),
+            .init(pitch: 64, startTick: 3600, durationTicks: 120)
+        ], meter: grid)
+        var bass = MIDITrack(notes: [.init(pitch: 40, startTick: 3360, durationTicks: 960)])
+        bass.program = 33
+        bass.name = "Bass"
+        song.tracks += [bass, MIDITrack()]
+        song.tempoEvents = [.init(tick: 1920, bpm: 90)]
+        song.setMarker("Intro", at: 0)
+        song.setMarker("벌스", at: 1920)
+        song.setMarker("Outro", at: 3600)
+        let workspace = MIDIWorkspace(song)
+        let manager = UndoManager()
+        manager.groupsByEvent = false
+        workspace.undoManager = manager
+        manager.beginUndoGrouping()
+        workspace.composition.setMarker("후렴", at: 1920)
+        manager.endUndoGrouping()
+        manager.undo()
+        XCTAssertEqual(workspace.composition, song)
+        manager.redo()
+        let section = try XCTUnwrap(workspace.composition.markerExcerpt(at: 2100))
+        XCTAssertEqual(section.markers, [.init(tick: 0, name: "후렴")])
+        XCTAssertEqual(section.meter, MIDIMeter(7, 8))
+        XCTAssertEqual(section.bpm, 90)
+        XCTAssertEqual(section.endTick, 1680)
+        let result = try MIDIComposition.readMIDI(section.midiData())
+        XCTAssertEqual(result.tracks.count, 2)
+        XCTAssertEqual(result.tracks.map(\.program), [0, 33])
+        XCTAssertEqual(result.markers, section.markers)
+        XCTAssertEqual(result.tracks.flatMap(\.notes).map(\.startTick), [0, 1440])
+        XCTAssertEqual(result.tracks.flatMap(\.notes).map(\.durationTicks), [480, 240])
+        XCTAssertNil(song.markerExcerpt(at: -1))
+    }
+}
