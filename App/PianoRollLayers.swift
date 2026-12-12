@@ -3,6 +3,21 @@ import Foundation
 enum RollScope: Equatable {
     case track, regions(Set<RegionKey>), project
 
+    var isRegionSelection: Bool {
+        if case .regions = self { return true }
+        return false
+    }
+
+    func pencilSpan(in region: MIDIRegion?, cell: Range<Int>, end: Int) -> Range<Int> {
+        var start = cell.lowerBound
+        var stop = end
+        if let region {
+            if self != .track || region.loopPeriod != nil { start = max(start, region.startTick) }
+            if isRegionSelection || region.loopPeriod != nil { stop = min(stop, region.sourceEnd) }
+        }
+        return start..<min(stop, start + MIDIComposition.ticksPerBeat)
+    }
+
     struct Layer {
         let index: Int
         let track: UUID

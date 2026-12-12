@@ -1158,3 +1158,23 @@ extension MIDITimeTransformTests {
         XCTAssertEqual(compact.step(at: 2370, snap: .smart, division: 120), 1680)
     }
 }
+
+extension MIDITimeTransformTests {
+    func testPencilAndLengthHandleRespectSelectedRegionAtShortBar() {
+        let meter = MIDIMeter(4, 4, changes: [.init(tick: 3000, meter: MIDIMeter(7, 8))])
+        let cell = meter.cell(at: 2940, step: 480)
+        let region = MIDIRegion(startTick: 0, durationTicks: 3000)
+        let note = MIDINote(pitch: 60, startTick: 2880, durationTicks: 120)
+        var song = MIDIComposition(bars: 4, notes: [note], meter: meter)
+        song.current.regionLayout = [region, MIDIRegion(startTick: 3000, durationTicks: 1680)]
+        let scope = RollScope.regions([RegionKey(track: song.current.id, region: region.id)])
+        XCTAssertEqual(scope.pencilSpan(in: region, cell: cell, end: song.endTick), 2880..<3000)
+        XCTAssertEqual(RollScope.track.pencilSpan(in: region, cell: cell, end: song.endTick), 2880..<3360)
+        var loop = region
+        loop.loopPeriod = 2940
+        XCTAssertEqual(RollScope.track.pencilSpan(in: loop, cell: cell, end: song.endTick), 2880..<2940)
+        song.resizeNotes([note.id: note], anchor: note.id, edge: .end, mode: .relative,
+                         ticks: 480, across: true, constrainToRegion: true)
+        XCTAssertEqual(song.notes, [note])
+    }
+}
