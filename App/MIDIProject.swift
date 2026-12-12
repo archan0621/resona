@@ -198,11 +198,12 @@ final class MIDIProjectSession: ObservableObject {
 
     func hasChanges(_ song: MIDIComposition) -> Bool {
         if let saved {
-            return saved.keyChanges != song.keyChanges || saved.chords != song.chords || saved.outputEQ != song.outputEQ || saved.outputVolume != song.outputVolume || saved.stems != song.stems ||
+            return saved.markers != song.markers || saved.keyChanges != song.keyChanges || saved.chords != song.chords ||
+                saved.outputEQ != song.outputEQ || saved.outputVolume != song.outputVolume || saved.stems != song.stems ||
                 saved.tracks != song.tracks || saved.bpm != song.bpm || saved.tempoEvents != song.tempoEvents ||
                 saved.bars != song.bars || saved.meter != song.meter
         }
-        guard song.tempoEvents.isEmpty, song.meter == .common, song.keyChanges.isEmpty, song.chords.isEmpty,
+        guard song.markers.isEmpty, song.tempoEvents.isEmpty, song.meter == .common, song.keyChanges.isEmpty, song.chords.isEmpty,
               song.stems.isEmpty, song.tracks.count == 1 else { return true }
         return song.outputEQ != nil || song.outputVolume != 1 || song.bpm != 120 || song.bars != 16 || song.current != MIDITrack(id: song.current.id)
     }

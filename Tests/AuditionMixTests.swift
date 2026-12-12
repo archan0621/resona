@@ -1143,6 +1143,29 @@ extension ArrangementMeterTests {
 }
 
 final class MIDIMarkerTests: XCTestCase {
+    @MainActor
+    func testMarkerOnlyChangesAreDetectedInDraftsAndSavedProjects() throws {
+        let session = MIDIProjectSession()
+        var song = MIDIComposition()
+        XCTAssertFalse(session.hasChanges(song))
+        song.setMarker("Intro", at: 0)
+        XCTAssertTrue(session.hasChanges(song))
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        try session.write(song, to: file, replacing: true)
+        XCTAssertFalse(session.hasChanges(song))
+        song.setMarker("Opening", at: 0)
+        XCTAssertTrue(session.hasChanges(song))
+        song.setMarker("Intro", at: 0)
+        XCTAssertFalse(session.hasChanges(song))
+        song.moveMarker(from: 0, to: 120)
+        XCTAssertTrue(session.hasChanges(song))
+        song.setMarker(nil, at: 120)
+        XCTAssertTrue(session.hasChanges(song))
+        session.reset()
+        XCTAssertFalse(session.hasChanges(song))
+    }
+
     func testMarkerNavigationDistinguishesSeekingFromCycling() {
         var song = MIDIComposition(bars: 1, meter: MIDIMeter(5, 8))
         for offset in [-1, 0, 1] {
