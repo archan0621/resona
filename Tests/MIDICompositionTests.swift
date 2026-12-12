@@ -2197,4 +2197,16 @@ extension MIDICompositionTests {
         XCTAssertGreaterThan(early, 0.1)
         XCTAssertLessThan(late, 0.02)
     }
+
+    func testTempoTapsIgnoreBounceAndMissedBeatAndResetAfterPause() {
+        var taps = TempoTaps()
+        XCTAssertNil(taps.tap(at: 0))
+        XCTAssertNil(taps.tap(at: 0.5))
+        XCTAssertNil(taps.tap(at: 0.54))
+        XCTAssertEqual(taps.tap(at: 1), 120)
+        XCTAssertEqual(taps.tap(at: 2), 120)
+        XCTAssertNil(taps.tap(at: 6))
+        XCTAssertNil(taps.tap(at: 6.75))
+        XCTAssertEqual(taps.tap(at: 7.5), 80)
+    }
 }

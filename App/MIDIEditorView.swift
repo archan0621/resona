@@ -22,6 +22,7 @@ struct MIDIEditorView: View {
     @State private var take: MIDITake?
     @State private var importing = false
     @State private var readingAudio = false
+    @State private var editingTempo = false
     @State private var editingStem = false
     @State private var renamingTrack = false
     @State private var trackTitle = ""
@@ -395,7 +396,7 @@ struct MIDIEditorView: View {
             catch { errorMessage = error.localizedDescription }
         }
         .onChange(of: composition) { previous, value in
-            if drag == nil && resizingRegionFrom == nil && !editingVelocity && !editingStem && !editingMixer { checkpoint() }
+            if drag == nil && resizingRegionFrom == nil && !editingVelocity && !editingStem && !editingTempo && !editingMixer { checkpoint() }
             preview.player.apply(value.monitorMix)
             do { try transport.synchronize(from: previous, to: value) }
             catch { errorMessage = error.localizedDescription }
@@ -688,17 +689,20 @@ struct MIDIEditorView: View {
             .frame(width: 82, alignment: .leading)
             .foregroundStyle(take == nil ? accent : Color.red)
             Divider().frame(height: 28)
-            Stepper("\(composition.bpm) BPM", value: Binding(get: { composition.bpm }, set: { tempo in
+            TempoControl(bpm: Binding(get: { composition.bpm }, set: { tempo in
+                guard tempo != composition.bpm else { return }
                 let required = composition.requiredBars(at: tempo)
                 guard required <= 1024 else { errorMessage = AudioStem.Failure.tooLong.localizedDescription; return }
                 var song = composition
                 song.bpm = tempo
                 song.bars = max(song.bars, required)
                 composition = song
-            }), in: 4...999)
-                .disabled(take != nil)
-                .font(.system(.caption, design: .monospaced))
-                .fixedSize()
+            })) { started in
+                editingTempo = started
+                workspace.editing(started)
+                if !started { checkpoint() }
+            }
+            .disabled(take != nil || rendering)
             Divider().frame(height: 28)
             Text("4/4").font(.system(.caption, design: .monospaced)).fixedSize()
             if !compact {
@@ -2563,4 +2567,102 @@ private struct RegionPlacement {
     let rows: Int
     let copy: Bool
     let valid: Bool
+}
+
+struct TempoTaps {
+    private var taps: [TimeInterval] = []
+
+    mutating func tap(at time: TimeInterval) -> Int? {
+        if let last = taps.last {
+            if time <= last || time - last > 2.5 { taps.removeAll() }
+            else if time - last < 0.12 { return nil }
+        }
+        taps.append(time)
+        if taps.count > 7 { taps.removeFirst() }
+        guard taps.count >= 3 else { return nil }
+        let intervals = zip(taps.dropFirst(), taps).map { $0 - $1 }.sorted()
+        let middle = (intervals[(intervals.count - 1) / 2] + intervals[intervals.count / 2]) / 2
+        return Int((60 / middle).rounded())
+    }
+}
+
+private struct TempoControl: View {
+    @Binding var bpm: Int
+    let editing: (Bool) -> Void
+    @State private var origin: Int?
+    @State private var showEntry = false
+    @State private var taps = TempoTaps()
+
+    var body: some View {
+        HStack(spacing: 4) {
+            VStack(spacing: 0) {
+                Button("TEMPO") {
+                    if let tempo = taps.tap(at: ProcessInfo.processInfo.systemUptime) { bpm = tempo }
+                }
+                .accessibilityLabel("Tap Tempo")
+                .font(.system(size: 9, weight: .semibold)).buttonStyle(.plain)
+                .keyboardShortcut("t", modifiers: .option)
+                .help("Tap three or more beats to set tempo (⌥T)")
+                Text("\(bpm)")
+                    .font(.system(size: 17, weight: .medium, design: .monospaced))
+                    .frame(width: 40).contentShape(Rectangle())
+                    .accessibilityLabel("Tempo").accessibilityValue("\(bpm) BPM")
+                    .help("Drag vertically to change tempo · Double-click to enter BPM")
+                    .onTapGesture(count: 2) { showEntry = true }
+                    .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .global)
+                        .onChanged { value in
+                            if origin == nil { origin = bpm; editing(true) }
+                            let next = (origin ?? bpm) - Int((value.translation.height / 2).rounded())
+                            bpm = min(999, max(4, next))
+                        }
+                        .onEnded { _ in finishDrag() })
+            }
+            Stepper("Tempo", value: $bpm, in: 4...999).labelsHidden().controlSize(.small)
+        }
+        .fixedSize()
+        .onDisappear { finishDrag() }
+        .sheet(isPresented: $showEntry) { TempoEntry(bpm: $bpm, initial: bpm) }
+    }
+
+    private func finishDrag() {
+        guard origin != nil else { return }
+        origin = nil
+        editing(false)
+    }
+}
+
+private struct TempoEntry: View {
+    @Binding var bpm: Int
+    @State private var text: String
+    @FocusState private var focused: Bool
+    @Environment(\.dismiss) private var dismiss
+
+    init(bpm: Binding<Int>, initial: Int) {
+        _bpm = bpm
+        _text = State(initialValue: String(initial))
+    }
+
+    private var tempo: Int? {
+        guard let value = Int(text), (4...999).contains(value) else { return nil }
+        return value
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Project Tempo").font(.headline)
+            HStack {
+                TextField("4–999", text: $text).focused($focused).accessibilityLabel("Beats per minute")
+                Text("BPM").foregroundStyle(.secondary)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Apply") {
+                    if let tempo { bpm = tempo; dismiss() }
+                }.disabled(tempo == nil).keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20).frame(width: 264)
+        .onAppear { focused = true }
+    }
 }
