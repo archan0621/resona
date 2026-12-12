@@ -14,6 +14,14 @@ struct MIDITrack: Codable, Equatable, Identifiable, Sendable {
     var notes: [MIDINote] = [] {
         didSet { reconcileRegions() }
     }
+    var name: String?
+    var title: String { name ?? instrument }
+
+    mutating func rename(_ text: String) {
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines.union(.controlCharacters))
+        name = cleaned.isEmpty ? nil : String(cleaned.prefix(128))
+    }
+
     var regionBars: Int?
     var regionLayout: [MIDIRegion]?
     var program: UInt8 = 0
@@ -118,6 +126,7 @@ struct MIDIComposition: Codable, Equatable, Sendable {
         guard !excerptNotes.isEmpty else { return nil }
         let excerptBars = (end - start + Self.ticksPerBar - 1) / Self.ticksPerBar
         var result = MIDIComposition(bpm: bpm, bars: excerptBars, notes: excerptNotes)
+        result.current.name = current.name
         result.current.program = current.program
         result.current.drums = current.drums
         result.current.variation = current.variation
@@ -166,6 +175,11 @@ struct MIDIComposition: Codable, Equatable, Sendable {
         events.sort { ($0.tick, $0.order) < ($1.tick, $1.order) }
 
         var track = Data()
+        if let name = part.name {
+            track.append(contentsOf: [0, 0xFF, 0x03])
+            track.append(variableLength: name.utf8.count)
+            track.append(contentsOf: name.utf8)
+        }
         var previousTick = 0
         for event in events {
             track.append(variableLength: event.tick - previousTick)
@@ -180,6 +194,51 @@ struct MIDIComposition: Codable, Equatable, Sendable {
 }
 
 private extension Data {
+    // AVMIDIMetaEvent exposes the type but not the text. Read only the leading
+    // metadata, leaving all voice events and timing to AVAudioSequencer.
+    func trackTitles(count: Int) -> [Int: String] {
+        var bytes = self[...]
+        func number(_ length: Int) -> Int? {
+            guard bytes.count >= length else { return nil }
+            defer { bytes = bytes.dropFirst(length) }
+            return bytes.prefix(length).reduce(0) { ($0 << 8) | Int($1) }
+        }
+        guard number(4) == 0x4D546864, let header = number(4), header >= 6,
+              let format = number(2), let total = number(2), total == count || (format == 1 && total == count + 1)
+        else { return [:] }
+        bytes = bytes.dropFirst(header - 4)
+        var titles: [Int: String] = [:]
+        for index in 0..<total {
+            guard number(4) == 0x4D54726B, let size = number(4), size <= bytes.count else { return [:] }
+            let target = index - (total - count)
+            if target >= 0 { titles[target] = bytes.prefix(size).initialTrackTitle() }
+            bytes = bytes.dropFirst(size)
+        }
+        return titles
+    }
+
+    func initialTrackTitle() -> String? {
+        var events = self[...]
+        while events.starts(with: [0, 0xFF]), events.count >= 4 {
+            let type = events[events.startIndex + 2]
+            events = events.dropFirst(3)
+            var length = 0
+            for index in 0..<4 {
+                guard let byte = events.popFirst() else { return nil }
+                length = (length << 7) | Int(byte & 127)
+                if byte < 128 { break }
+                if index == 3 { return nil }
+            }
+            guard length <= events.count else { return nil }
+            if type == 3 {
+                guard length <= 4096 else { return nil }
+                return String(data: events.prefix(length), encoding: .utf8)
+            }
+            events = events.dropFirst(length)
+        }
+        return nil
+    }
+
     mutating func appendTrack(_ track: Data) {
         append(contentsOf: "MTrk".utf8)
         append(bigEndian: track.count, bytes: 4)
@@ -540,7 +599,8 @@ extension MIDIComposition {
         var parts = [MIDITrack]()
         var bars = 1
         let ppq = Double(ticksPerBeat)
-        for track in sequence.tracks {
+        let titles = data.trackTitles(count: sequence.tracks.count)
+        for (index, track) in sequence.tracks.enumerated() {
             var channels = [UInt32: MIDITrack]()
             guard (0...4096).contains(track.lengthInBeats) else { throw ImportError.tooLong }
             var invalid = false
@@ -567,6 +627,7 @@ extension MIDIComposition {
             if invalid { throw ImportError.tooLong }
             for key in channels.keys.sorted() {
                 guard var part = channels[key], !part.notes.isEmpty else { continue }
+                if let title = titles[index] { part.rename(title) }
                 part.drums = key == 9
                 if part.variation == 0 || part.voice == nil { part.variation = nil }
                 if part.drums && part.voice == nil { part.program = 0 }
@@ -704,6 +765,14 @@ extension MIDIComposition {
 }
 
 extension MIDIComposition {
+    mutating func moveTrack(_ index: Int, to destination: Int) {
+        guard tracks.indices.contains(index), tracks.indices.contains(destination) else { return }
+        let selected = current.id
+        let track = tracks.remove(at: index)
+        tracks.insert(track, at: destination)
+        active = tracks.firstIndex { $0.id == selected } ?? destination
+    }
+
     mutating func duplicateTrack(_ index: Int) {
         var copy = tracks[index]
         copy.id = UUID()

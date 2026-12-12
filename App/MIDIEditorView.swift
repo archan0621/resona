@@ -17,6 +17,8 @@ struct MIDIEditorView: View {
     @State private var recordingTrack: MIDITrack?
     @State private var take: MIDITake?
     @State private var importing = false
+    @State private var renamingTrack = false
+    @State private var trackTitle = ""
     @State private var didRestore = false
 
     @Environment(\.undoManager) private var undoManager
@@ -293,6 +295,14 @@ struct MIDIEditorView: View {
             stopPlayback()
             activate(composition.active)
         }
+        .alert("Rename Track", isPresented: $renamingTrack) {
+            TextField("Track Name", text: $trackTitle)
+            Button("Cancel", role: .cancel) {}
+            Button("Rename") { composition.current.rename(trackTitle) }
+                .keyboardShortcut(.defaultAction)
+        } message: {
+            Text("Leave the name blank to use the instrument name.")
+        }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.midi]) { result in
             do { importFile(try result.get()) }
             catch { errorMessage = error.localizedDescription }
@@ -557,6 +567,7 @@ struct MIDIEditorView: View {
                     }
                 }
             }
+            .onChange(of: composition.active) { _, _ in proxy.scrollTo(composition.current.id) }
             .onChange(of: composition.current.id) { _, id in proxy.scrollTo(id) }
             .onAppear { proxy.scrollTo(composition.current.id) }
         }
@@ -571,7 +582,28 @@ struct MIDIEditorView: View {
         else { previewSelection() }
     }
 
-    private func instrumentMenu(_ index: Int) -> some View {
+    @ViewBuilder
+    private func trackCommands(_ index: Int) -> some View {
+        Button("Rename Track…") {
+            activate(index)
+            trackTitle = composition.current.title
+            renamingTrack = true
+        }
+        Button("Move Track Up") { composition.moveTrack(index, to: index - 1) }.disabled(index == 0)
+        Button("Move Track Down") { composition.moveTrack(index, to: index + 1) }
+            .disabled(index + 1 >= composition.tracks.count)
+        Divider()
+        Button("Duplicate Track") {
+            composition.duplicateTrack(index)
+            activate(composition.active)
+        }
+        Button("Delete Track", role: .destructive) {
+            composition.deleteTrack(index)
+            activate(composition.active)
+        }
+    }
+
+    private func instrumentMenu(_ index: Int, header: Bool = false) -> some View {
         Menu {
             Button("Browse Library…") {
                 activate(index)
@@ -591,16 +623,10 @@ struct MIDIEditorView: View {
                 if let voice = MIDIInstrument.lookup(0, drums: true, bank: 0) { chooseInstrument(voice) }
             }
             Divider()
-            Button("Duplicate Track") {
-                composition.duplicateTrack(index)
-                activate(composition.active)
-            }
-            Button("Delete Track", role: .destructive) {
-                composition.deleteTrack(index)
-                activate(composition.active)
-            }
+            trackCommands(index)
         } label: {
-            Text(composition.tracks[index].instrument).lineLimit(1)
+            let part = composition.tracks[index]
+            Text(header ? part.title : part.instrument).lineLimit(1)
         }
         .controlSize(.small)
     }
@@ -634,7 +660,7 @@ struct MIDIEditorView: View {
                 VStack(spacing: 5) {
                     HStack {
                         Button("\(index + 1)") { activate(index) }.buttonStyle(.plain)
-                        instrumentMenu(index)
+                        instrumentMenu(index, header: true)
                     }
                     HStack(spacing: 5) {
                         Toggle("M", isOn: binding.muted).tint(.blue).help("Mute")
@@ -652,6 +678,7 @@ struct MIDIEditorView: View {
             .background(active ? accent.opacity(0.15) : panel)
             .contentShape(Rectangle())
             .onTapGesture { activate(index) }
+            .contextMenu { trackCommands(index) }
             Rectangle().fill(.white.opacity(0.09)).frame(width: 1)
             GeometryReader { geometry in
                 let width = geometry.size.width
@@ -802,7 +829,7 @@ struct MIDIEditorView: View {
             Menu("Copy to Track") {
                 ForEach(composition.tracks.indices, id: \.self) { destination in
                     if destination != track {
-                        Button("\(destination + 1)  \(composition.tracks[destination].instrument)") {
+                        Button("\(destination + 1)  \(composition.tracks[destination].title)") {
                             if let id = composition.transfer(region, from: track, to: destination,
                                                              at: region.start, copy: true) {
                                 focusRegion(id, track: destination)
@@ -875,7 +902,7 @@ struct MIDIEditorView: View {
             context.fill(path, with: .color(color.opacity(focused ? 0.57 : 0.33)))
             context.stroke(path, with: .color(focused ? .white : color.opacity(0.75)))
             if width > 48 {
-                let label = Text(part.instrument).font(.system(size: 10, weight: .semibold))
+                let label = Text(part.title).font(.system(size: 10, weight: .semibold))
                 context.draw(label.foregroundColor(.white), in: CGRect(x: rect.minX + 6, y: rect.minY + 3,
                                                                       width: width - 20, height: 13))
             }
@@ -1087,6 +1114,7 @@ struct MIDIEditorView: View {
                 pitchGrid
             }
             .onAppear { proxy.scrollTo(centerPitch, anchor: .center) }
+            .onChange(of: composition.active) { _, _ in proxy.scrollTo(composition.current.id) }
             .onChange(of: composition.current.id) { _, _ in proxy.scrollTo(centerPitch, anchor: .center) }
             .onChange(of: composition.current.instrument) { _, _ in proxy.scrollTo(centerPitch, anchor: .center) }
             .onChange(of: rowHeight) { _, _ in proxy.scrollTo(centerPitch, anchor: .center) }

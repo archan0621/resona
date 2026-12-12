@@ -759,3 +759,24 @@ extension MIDICompositionTests {
         XCTAssertEqual(song, original)
     }
 }
+
+extension MIDICompositionTests {
+    func testNamedTracksRetainOrderAndSelectionAcrossProjectAndMIDI() throws {
+        var song = MIDIComposition(notes: [MIDINote(pitch: 50, startTick: 0)])
+        song.current.rename("  왼손  ")
+        song.tracks.append(MIDITrack(notes: [MIDINote(pitch: 73, startTick: 240)]))
+        let title = String(repeating: "멜로디", count: 18)
+        song.tracks[1].rename(title)
+        let id = song.current.id
+        song.moveTrack(1, to: 0)
+        XCTAssertEqual(song.active, 1)
+        XCTAssertEqual(song.current.id, id)
+        XCTAssertEqual(try MIDIProject.read(MIDIProject(song).data()).composition, song)
+        let imported = try MIDIComposition.readMIDI(song.midiData())
+        XCTAssertEqual(imported.tracks.map(\.title), [title, "왼손"])
+        let section = try XCTUnwrap(song.excerpt(in: 0..<480))
+        XCTAssertEqual(try MIDIComposition.readMIDI(section.midiData()).current.title, "왼손")
+        song.current.rename("  ")
+        XCTAssertEqual(song.current.title, song.current.instrument)
+    }
+}
