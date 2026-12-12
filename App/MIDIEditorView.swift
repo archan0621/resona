@@ -74,6 +74,7 @@ struct MIDIEditorView: View {
     @State private var resizingRegionFrom: Int?
     @State private var togglingNote = false
     @State private var selectionBox: CGRect?
+    @State private var cutPreview: NoteCut?
     @State private var brush: MIDIBrush?
     @State private var brushPattern: MIDIBrushPattern?
     @State private var editorTool: EditorTool = .draw
@@ -603,6 +604,13 @@ struct MIDIEditorView: View {
         .background(MIDIKeyInput { event in
             guard !readingAudio else { return false }
             let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+            if event.type == .keyDown, modifiers == .command, event.keyCode == 17 || event.keyCode == 38,
+               !(event.window?.firstResponder is NSTextView), canSplice {
+                if !event.isARepeat {
+                    splice(event.keyCode == 17 ? .split(at: transport.tick(bpm: composition.bpm)) : .join)
+                }
+                return true
+            }
             if event.type == .keyDown, modifiers == .shift, event.keyCode == 125 || event.keyCode == 126,
                !(event.window?.firstResponder is NSTextView), canSelectVoice {
                 if !event.isARepeat { selectVoice(highest: event.keyCode == 126) }
@@ -2025,11 +2033,13 @@ struct MIDIEditorView: View {
                     .accessibilityLabel("Brush Tool").tag(EditorTool.brush)
                 Image(systemName: "rectangle.dashed").accessibilityLabel("Select Notes").tag(EditorTool.select)
                 Image(systemName: "dial.low").accessibilityLabel("Velocity Tool").tag(EditorTool.velocity)
+                Image(systemName: "scissors").accessibilityLabel("Scissors Tool").tag(EditorTool.scissors)
+                Image(systemName: "link").accessibilityLabel("Glue Tool").tag(EditorTool.glue)
             }
             .pickerStyle(.segmented)
             .labelsHidden()
             .fixedSize()
-            .help("Draw · Brush · Select · Velocity (⌃⌘ drag)")
+            .help("Draw · Brush · Select · Velocity (⌃⌘ drag) · Scissors · Glue")
             Button {
                 audition.toggle()
                 if !audition { preview.close() }
@@ -2213,7 +2223,7 @@ struct MIDIEditorView: View {
                         } action: { offset in scrollX = offset }
                         .contentShape(Rectangle())
                         .gesture(noteGesture)
-                        .onDisappear { finishBrush() }
+                        .onDisappear { cutPreview = nil; finishBrush() }
                         .simultaneousGesture(SpatialTapGesture(count: 2).onEnded { tap in
                             guard layered, editorTool == .select else { return }
                             if let note = note(at: tap.location), previousScope == nil,
@@ -2256,11 +2266,20 @@ struct MIDIEditorView: View {
         return "Brush · Drag to repeat · ⇧ locks pitch · Right-click to define a pattern"
     }
 
+    private var toolHelp: String {
+        switch editorTool {
+        case .brush: brushHelp
+        case .scissors: "Drag to split · ⌥ divide repeatedly · ⌃ bypass snap"
+        case .glue: "Click to join the next note of the same pitch · Click a selection to join each voice"
+        case .velocity: "Drag vertically to adjust velocity · ⌥⇧ drag for equal velocity"
+        case .select: "Drag to select · ⇧ click to toggle · ⌥ drag to copy · Drag edges to resize"
+        case .draw: "Click to add · Drag the ruler to select time"
+        }
+    }
+
     private var statusBar: some View {
         HStack {
-            Text(editorTool == .brush ? brushHelp : editorTool == .velocity ? "Drag vertically to adjust velocity · ⌥⇧ drag for equal velocity" : editorTool == .select
-                 ? "Drag to select · ⇧ click to toggle · ⌥ drag to copy · Drag edges to resize"
-                 : "Click to add · Drag the ruler to select time")
+            Text(toolHelp)
                 .lineLimit(1)
             Spacer()
             if rendering { ProgressView().controlSize(.small); Text("Rendering WAV…") }
@@ -2488,6 +2507,18 @@ struct MIDIEditorView: View {
             context.fill(outline, with: .color(accent.opacity(0.16)))
             context.stroke(outline, with: .color(accent.opacity(0.8)))
         }
+        if let cut = cutPreview, cut.valid {
+            let x = xPosition(for: cut.tick)
+            let rect = noteRect(cut.anchor)
+            let marker = CGRect(x: x - 0.75, y: 0, width: 1.5, height: gridHeight)
+            context.fill(Path(marker), with: .color(.white.opacity(0.85)))
+            let label = Text("\(cut.label)  ·  \(beatPosition(cut.tick))")
+                .font(.system(size: 11, weight: .medium).monospacedDigit()).foregroundColor(.white)
+            let box = CGRect(x: max(0, min(gridWidth - 190, x - 95)), y: max(0, rect.minY - 27),
+                             width: 190, height: 23)
+            context.fill(Path(roundedRect: box, cornerRadius: 5), with: .color(.black.opacity(0.9)))
+            context.draw(label, at: CGPoint(x: box.midX, y: box.midY))
+        }
         if let edit = velocityDrag, let note = composition.notes.first(where: { $0.id == edit.anchor.id }) {
             let rect = noteRect(note)
             let box = CGRect(x: max(0, min(gridWidth - 112, rect.midX - 56)), y: max(0, rect.minY - 26),
@@ -2587,11 +2618,52 @@ struct MIDIEditorView: View {
         checkpoint()
     }
 
+    private var canSplice: Bool {
+        canSelectVoice && cutPreview == nil && !selectedNotes.isEmpty
+    }
+
+    private func splice(_ action: NoteSplice) {
+        guard canSplice else { return }
+        var song = composition
+        if let ids = action.apply(to: &song, scope: rollScope, ids: selectedNotes) {
+            composition = song
+            setNoteSelection(ids)
+        }
+    }
+
+    private func updateCut(_ note: MIDINote, at point: CGPoint, flags: NSEvent.ModifierFlags) {
+        let raw = point.x / beatWidth * Double(MIDIComposition.ticksPerBeat)
+        let repeating = flags.contains(.option)
+        let step = flags.contains(.control) && !repeating ? 1 : snapTicks
+        let tick = Int((raw / Double(step)).rounded()) * step
+        cutPreview = NoteCut(anchor: note, tick: tick, repeating: repeating)
+    }
+
+    private func glue(_ note: MIDINote) {
+        if selectedNotes.contains(note.id) && selectedNotes.count > 1 {
+            splice(.join)
+            return
+        }
+        let part = composition.current
+        guard let block = part.regions.first(where: { $0.ticks.contains(note.startTick) }),
+              let next = part.notes.filter({ $0.pitch == note.pitch && $0.startTick > note.startTick &&
+                  block.ticks.contains($0.startTick) }).min(by: { $0.startTick < $1.startTick }) else {
+            setNoteSelection([note.id])
+            return
+        }
+        setNoteSelection([note.id, next.id])
+        splice(.join)
+    }
+
     private var noteGesture: some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { value in
                 if togglingNote { return }
                 let modifiers = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags
+                if let cut = cutPreview {
+                    updateCut(cut.anchor, at: value.location, flags: modifiers)
+                    return
+                }
                 if brush != nil {
                     paintNotes(at: value.location, shift: modifiers.contains(.shift))
                     return
@@ -2610,6 +2682,21 @@ struct MIDIEditorView: View {
                         editVelocity(true)
                         velocityDrag = edit
                         adjustVelocity(edit, translation: value.translation.height, flags: modifiers)
+                        return
+                    }
+                    if editorTool == .scissors || editorTool == .glue {
+                        guard let note = note(at: value.startLocation) else { togglingNote = true; return }
+                        if modifiers.contains(.shift) {
+                            selectedNotes.formSymmetricDifference([note.id])
+                            setNoteSelection(selectedNotes)
+                            togglingNote = true
+                        } else if editorTool == .glue {
+                            glue(note)
+                            togglingNote = true
+                        } else {
+                            if !selectedNotes.contains(note.id) { setNoteSelection([note.id]) }
+                            updateCut(note, at: value.location, flags: modifiers)
+                        }
                         return
                     }
                     if editorTool == .brush {
@@ -2672,6 +2759,13 @@ struct MIDIEditorView: View {
                 }
             }
             .onEnded { value in
+                if let cut = cutPreview {
+                    cutPreview = nil
+                    if cut.valid {
+                        splice(cut.repeating ? .divide(every: cut.length) : .split(at: cut.tick))
+                    }
+                    return
+                }
                 if brush != nil {
                     paintNotes(at: value.location, shift: NSEvent.modifierFlags.contains(.shift))
                     finishBrush()
@@ -2817,6 +2911,11 @@ struct MIDIEditorView: View {
             Button("Paste at Playhead    ⌘V") { editPhrase(.paste) }.disabled(clipboard == nil && regionClipboard == nil && rollClipboard == nil)
             Button(regionSelected ? "Repeat Regions    ⌘R" : "Repeat Notes    ⌘R") { editPhrase(.repeatNotes) }.disabled(empty)
             Divider()
+            Menu("Split & Join") {
+                Button("Split Notes at Playhead    ⌘T") { splice(.split(at: transport.tick(bpm: composition.bpm))) }
+                Button("Divide by Snap Value") { splice(.divide(every: snapTicks)) }
+                Button("Join Notes by Pitch    ⌘J") { splice(.join) }.disabled(selectedNotes.count < 2)
+            }.disabled(!canSplice)
             Button("Define Brush Pattern") {
                 let notes = rollEvents.filter { selectedNotes.contains($0.id) }
                 brushPattern = MIDIBrushPattern(notes, step: quantization.timing(snap: snapTicks).step)
@@ -3259,6 +3358,17 @@ private enum EditorTool: Hashable {
     case brush
     case select
     case velocity
+    case scissors
+    case glue
+}
+
+private struct NoteCut {
+    let anchor: MIDINote
+    var tick: Int
+    var repeating: Bool
+    var length: Int { tick - anchor.startTick }
+    var valid: Bool { length > 0 && length < anchor.durationTicks }
+    var label: String { repeating ? "Divide · \(length) ticks" : "Split" }
 }
 
 private struct NoteDrag {
