@@ -90,6 +90,19 @@ extension MIDIComposition {
         return markers[next - 1].tick..<end
     }
 
+    func markerTarget(_ offset: Int, at anchor: Int, looping: Bool) -> Int? {
+        let current = markerRange(at: anchor)
+        if offset == 0 { return current?.lowerBound }
+        if offset > 0 {
+            let next = current?.upperBound ?? markers.first?.tick
+            return next == endTick ? nil : next
+        }
+        // Previous seeks back to the current marker from inside its range.
+        // Cycling always switches to the preceding range.
+        let boundary = looping ? current?.lowerBound ?? anchor : anchor
+        return boundary > 0 ? markerRange(at: boundary - 1)?.lowerBound : nil
+    }
+
     func markers(in range: Range<Int>) -> [MIDIMarker] {
         let start = markerIndex(atOrAfter: range.lowerBound)
         let end = markerIndex(atOrAfter: range.upperBound)

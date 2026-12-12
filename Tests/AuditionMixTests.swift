@@ -1143,6 +1143,29 @@ extension ArrangementMeterTests {
 }
 
 final class MIDIMarkerTests: XCTestCase {
+    func testMarkerNavigationDistinguishesSeekingFromCycling() {
+        var song = MIDIComposition(bars: 1, meter: MIDIMeter(5, 8))
+        for offset in [-1, 0, 1] {
+            XCTAssertNil(song.markerTarget(offset, at: 0, looping: false))
+        }
+        song.setMarker("A", at: 120)
+        song.setMarker("B", at: 480)
+        song.setMarker("C", at: 960)
+        for looping in [false, true] {
+            XCTAssertNil(song.markerTarget(-1, at: 0, looping: looping))
+            XCTAssertNil(song.markerTarget(0, at: 119, looping: looping))
+            XCTAssertEqual(song.markerTarget(1, at: 119, looping: looping), 120)
+            XCTAssertNil(song.markerTarget(-1, at: 120, looping: looping))
+            XCTAssertEqual(song.markerTarget(-1, at: 480, looping: looping), 120)
+            XCTAssertEqual(song.markerTarget(0, at: 481, looping: looping), 480)
+            XCTAssertEqual(song.markerTarget(1, at: 481, looping: looping), 960)
+            XCTAssertNil(song.markerTarget(1, at: song.endTick - 1, looping: looping))
+        }
+        XCTAssertEqual(song.markerTarget(-1, at: 481, looping: false), 480)
+        XCTAssertEqual(song.markerTarget(-1, at: 481, looping: true), 120)
+        XCTAssertNil(song.markerTarget(-1, at: 121, looping: true))
+    }
+
     func testEditingMaintainsOrderedUniqueMarkersAndHalfOpenRanges() {
         var song = MIDIComposition(bars: 2, meter: MIDIMeter(3, 4))
         XCTAssertTrue(song.setMarker("", at: 1440))
