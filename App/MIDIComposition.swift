@@ -225,8 +225,24 @@ final class MIDITransport: ObservableObject {
         }
     }
 
+    private var silentStart: TimeInterval?
+    private var clock: TimeInterval {
+        if let silentStart { return ProcessInfo.processInfo.systemUptime - silentStart }
+        return sequencer?.currentPositionInSeconds ?? 0
+    }
+
+    func tick(bpm: Int) -> Int {
+        Int((max(0, min(duration, clock)) * Double(bpm * MIDIComposition.ticksPerBeat) / 60).rounded())
+    }
+
     func play(_ composition: MIDIComposition) throws {
         stop()
+        if composition.audibleTracks.isEmpty {
+            duration = composition.duration
+            silentStart = ProcessInfo.processInfo.systemUptime
+            isPlaying = true
+            return
+        }
         let (engine, sequencer, instruments) = try Self.makeGraph(composition)
         self.instruments = instruments
         try engine.start()
@@ -239,12 +255,13 @@ final class MIDITransport: ObservableObject {
     }
 
     func update() {
-        guard isPlaying, let sequencer else { return }
-        position = min(duration, sequencer.currentPositionInSeconds)
+        guard isPlaying else { return }
+        position = min(duration, clock)
         if position >= duration { stop() }
     }
 
     func stop() {
+        silentStart = nil
         sequencer?.stop()
         engine?.stop()
         sequencer = nil
@@ -428,5 +445,52 @@ extension MIDIComposition {
         var result = MIDIComposition(bpm: tempo ?? 120, bars: bars)
         result.tracks = parts
         return result
+    }
+}
+
+struct MIDITake {
+    let endTick: Int
+    private(set) var notes: [MIDINote] = []
+    private var held: [Int: Int] = [:]
+    private var deferred: Set<Int> = []
+    private var sustaining = false
+
+    init(bars: Int) {
+        endTick = bars * MIDIComposition.ticksPerBar
+    }
+
+    mutating func receive(_ event: Event, at tick: Int) {
+        let time = min(endTick, max(0, tick))
+        switch event {
+        case let .press(pitch, velocity):
+            release(pitch, at: time)
+            guard time < endTick else { return }
+            held[pitch] = notes.count
+            notes.append(MIDINote(pitch: pitch, startTick: time, durationTicks: 1, velocity: velocity))
+        case let .lift(pitch):
+            if sustaining { deferred.insert(pitch) }
+            else { release(pitch, at: time) }
+        case let .pedal(down):
+            sustaining = down
+            if !down {
+                for pitch in deferred { release(pitch, at: time) }
+            }
+        }
+    }
+
+    enum Event {
+        case press(Int, Int), lift(Int), pedal(Bool)
+    }
+
+    private mutating func release(_ pitch: Int, at tick: Int) {
+        deferred.remove(pitch)
+        guard let index = held.removeValue(forKey: pitch) else { return }
+        notes[index].durationTicks = max(1, tick - notes[index].startTick)
+    }
+
+    func snapshot(at tick: Int) -> [MIDINote] {
+        var copy = self
+        for pitch in held.keys { copy.release(pitch, at: min(endTick, tick)) }
+        return copy.notes
     }
 }

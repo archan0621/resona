@@ -176,3 +176,22 @@ extension MIDICompositionTests {
         XCTAssertFalse(transport.isPlaying)
     }
 }
+
+extension MIDICompositionTests {
+    func testRecordedChordSustainRetriggerAndStop() {
+        var take = MIDITake(bars: 1)
+        take.receive(.press(60, 92), at: 24)
+        take.receive(.press(64, 72), at: 24)
+        take.receive(.pedal(true), at: 50)
+        take.receive(.lift(60), at: 120)
+        take.receive(.lift(64), at: 200)
+        take.receive(.press(60, 108), at: 300)
+        take.receive(.pedal(false), at: 480)
+        XCTAssertEqual(take.snapshot(at: 600).map(\.durationTicks), [276, 456, 300])
+        take.receive(.press(67, 99), at: 1920)
+        let notes = take.snapshot(at: 2000)
+        XCTAssertEqual(notes.map(\.durationTicks), [276, 456, 1620])
+        XCTAssertEqual(notes.map(\.velocity), [92, 72, 108])
+        XCTAssertEqual(notes.map(\.startTick), [24, 24, 300])
+    }
+}

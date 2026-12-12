@@ -5,6 +5,7 @@ struct LivePianoView: View {
     let accent: Color
     let panel: Color
     let part: MIDITrack
+    let receive: (MIDITake.Event) -> Void
     let dismiss: () -> Void
 
     @State private var piano = MIDILivePiano()
@@ -125,13 +126,13 @@ struct LivePianoView: View {
                 .onEnded { _ in
                     guard let pitch = mousePitch else { return }
                     mousePitch = nil
-                    if !heldKeys.values.contains(pitch) { piano.noteOff(pitch) }
+                    if !heldKeys.values.contains(pitch) { lift(pitch) }
                 })
             .accessibilityLabel("\(key), MIDI note \(pitch)")
             .accessibilityAddTraits(.isButton)
             .accessibilityAction {
                 if sound(pitch), !heldKeys.values.contains(pitch), mousePitch != pitch {
-                    piano.noteOff(pitch)
+                    lift(pitch)
                 }
             }
     }
@@ -139,7 +140,7 @@ struct LivePianoView: View {
     private func handleKey(_ event: NSEvent) -> Bool {
         let key = Self.physicalKeys[event.keyCode]
         if event.type == .keyUp, let key, let pitch = heldKeys.removeValue(forKey: key) {
-            if mousePitch != pitch, !heldKeys.values.contains(pitch) { piano.noteOff(pitch) }
+            if mousePitch != pitch, !heldKeys.values.contains(pitch) { lift(pitch) }
             return true
         }
         guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
@@ -181,6 +182,8 @@ struct LivePianoView: View {
         if mousePitch == pitch || heldKeys.values.contains(pitch) { return true }
         do {
             try piano.noteOn(pitch, velocity: UInt8(velocity))
+            receive(.pedal(sustain))
+            receive(.press(Int(pitch), velocity))
             piano.setSustain(sustain)
             audioError = nil
             return true
@@ -190,13 +193,20 @@ struct LivePianoView: View {
         }
     }
 
+    private func lift(_ pitch: UInt8) {
+        piano.noteOff(pitch)
+        receive(.lift(Int(pitch)))
+    }
+
     private func toggleSustain() {
         sustain.toggle()
+        receive(.pedal(sustain))
         piano.setSustain(sustain)
     }
 
     private func releaseAll() {
-        for pitch in Set(heldKeys.values).union(mousePitch.map { [$0] } ?? []) { piano.noteOff(pitch) }
+        for pitch in Set(heldKeys.values).union(mousePitch.map { [$0] } ?? []) { lift(pitch) }
+        receive(.pedal(false))
         piano.silence()
         heldKeys.removeAll()
         mousePitch = nil

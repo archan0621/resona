@@ -10,6 +10,7 @@ struct MIDIEditorView: View {
     private static let arrangementLaneHeight = 76.0
     @State private var lowestPitch = 48
     @State private var highestPitch = 84
+    @State private var take: MIDITake?
     @State private var importing = false
 
     @State private var composition: MIDIComposition = {
@@ -105,16 +106,19 @@ struct MIDIEditorView: View {
         VStack(spacing: 0) {
             transportBar
             if isFocused {
-                editorArea
+                editorArea.disabled(take != nil)
             } else {
                 VSplitView {
                     trackArea.frame(minHeight: showsLivePiano ? 106 : 124,
                                     idealHeight: 180, maxHeight: showsLivePiano ? 160 : 240)
                     editorArea.frame(minHeight: showsLivePiano ? 160 : 260)
                 }
+                .disabled(take != nil)
             }
             if showsLivePiano {
-                LivePianoView(accent: accent, panel: panel, part: composition.current) { showsLivePiano = false }
+                LivePianoView(accent: accent, panel: panel, part: composition.current, receive: capture) {
+                    closeKeyboard()
+                }
                     .id(composition.current.instrument)
             }
             if let errorMessage {
@@ -147,9 +151,10 @@ struct MIDIEditorView: View {
         }
         .onReceive(Timer.publish(every: 0.05, on: .main, in: .common).autoconnect()) { _ in
             transport.update()
+            if !transport.isPlaying, let take { finishRecording(at: take.endTick) }
         }
-        .onDisappear { transport.stop() }
-        .onDeleteCommand { deleteSelected() }
+        .onDisappear { stopPlayback() }
+        .onDeleteCommand { if take == nil { deleteSelected() } }
         .fileExporter(isPresented: $exportingMIDI, item: midiExport,
                       contentTypes: [.midi], defaultFilename: midiExport?.filename ?? "Resona MIDI") { result in
             midiExport = nil
@@ -178,6 +183,7 @@ struct MIDIEditorView: View {
             Button { importing = true } label: {
                 Label("Import MIDI", systemImage: "square.and.arrow.down")
             }
+            .disabled(take != nil)
             .keyboardShortcut("i", modifiers: .command)
             .help("Import MIDI as new tracks (⌘I)")
                 .font(.system(size: 14, weight: .semibold))
@@ -185,7 +191,7 @@ struct MIDIEditorView: View {
             Spacer(minLength: 4)
             HStack(spacing: 12) {
                 Button {
-                    if transport.isPlaying { transport.stop() } else { play() }
+                    if transport.isPlaying { stopPlayback() } else { play() }
                 } label: {
                     Image(systemName: transport.isPlaying ? "stop.fill" : "play.fill")
                         .font(.system(size: 14, weight: .semibold))
@@ -197,8 +203,18 @@ struct MIDIEditorView: View {
                 .accessibilityLabel(transport.isPlaying ? "Stop" : "Play")
                 .help(transport.isPlaying ? "Stop (Space)" : "Play (Space)")
                 .disabled((!transport.isPlaying && composition.audibleTracks.isEmpty) || rendering)
+                Button(action: toggleRecord) {
+                    Image(systemName: take == nil ? "record.circle" : "stop.circle.fill")
+                        .font(.title2)
+                        .foregroundStyle(.red)
+                }
+                .buttonStyle(.plain)
+                .disabled(rendering)
+                .keyboardShortcut("r", modifiers: [])
+                .accessibilityLabel(take == nil ? "Record MIDI" : "Finish Recording")
+                .help("Record on the selected track (R)")
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("BAR / BEAT")
+                    Text(take == nil ? "BAR / BEAT" : "● REC")
                         .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(.secondary)
                     Text(playheadLabel)
@@ -209,6 +225,7 @@ struct MIDIEditorView: View {
                 .frame(width: 90, alignment: .leading)
                 Divider().frame(height: 26)
                 Stepper("\(composition.bpm) BPM", value: $composition.bpm, in: 4...999)
+                    .disabled(take != nil)
                     .font(.system(.caption, design: .monospaced))
                     .fixedSize()
                 Text("4/4")
@@ -231,9 +248,9 @@ struct MIDIEditorView: View {
             } label: {
                 Label("Export", systemImage: "square.and.arrow.up")
             }
-            .disabled(composition.tracks.allSatisfy { $0.notes.isEmpty } || rendering)
+            .disabled(take != nil || composition.tracks.allSatisfy { $0.notes.isEmpty } || rendering)
             Button {
-                showsLivePiano.toggle()
+                if showsLivePiano { closeKeyboard() } else { showsLivePiano = true }
             } label: {
                 Label("Piano", systemImage: "pianokeys")
             }
@@ -663,6 +680,7 @@ struct MIDIEditorView: View {
     }
 
     private var selectionSummary: String {
+        if let take { return "Recording · \(take.notes.count) notes" }
         if let selectedRegionRange { return "\(beatLength(selectedRegionRange.count)) selected" }
         if let selectedBars {
             let first = selectedBars.lowerBound + 1
@@ -755,6 +773,13 @@ struct MIDIEditorView: View {
                 context.stroke(Path(CGRect(x: rectangle.minX + 5, y: rectangle.midY,
                                            width: min(12, rectangle.width - 8), height: 0.5)),
                                with: .color(.white.opacity(0.7)))
+            }
+        }
+        if let take {
+            for note in take.snapshot(at: transport.tick(bpm: composition.bpm)) {
+                var rect = noteRect(note)
+                rect.size.width = max(2, rect.width)
+                context.fill(Path(roundedRect: rect, cornerRadius: 3), with: .color(.red))
             }
         }
         let regionX = xPosition(for: regionEndTick)
@@ -898,6 +923,41 @@ struct MIDIEditorView: View {
         guard !selectedNotes.isEmpty else { return }
         composition.notes.removeAll { selectedNotes.contains($0.id) }
         selectedNotes.removeAll()
+    }
+
+    private func closeKeyboard() {
+        if take != nil { stopPlayback() }
+        showsLivePiano = false
+    }
+
+    private func capture(_ event: MIDITake.Event) {
+        guard take != nil else { return }
+        take?.receive(event, at: transport.tick(bpm: composition.bpm))
+        if case let .press(pitch, _) = event {
+            lowestPitch = min(lowestPitch, pitch)
+            highestPitch = max(highestPitch, pitch)
+        }
+    }
+
+    private func toggleRecord() {
+        if take != nil { stopPlayback(); return }
+        activate(composition.active)
+        showsLivePiano = true
+        if !transport.isPlaying { play() }
+        if transport.isPlaying { take = MIDITake(bars: composition.bars) }
+    }
+
+    private func stopPlayback() {
+        finishRecording(at: transport.tick(bpm: composition.bpm))
+        transport.stop()
+    }
+
+    private func finishRecording(at tick: Int) {
+        guard let recording = take else { return }
+        take = nil
+        let notes = recording.snapshot(at: tick)
+        composition.notes += notes
+        selectedNotes = Set(notes.map(\.id))
     }
 
     private func play() {
