@@ -5,6 +5,43 @@ enum NoteSplice {
     case divide(every: Int)
     case join
 
+    // The first repeated cut defines a duration, so quantize its distance
+    // from the attack. A one-off cut still follows the absolute ruler.
+    static func cutTick(_ raw: Double, anchor: MIDINote, step: Int, repeating: Bool) -> Int {
+        let origin = repeating ? anchor.startTick : 0
+        guard step > 0 else { return origin }
+        return origin + Int(((raw - Double(origin)) / Double(step)).rounded()) * step
+    }
+
+    // Playback and export expand loops. Bound the extra attacks allocated by
+    // one synchronous edit, including a possible partial final iteration.
+    static let divisionLimit = 262_144
+
+    func exceedsDivisionLimit(in song: MIDIComposition, scope: RollScope, ids: Set<UUID>) -> Bool {
+        guard case .divide(let length) = self, length > 0 else { return false }
+        var remaining = Self.divisionLimit
+        for layer in scope.layers(in: song) {
+            let blocks = layer.blocks.sorted { $0.startTick < $1.startTick }
+            var index = 0
+            let targets = layer.notes.filter { ids.contains($0.id) && $0.durationTicks > length }
+            for note in targets.sorted(by: { $0.startTick < $1.startTick }) {
+                while index < blocks.count && blocks[index].endTick <= note.startTick { index += 1 }
+                guard index < blocks.count else { break }
+                let block = blocks[index]
+                guard note.startTick >= block.startTick, note.startTick + note.durationTicks <= block.sourceEnd else { continue }
+                let extra = (note.durationTicks - 1) / length
+                if let period = block.loopPeriod {
+                    let span = block.endTick - note.startTick
+                    remaining -= (span / period) * extra + min(extra, max(0, span % period - 1) / length)
+                } else {
+                    remaining -= extra
+                }
+                if remaining < 0 { return true }
+            }
+        }
+        return false
+    }
+
     private func pieces(_ note: MIDINote, through end: Int) -> [MIDINote] {
         let first: Int
         let stride: Int
@@ -35,11 +72,11 @@ enum NoteSplice {
     }
 
     // A new track, region or unselected attack of the same pitch breaks a tie.
-    private func joined(_ notes: [MIDINote], ids: Set<UUID>) -> [MIDINote] {
+    private func joined(_ notes: [MIDINote], ids: Set<UUID>, through end: Int) -> [MIDINote] {
         var heads = [Int: Int]()
         var result = [MIDINote]()
         for note in notes {
-            if !ids.contains(note.id) {
+            if !ids.contains(note.id) || note.startTick + note.durationTicks > end {
                 heads[note.pitch] = nil
             } else if let i = heads[note.pitch] {
                 result[i].durationTicks = max(result[i].durationTicks, note.startTick + note.durationTicks - result[i].startTick)
@@ -54,7 +91,7 @@ enum NoteSplice {
 
     /// Return the surviving selection, or nil if no edit was possible.
     func apply(to song: inout MIDIComposition, scope: RollScope, ids: Set<UUID>) -> Set<UUID>? {
-        guard !ids.isEmpty else { return nil }
+        guard !ids.isEmpty, !exceedsDivisionLimit(in: song, scope: scope, ids: ids) else { return nil }
         var selection = Set<UUID>()
         var changed = false
         for layer in scope.layers(in: song) {
@@ -75,7 +112,7 @@ enum NoteSplice {
                 let result: [MIDINote]
                 switch self {
                 case .join:
-                    result = joined(events, ids: targets)
+                    result = joined(events, ids: targets, through: block.sourceEnd)
                 case .split, .divide:
                     result = events.flatMap { note in
                         guard targets.contains(note.id) else { return [note] }

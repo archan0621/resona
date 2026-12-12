@@ -3086,3 +3086,51 @@ extension MIDICompositionTests {
         XCTAssertNil(NoteSplice.join.apply(to: &song, scope: .track, ids: [notes[2].id, notes[4].id]))
     }
 }
+
+extension MIDICompositionTests {
+    func testSpliceQuantizesIntervalRelativeToOffGridAttack() throws {
+        let note = MIDINote(pitch: 65, startTick: 119, durationTicks: 361)
+        var song = MIDIComposition(notes: [note])
+        XCTAssertEqual(NoteSplice.cutTick(120, anchor: note, step: 120, repeating: false), 120)
+        XCTAssertEqual(NoteSplice.cutTick(120, anchor: note, step: 120, repeating: true), 119)
+        let cut = NoteSplice.cutTick(240, anchor: note, step: 120, repeating: true)
+        XCTAssertEqual(cut, 239)
+        let divide = NoteSplice.divide(every: cut - note.startTick)
+        let ids = try XCTUnwrap(divide.apply(to: &song, scope: .track, ids: [note.id]))
+        XCTAssertEqual(song.notes.map(\.startTick), [119, 239, 359, 479])
+        XCTAssertEqual(song.notes.map(\.durationTicks), [120, 120, 120, 1])
+        XCTAssertEqual(NoteSplice.join.apply(to: &song, scope: .track, ids: ids), [note.id])
+        XCTAssertEqual(song.notes, [note])
+    }
+
+    func testSpliceDivisionLimitIsAtomicAndAccountsForLoopTail() {
+        let small = MIDINote(pitch: 60, startTick: 0, durationTicks: 2)
+        let looped = MIDINote(pitch: 67, startTick: 2, durationTicks: 3)
+        var song = MIDIComposition(bars: 400, notes: [small])
+        let cycles = NoteSplice.divisionLimit / 2
+        var block = MIDIRegion(startTick: 0, durationTicks: cycles * 5 + 3)
+        block.loopPeriod = 5
+        song.tracks.append(MIDITrack(notes: [looped], regionLayout: [block]))
+        let ids: Set = [small.id, looped.id]
+        let divide = NoteSplice.divide(every: 1)
+        XCTAssertFalse(divide.exceedsDivisionLimit(in: song, scope: .track, ids: ids))
+        XCTAssertFalse(divide.exceedsDivisionLimit(in: song, scope: .project, ids: [looped.id]))
+        let original = song
+        XCTAssertNil(divide.apply(to: &song, scope: .project, ids: ids))
+        XCTAssertEqual(song, original)
+        song.tracks[1].regionLayout?[0].durationTicks += 1
+        XCTAssertTrue(divide.exceedsDivisionLimit(in: song, scope: .project, ids: [looped.id]))
+    }
+
+    func testSpliceDoesNotExtendAnAttackPastRegionBoundary() {
+        let a = MIDINote(pitch: 60, startTick: 0, durationTicks: 120)
+        let b = MIDINote(pitch: 60, startTick: 240, durationTicks: 300)
+        var song = MIDIComposition(notes: [a, b])
+        song.current.regionLayout = [MIDIRegion(startTick: 0, durationTicks: 480),
+                                     MIDIRegion(startTick: 480, durationTicks: 480)]
+        let original = song
+        XCTAssertNil(NoteSplice.join.apply(to: &song, scope: .track, ids: [a.id, b.id]))
+        XCTAssertNil(NoteSplice.split(at: 300).apply(to: &song, scope: .track, ids: [a.id, b.id]))
+        XCTAssertEqual(song, original)
+    }
+}
