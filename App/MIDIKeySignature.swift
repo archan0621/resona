@@ -24,7 +24,7 @@ struct MIDIMeter: Codable, Hashable, Sendable {
     var barTicks: Int { numerator * beatTicks }
     var title: String { "\(numerator)/\(denominator)" }
 
-    private func lastIndex(where included: (Int) -> Bool) -> Int? {
+    func lastIndex(where included: (Int) -> Bool) -> Int? {
         var low = 0
         var high = changes.count
         while low < high {

@@ -266,6 +266,7 @@ final class MIDICompositionTests: XCTestCase {
                        MIDIMeter(7, 8, changes: [.init(tick: 1440, meter: MIDIMeter(2, 4))]))
         let inserted = try XCTUnwrap(meter.setting(.common, at: 120))
         XCTAssertEqual(inserted.changes.map(\.tick), [120, 1440, 3360])
+        XCTAssertEqual(inserted.changeBeats, [1, 4, 12])
         XCTAssertEqual(inserted.setting(nil, at: 120), meter)
         XCTAssertEqual(meter.setting(.common, at: 0)?.changes, meter.changes)
         XCTAssertEqual(meter.setting(.common, at: 1440)?.at(1440), MIDIMeter.common)
