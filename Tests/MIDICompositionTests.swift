@@ -1760,3 +1760,88 @@ extension MIDICompositionTests {
         XCTAssertEqual(input.label, "")
     }
 }
+
+extension MIDICompositionTests {
+    func testStepEntryCommitsOnFinalReleaseAndCancelsWithoutWriting() {
+        var input = ChordInput()
+        var step = MIDIStepInput()
+        func send(_ event: MIDITake.Event) -> [Int: Int]? {
+            input.receive(event)
+            return step.receive(event, sounding: input)
+        }
+        XCTAssertNil(send(.press(60, 110)))
+        XCTAssertNil(send(.press(64, 82)))
+        XCTAssertNil(send(.lift(60)))
+        XCTAssertEqual(send(.lift(64)), [60: 110, 64: 82])
+        XCTAssertNil(send(.pedal(true)))
+        XCTAssertNil(send(.press(67, 99)))
+        XCTAssertNil(send(.lift(67)))
+        XCTAssertNil(send(.press(71, 85)))
+        XCTAssertNil(send(.lift(71)))
+        XCTAssertEqual(send(.pedal(false)), [67: 99, 71: 85])
+        XCTAssertNil(send(.press(72, 65)))
+        step.cancel()
+        XCTAssertNil(send(.lift(72)))
+    }
+
+    @MainActor
+    func testStepEntryIsAtomicAndPreservesExportAndUndo() throws {
+        let initial = MIDIComposition(bars: 1)
+        let workspace = MIDIWorkspace(initial)
+        let manager = UndoManager()
+        manager.groupsByEvent = false
+        workspace.undoManager = manager
+        manager.beginUndoGrouping()
+        let ids = try XCTUnwrap(workspace.composition.insertStep([60: 72, 64: 98, 67: 100], at: 1760, length: 160))
+        manager.endUndoGrouping()
+        var song = workspace.composition
+        XCTAssertEqual(song.current.selectedChords(ids).first?.name, "C")
+        XCTAssertEqual(song.bars, 2)
+        XCTAssertEqual(song.notes.map(\.velocity), [72, 98, 100])
+        XCTAssertTrue(song.notes.allSatisfy { $0.startTick == 1760 && $0.durationTicks == 160 })
+        XCTAssertNil(song.insertStep([63: 85, 64: 90], at: 1870, length: 120))
+        XCTAssertNil(song.insertStep([60: 88], at: 1920 * 1024 - 10, length: 120))
+        XCTAssertEqual(song, workspace.composition)
+        XCTAssertEqual(song.insertStep([:], at: 1920, length: 480), [])
+        let saved = try MIDIProject.read(MIDIProject(song).data()).composition
+        XCTAssertEqual(saved.current.chord(at: 1760)?.name, "C")
+        let midi = try MIDIComposition.readMIDI(saved.midiData())
+        let exported = midi.notes.sorted { $0.pitch < $1.pitch }
+        XCTAssertEqual(exported.map(\.pitch), [60, 64, 67])
+        XCTAssertEqual(exported.map(\.velocity), [72, 98, 100])
+        XCTAssertTrue(exported.allSatisfy { $0.startTick == 1760 && $0.durationTicks == 160 })
+        manager.undo()
+        XCTAssertEqual(workspace.composition, initial)
+        manager.redo()
+        XCTAssertEqual(workspace.composition, song)
+    }
+}
+
+extension MIDICompositionTests {
+    func testStepInputProgressionRoundTripsWithInversionAndRest() throws {
+        var song = MIDIComposition(bars: 2)
+        let first = try XCTUnwrap(song.insertStep([60: 90, 64: 82, 67: 92], at: 0, length: 480))
+        XCTAssertTrue(song.current.invert(first, up: true))
+        XCTAssertNotNil(song.insertStep([62: 86, 65: 77, 69: 92, 72: 95], at: 480, length: 480))
+        XCTAssertNotNil(song.insertStep([:], at: 960, length: 480))
+        XCTAssertNotNil(song.insertStep([60: 89, 64: 72, 67: 87, 71: 86], at: 1440, length: 480))
+        let imported = try MIDIComposition.readMIDI(song.midiData())
+        XCTAssertEqual(imported.notes.count, 11)
+        XCTAssertEqual([0, 480, 960, 1440, 1920].map { imported.current.chord(at: $0)?.name },
+                       ["C/E", "Dm7", nil, "Cmaj7", nil])
+        XCTAssertEqual(imported.notes.first { $0.pitch == 72 && $0.startTick == 0 }?.velocity, 90)
+    }
+
+    func testStepInputRejectsRepeatingConflictWithoutUnlinking() throws {
+        var song = MIDIComposition(bars: 2, notes: [MIDINote(pitch: 60, startTick: 0)])
+        song.current.setLoop(song.current.id, until: 3840, limit: 2)
+        let original = song
+        XCTAssertNil(song.insertStep([60: 96, 64: 85], at: 1920, length: 480))
+        XCTAssertEqual(song, original)
+        XCTAssertNotNil(song.insertStep([64: 85, 67: 95], at: 1920, length: 480))
+        XCTAssertTrue(song.current.loopedRegions.isEmpty)
+        XCTAssertNil(song.current.chord(at: 0))
+        XCTAssertEqual(song.current.chord(at: 1920)?.name, "C")
+        XCTAssertEqual(try MIDIProject.read(MIDIProject(song).data()).composition, song)
+    }
+}

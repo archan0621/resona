@@ -166,3 +166,44 @@ extension MIDITrack {
         return true
     }
 }
+
+struct MIDIStepInput {
+    private(set) var pending = [Int: Int]()
+
+    mutating func receive(_ event: MIDITake.Event, sounding: ChordInput) -> [Int: Int]? {
+        if case .press(let pitch, let velocity) = event { pending[pitch] = velocity }
+        guard sounding.velocities.isEmpty, !pending.isEmpty else { return nil }
+        defer { cancel() }
+        return pending
+    }
+
+    mutating func cancel() { pending.removeAll() }
+}
+
+extension MIDIComposition {
+    /// Commit the entire voicing or leave the song unchanged. An empty step is a rest.
+    mutating func insertStep(_ velocities: [Int: Int], at tick: Int, length: Int) -> Set<UUID>? {
+        let unit = Self.ticksPerBar
+        guard (1...unit).contains(length), (0...(unit * 1024 - length)).contains(tick),
+              velocities.allSatisfy({ (0...127).contains($0.key) && (1...127).contains($0.value) }) else { return nil }
+        let end = tick + length
+        if !velocities.isEmpty {
+            var track = current
+            for block in track.loopedRegions where (block.sourceEnd..<block.endTick).overlaps(tick..<end) {
+                track.makeLoopEditable(block.id)
+            }
+            guard !track.notes.contains(where: { note in
+                velocities[note.pitch] != nil && note.startTick < end && tick < note.startTick + note.durationTicks
+            }) else { return nil }
+            let added = velocities.sorted { $0.key < $1.key }.map {
+                MIDINote(pitch: $0.key, startTick: tick, durationTicks: length, velocity: $0.value)
+            }
+            track.notes = (track.notes + added).sorted { $0.startTick < $1.startTick }
+            current = track
+            bars = max(bars, min(1024, end / unit + 1))
+            return Set(added.map(\.id))
+        }
+        bars = max(bars, min(1024, end / unit + 1))
+        return []
+    }
+}

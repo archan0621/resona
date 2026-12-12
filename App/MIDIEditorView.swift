@@ -326,7 +326,9 @@ struct MIDIEditorView: View {
             }
             if showsLivePiano {
                 LivePianoView(accent: accent, panel: panel, part: composition.current, piano: piano,
-                              mix: composition.monitorMix, input: inputNotes, receive: capture) {
+                              mix: composition.monitorMix, input: $inputNotes,
+                              canStep: !transport.isPlaying && take == nil && !rendering,
+                              insert: insertStep, receive: capture) {
                     closeKeyboard()
                 }
             }
@@ -2261,8 +2263,21 @@ struct MIDIEditorView: View {
         showsLivePiano = false
     }
 
+    private func insertStep(_ velocities: [Int: Int], length: Int) -> Bool {
+        guard !transport.isPlaying, take == nil, !rendering else { return false }
+        let start = transport.tick(bpm: composition.bpm)
+        var next = composition
+        guard let ids = next.insertStep(velocities, at: start, length: length) else { return false }
+        if next != composition { composition = next }
+        audioSelection = nil
+        pastedSpan = nil
+        selectedNotes = ids
+        focusedRegionID = next.current.regions.first { $0.ticks.contains(start) }?.id
+        seek(to: start + length)
+        return true
+    }
+
     private func capture(_ event: MIDITake.Event) {
-        inputNotes.receive(event)
         guard take != nil, let tick = transport.captureTick(bpm: composition.bpm) else { return }
         take?.receive(event, at: tick)
     }

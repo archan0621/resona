@@ -8,7 +8,9 @@ struct LivePianoView: View {
 
     let piano: MIDILivePiano
     let mix: InstrumentMix
-    let input: ChordInput
+    @Binding var input: ChordInput
+    let canStep: Bool
+    let insert: ([Int: Int], Int) -> Bool
     let receive: (MIDITake.Event) -> Void
     let dismiss: () -> Void
     @State private var octaveShift = 0
@@ -17,6 +19,9 @@ struct LivePianoView: View {
     @State private var heldKeys: [String: UInt8] = [:]
     @State private var mousePitch: UInt8?
     @State private var audioError: String?
+    @State private var autoStep = false
+    @State private var length = 480
+    @State private var step = MIDIStepInput()
 
     private static let whiteKeys = [("A", 0), ("S", 2), ("D", 4), ("F", 5),
                                     ("G", 7), ("H", 9), ("J", 11), ("K", 12), ("L", 14), (";", 16)]
@@ -65,10 +70,11 @@ struct LivePianoView: View {
                 if let audioError {
                     Label(audioError, systemImage: "exclamationmark.circle").foregroundStyle(.red)
                 } else {
-                    Text("A–;  Notes    ·    Z / X  Octave    ·    C / V  Velocity    ·    Tab  Sustain")
+                    Text(autoStep ? "Release all keys or lift sustain to enter a step" : "Z / X  Octave    ·    C / V  Velocity    ·    Tab  Sustain")
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                stepControls
             }
             .font(.caption)
             .lineLimit(1)
@@ -81,6 +87,8 @@ struct LivePianoView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
             releaseAll()
         }
+        .onChange(of: canStep) { if !canStep { autoStep = false } }
+        .onChange(of: autoStep) { step.cancel() }
         .onAppear(perform: prepareInstrument)
         .onChange(of: part.id) { prepareInstrument() }
         .onChange(of: part.voice?.id) { prepareInstrument() }
@@ -88,6 +96,56 @@ struct LivePianoView: View {
         .onDisappear {
             releaseAll()
             piano.close()
+        }
+    }
+
+    private var stepControls: some View {
+        HStack(spacing: 6) {
+            Toggle("Step Input", isOn: $autoStep)
+                .toggleStyle(.button).tint(.red)
+                .help("Write each note or chord when all keys are released")
+            Picker("Step Length", selection: $length) {
+                Text("1 Bar").tag(1920)
+                Text("1/2").tag(960)
+                Text("1/4").tag(480)
+                Text("1/8").tag(240)
+                Text("1/16").tag(120)
+                Text("1/32").tag(60)
+                Text("1/4T").tag(320)
+                Text("1/8T").tag(160)
+                Text("1/16T").tag(80)
+            }.labelsHidden().frame(width: 72)
+            Button("Rest") { commit([:]) }
+                .disabled(!input.velocities.isEmpty)
+                .help("Advance the playhead by one step")
+            Button("Insert") {
+                let pitches = input.velocities
+                guard !pitches.isEmpty else { return }
+                if commit(pitches) { releaseAll() }
+            }
+            .keyboardShortcut(.return, modifiers: .option)
+            .disabled(input.velocities.isEmpty)
+            .help("Insert the sounding notes at the playhead (⌥Return)")
+        }
+        .controlSize(.small)
+        .disabled(!canStep)
+    }
+
+    @discardableResult
+    private func commit(_ velocities: [Int: Int]) -> Bool {
+        guard canStep, insert(velocities, length) else {
+            audioError = "Step overlaps a note or exceeds the project limit."
+            return false
+        }
+        audioError = nil
+        return true
+    }
+
+    private func send(_ event: MIDITake.Event) {
+        input.receive(event)
+        receive(event)
+        if autoStep, canStep, let notes = step.receive(event, sounding: input) {
+            commit(notes)
         }
     }
 
@@ -199,8 +257,8 @@ struct LivePianoView: View {
         if mousePitch == pitch || heldKeys.values.contains(pitch) { return true }
         do {
             try piano.noteOn(pitch, velocity: UInt8(velocity))
-            receive(.pedal(sustain))
-            receive(.press(Int(pitch), velocity))
+            send(.pedal(sustain))
+            send(.press(Int(pitch), velocity))
             piano.setSustain(sustain)
             audioError = nil
             return true
@@ -212,18 +270,19 @@ struct LivePianoView: View {
 
     private func lift(_ pitch: UInt8) {
         piano.noteOff(pitch)
-        receive(.lift(Int(pitch)))
+        send(.lift(Int(pitch)))
     }
 
     private func toggleSustain() {
         sustain.toggle()
-        receive(.pedal(sustain))
+        send(.pedal(sustain))
         piano.setSustain(sustain)
     }
 
     private func releaseAll() {
+        step.cancel()
         for pitch in Set(heldKeys.values).union(mousePitch.map { [$0] } ?? []) { lift(pitch) }
-        receive(.pedal(false))
+        send(.pedal(false))
         piano.silence()
         heldKeys.removeAll()
         mousePitch = nil
