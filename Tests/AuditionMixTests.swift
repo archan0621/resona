@@ -803,3 +803,67 @@ extension AuditionMixTests {
         XCTAssertEqual(result.controls.first?.first?.tick, 600)
     }
 }
+
+extension AuditionMixTests {
+    func testCycleClockCountsFractionalBeatBoundaryOnlyOnce() {
+        let window = PlaybackWindow(end: 1920, start: 480, cycle: 480..<528, leadInBeats: 0)
+        XCTAssertEqual(window.performanceTick(atBeat: 0.5), 480 + 5 * 48)
+        XCTAssertEqual(window.performanceTick(atBeat: 0.5.nextDown), 480 + 5 * 48)
+        XCTAssertEqual(window.performanceTick(atBeat: 0.5.nextUp), 480 + 5 * 48)
+    }
+
+    @MainActor
+    func testLiveTempoEditsPreserveCompletedPassesAndCyclePhase() async throws {
+        let cycle = 480..<960
+        var song = MIDIComposition(bpm: 240, bars: 2, notes: [
+            MIDINote(pitch: 69, startTick: 480, durationTicks: 480)
+        ])
+        song.tempoEvents = [.init(tick: 720, bpm: 120)]
+        song.outputVolume = 0
+        let transport = MIDITransport()
+        defer { transport.stop() }
+        try transport.play(song, cycle: cycle, metronome: true)
+
+        func readClock() throws -> Int {
+            let elapsed = try XCTUnwrap(transport.performanceTick(bpm: song.bpm))
+            let wrapped = transport.tick(bpm: song.bpm)
+            XCTAssertTrue(cycle.contains(wrapped))
+            let expected = cycle.lowerBound + (elapsed - cycle.lowerBound) % cycle.count
+            let difference = abs(wrapped - expected)
+            XCTAssertLessThan(min(difference, cycle.count - difference), 48)
+            return elapsed
+        }
+
+        var completed = 0
+        for tempo in [180, 100] {
+            // Wait for a phase away from the wrap so a restart at the cycle start
+            // cannot pass as a successful resume. The first two passes take 0.75 s.
+            let deadline = ProcessInfo.processInfo.systemUptime + 3
+            var before = try readClock()
+            while (before - cycle.lowerBound) / cycle.count < completed + 2 ||
+                    !(160...260).contains((before - cycle.lowerBound) % cycle.count) {
+                guard ProcessInfo.processInfo.systemUptime < deadline else {
+                    return XCTFail("Playback did not advance through two more cycles")
+                }
+                try await Task.sleep(for: .milliseconds(12))
+                transport.update()
+                let next = try readClock()
+                XCTAssertGreaterThanOrEqual(next, before)
+                before = next
+            }
+            completed = (before - cycle.lowerBound) / cycle.count
+            let old = song
+            song.tempoEvents = [.init(tick: 720, bpm: tempo)]
+            try transport.synchronize(from: old, to: song)
+            XCTAssertTrue(transport.isPlaying)
+            let resumed = try readClock()
+            XCTAssertGreaterThanOrEqual(resumed, before)
+            XCTAssertLessThan(resumed - before, 100)
+        }
+
+        // Starting a new playback must not inherit the previous take's pass count.
+        transport.stop()
+        try transport.play(song, cycle: cycle)
+        XCTAssertTrue(cycle.contains(try readClock()))
+    }
+}
