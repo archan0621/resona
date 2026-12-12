@@ -877,9 +877,10 @@ final class MIDILivePiano {
 
     private(set) var levels = MixerLevels()
     private var trackID: UUID?
+    private(set) var expression = MIDIExpression()
 
     func prepare(_ part: MIDITrack, mix: InstrumentMix) throws {
-        if trackID != part.id { close() }
+        if let trackID, trackID != part.id { close() }
         if graph == nil {
             let engine = AVAudioEngine()
             graph = (engine, try attachInstrument(part, to: engine, levels: levels))
@@ -887,7 +888,10 @@ final class MIDILivePiano {
             trackID = part.id
         }
         apply(mix)
-        if let graph, !graph.engine.isRunning { try graph.engine.start() }
+        if let graph, !graph.engine.isRunning {
+            try graph.engine.start()
+            setExpression(expression)
+        }
     }
 
     func apply(_ mix: InstrumentMix) {
@@ -900,7 +904,10 @@ final class MIDILivePiano {
 
     func noteOn(_ pitch: UInt8, velocity: UInt8) throws {
         guard let graph else { throw MIDIComposerError.renderingFailed }
-        if !graph.engine.isRunning { try graph.engine.start() }
+        if !graph.engine.isRunning {
+            try graph.engine.start()
+            setExpression(expression)
+        }
         graph.sampler.startNote(pitch, withVelocity: velocity, onChannel: 0)
     }
 
@@ -912,7 +919,14 @@ final class MIDILivePiano {
         graph?.sampler.sendController(64, withValue: enabled ? 127 : 0, onChannel: 0)
     }
 
+    func setExpression(_ value: MIDIExpression) {
+        expression = value
+        graph?.sampler.sendPitchBend(value.pitchBendValue, onChannel: 0)
+        graph?.sampler.sendController(1, withValue: UInt8(value.modulation), onChannel: 0)
+    }
+
     func silence() {
+        setExpression(MIDIExpression())
         setSustain(false)
         graph?.sampler.sendController(120, withValue: 0, onChannel: 0)
     }
