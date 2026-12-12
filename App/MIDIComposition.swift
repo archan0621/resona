@@ -504,6 +504,11 @@ struct PlaybackWindow {
         return value
     }
 
+    func retriggeredPitches(_ part: MIDITrack) -> Set<Int> {
+        guard looping else { return [] }
+        return Set(part.clipped(to: range.prefix(1)).map(\.pitch))
+    }
+
     func held(_ part: MIDITrack, at tick: Int) -> [Int: MIDINote] {
         var sounding = [Int: MIDINote]()
         guard range.contains(tick) else { return sounding }
@@ -570,10 +575,12 @@ final class MIDITransport: ObservableObject {
                     guard let sampler = instruments[part.id], let tasks = releases[part.id] else { continue }
                     let now = tick(bpm: song.bpm)
                     let held = window.held(part, at: now)
+                    let retriggers = window.retriggeredPitches(part)
                     for (pitch, task) in tasks {
                         task.cancel()
                         if let note = held[pitch] {
-                            scheduleRelease(note, id: part.id, sampler: sampler, now: now, window: window, bpm: song.bpm)
+                            scheduleRelease(note, id: part.id, sampler: sampler, now: now, window: window,
+                                            bpm: song.bpm, retriggers: retriggers)
                         } else {
                             sampler.stopNote(UInt8(pitch), onChannel: 1)
                             releases[part.id]?[pitch] = nil
@@ -716,6 +723,7 @@ final class MIDITransport: ObservableObject {
         let now = tick(bpm: bpm)
         let old = window.held(before, at: now)
         let new = window.held(after, at: now)
+        let retriggers = new.isEmpty ? [] : window.retriggeredPitches(after)
         for pitch in Set(old.keys).union(new.keys) {
             if let a = old[pitch], let b = new[pitch], a.startTick == b.startTick && a.durationTicks == b.durationTicks {
                 continue
@@ -728,14 +736,20 @@ final class MIDITransport: ObservableObject {
             }
             guard let note = new[pitch] else { continue }
             sampler.startNote(key, withVelocity: UInt8(note.velocity), onChannel: 1)
-            scheduleRelease(note, id: after.id, sampler: sampler, now: now, window: window, bpm: bpm)
+            scheduleRelease(note, id: after.id, sampler: sampler, now: now, window: window,
+                            bpm: bpm, retriggers: retriggers)
         }
     }
 
     private func scheduleRelease(_ note: MIDINote, id: UUID, sampler: AVAudioUnitSampler,
-                                 now: Int, window: PlaybackWindow, bpm: Int) {
+                                 now: Int, window: PlaybackWindow, bpm: Int, retriggers: Set<Int>) {
         let end = min(window.range.upperBound, note.startTick + note.durationTicks)
-        let seconds = Double(end - now) * 60 / Double(bpm * MIDIComposition.ticksPerBeat)
+        var seconds = Double(end - now) * 60 / Double(bpm * MIDIComposition.ticksPerBeat)
+        // The sampler can release a same-key attack across channels. Give the
+        // live note-off a render buffer of headroom before the cycle restarts.
+        if end == window.range.upperBound && retriggers.contains(note.pitch) {
+            seconds = max(0, seconds - 0.030)
+        }
         let pitch = note.pitch
         releases[id, default: [:]][pitch] = Task { [weak self, weak sampler] in
             try? await Task.sleep(for: .seconds(seconds))

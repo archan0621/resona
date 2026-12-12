@@ -371,17 +371,18 @@ extension AuditionMixTests {
         defer { transport.stop() }
         let levels = transport.levels
 
-        func checkMix(_ audible: Set<UUID>) async throws {
+        func checkMix(_ audible: Set<UUID>, line: UInt = #line) async throws {
             try await Task.sleep(for: .milliseconds(180))
             for _ in 0..<60 { levels.update() }
             try await Task.sleep(for: .milliseconds(220))
             transport.update()
             XCTAssertTrue(transport.isPlaying)
             XCTAssertTrue(transport.levels === levels)
-            for id in ids {
+            for (index, id) in ids.enumerated() {
                 let peak = try XCTUnwrap(levels.tracks[id]?.left)
-                if audible.contains(id) { XCTAssertGreaterThan(peak, 0.001, "Expected sound on \(id)") }
-                else { XCTAssertLessThan(peak, 0.0001, "Expected silence on \(id)") }
+                let name = index == 2 ? "stem" : "instrument \(index + 1)"
+                if audible.contains(id) { XCTAssertGreaterThan(peak, 0.001, "Expected sound on \(name)", line: line) }
+                else { XCTAssertLessThan(peak, 0.0001, "Expected silence on \(name)", line: line) }
             }
         }
 
@@ -398,5 +399,27 @@ extension AuditionMixTests {
         try await checkMix([ids[1]])
         try transport.synchronize(from: second, to: song)
         try await checkMix(Set(ids))
+    }
+}
+
+extension AuditionMixTests {
+    func testCycleRetriggersOnlySoundingPitchesAtNonzeroStart() {
+        let loop = PlaybackWindow(end: 1920, start: 480, cycle: 480..<960, leadInBeats: 0)
+        let linear = PlaybackWindow(end: 1920, start: 480, cycle: nil, leadInBeats: 0)
+        var muted = MIDINote(pitch: 67, startTick: 480, durationTicks: 120)
+        muted.isMuted = true
+        var part = MIDITrack(notes: [
+            MIDINote(pitch: 55, startTick: 240, durationTicks: 240),
+            MIDINote(pitch: 60, startTick: 360, durationTicks: 240),
+            MIDINote(pitch: 64, startTick: 480, durationTicks: 120),
+            muted,
+            MIDINote(pitch: 72, startTick: 481, durationTicks: 120)
+        ])
+        part.regionLayout = [MIDIRegion(startTick: 240, durationTicks: 720)]
+
+        XCTAssertEqual(loop.retriggeredPitches(part), [60, 64])
+        XCTAssertTrue(linear.retriggeredPitches(part).isEmpty)
+        part.regionLayout?[0].isMuted = true
+        XCTAssertTrue(loop.retriggeredPitches(part).isEmpty)
     }
 }
