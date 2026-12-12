@@ -540,3 +540,22 @@ extension MIDICompositionTests {
         XCTAssertTrue(restored.recoveredWithoutFile)
     }
 }
+
+extension MIDICompositionTests {
+    @MainActor
+    func testNotePreviewChangesInstrumentAndReleasesOnlyCurrentVoice() async throws {
+        let preview = MIDINotePreview()
+        defer { preview.close() }
+        let chord = [60, 64, 67, 60].map { MIDINote(pitch: $0, startTick: 0) }
+        try preview.play(chord, on: MIDITrack())
+        XCTAssertEqual(preview.pitches, [60, 64, 67])
+        try preview.play([chord[1]], on: MIDITrack(program: 24), held: true)
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertEqual(preview.pitches, [64])
+        preview.stop()
+        XCTAssertTrue(preview.pitches.isEmpty)
+        try preview.play([chord[2]], on: MIDITrack(program: 24))
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertTrue(preview.pitches.isEmpty)
+    }
+}

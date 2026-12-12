@@ -694,3 +694,47 @@ final class MIDIWorkspace: ObservableObject {
         undoManager?.setActionName("MIDI Edit")
     }
 }
+
+@MainActor
+final class MIDINotePreview: ObservableObject {
+    @Published private(set) var pitches = Set<Int>()
+    private let player = MIDILivePiano()
+    private var voice: (UInt8, Bool)?
+    private var releaseTask: Task<Void, Never>?
+
+    func play(_ notes: [MIDINote], on track: MIDITrack, held: Bool = false) throws {
+        let instrument = (track.program, track.drums)
+        if let voice, voice != instrument { close() }
+        stop()
+        guard !notes.isEmpty else { return }
+        do {
+            try player.prepare(track)
+            voice = instrument
+            for note in notes where pitches.insert(note.pitch).inserted {
+                try player.noteOn(UInt8(note.pitch), velocity: UInt8(note.velocity))
+            }
+        } catch {
+            close()
+            throw error
+        }
+        if !held {
+            releaseTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(300))
+                if !Task.isCancelled { self?.stop() }
+            }
+        }
+    }
+
+    func stop() {
+        releaseTask?.cancel()
+        releaseTask = nil
+        for pitch in pitches { player.noteOff(UInt8(pitch)) }
+        if !pitches.isEmpty { pitches.removeAll() }
+    }
+
+    func close() {
+        stop()
+        player.close()
+        voice = nil
+    }
+}

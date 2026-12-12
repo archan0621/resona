@@ -52,6 +52,9 @@ struct MIDIEditorView: View {
     @State private var snapTicks = MIDIComposition.gridTicks
     @StateObject private var project = MIDIProjectSession()
     @StateObject private var transport = MIDITransport()
+    @StateObject private var preview = MIDINotePreview()
+    @AppStorage("resona.midi.audition") private var audition = true
+    @State private var lastDragPitches: Set<Int> = []
 
     private let surface = Color(red: 0.07, green: 0.09, blue: 0.13)
     private let panel = Color(red: 0.12, green: 0.15, blue: 0.21)
@@ -91,6 +94,7 @@ struct MIDIEditorView: View {
     private var minimumBars: Int { composition.tracks.map(\.length).max() ?? 1 }
 
     private func activate(_ index: Int) {
+        preview.stop()
         composition.active = index
         focusedRegionID = nil
         selectedNotes.removeAll()
@@ -293,7 +297,10 @@ struct MIDIEditorView: View {
             transport.update()
             if !transport.isPlaying, let take { finishRecording(at: take.endTick) }
         }
-        .onDisappear { workspace.editing(false); stopPlayback() }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
+            preview.stop()
+        }
+        .onDisappear { workspace.editing(false); stopPlayback(); preview.close() }
         .onDeleteCommand { if take == nil { deleteSelected() } }
         .fileExporter(isPresented: $exportingMIDI, item: midiExport,
                       contentTypes: [.midi], defaultFilename: midiExport?.filename ?? "Resona MIDI") { result in
@@ -838,6 +845,7 @@ struct MIDIEditorView: View {
                         Button("\(noteName(root.pitch))  \(quality.rawValue)") {
                             selectedNotes = composition.buildChord(from: root, quality: quality)
                             highestPitch = max(highestPitch, composition.notes.map(\.pitch).max() ?? 84)
+                            previewSelection()
                         }
                         .disabled(root.pitch + (quality.intervals.last ?? 0) > 127)
                     }
@@ -873,6 +881,16 @@ struct MIDIEditorView: View {
             .labelsHidden()
             .fixedSize()
             .help("Choose Draw or Select")
+            Button {
+                audition.toggle()
+                if !audition { preview.close() }
+            } label: {
+                Image(systemName: audition ? "speaker.wave.2.fill" : "speaker.slash")
+                    .foregroundStyle(audition ? accent : .secondary)
+            }
+            .accessibilityLabel("Audition Notes")
+            .accessibilityValue(audition ? "On" : "Off")
+            .help("Hear notes when adding, selecting or moving them")
             Spacer(minLength: 0)
             Button("Quantize", action: quantizeSelected)
                 .disabled(selectedNotes.isEmpty || rendering)
@@ -990,6 +1008,19 @@ struct MIDIEditorView: View {
         String(format: "%.2f beats", Double(ticks) / Double(MIDIComposition.ticksPerBeat))
     }
 
+    private func previewSelection() {
+        guard audition else { return }
+        let notes = composition.notes.filter { selectedNotes.contains($0.id) }
+        do { try preview.play(notes, on: composition.current) }
+        catch { errorMessage = error.localizedDescription }
+    }
+
+    private func previewKey(_ pitch: Int, held: Bool) {
+        let note = MIDINote(pitch: pitch, startTick: 0)
+        do { try preview.play([note], on: composition.current, held: held) }
+        catch { errorMessage = error.localizedDescription }
+    }
+
     private var pitchLabels: some View {
         VStack(spacing: 0) {
             Text("KEY")
@@ -1004,7 +1035,10 @@ struct MIDIEditorView: View {
                         Rectangle().fill(Color(red: 0.12, green: 0.13, blue: 0.14))
                             .frame(width: 29)
                     }
-                    if pitch % 12 == 0 {
+                    if preview.pitches.contains(pitch) {
+                        Rectangle().fill(accent)
+                    }
+                    if pitch % 12 == 0 || preview.pitches.contains(pitch) {
                         Text(noteName(pitch))
                             .font(.system(size: 9, weight: .bold, design: .monospaced))
                             .foregroundStyle(.black)
@@ -1012,11 +1046,24 @@ struct MIDIEditorView: View {
                     }
                 }
                 .frame(width: 52, height: rowHeight)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Play \(noteName(pitch))")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { previewKey(pitch, held: false) }
                 .overlay(alignment: .bottom) {
                     Rectangle().fill(.black.opacity(0.15)).frame(height: 1)
                 }
             }
         }
+        .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                let row = Int(floor((value.location.y - Self.rulerHeight) / rowHeight))
+                guard (0...(highestPitch - lowestPitch)).contains(row) else { preview.stop(); return }
+                let pitch = highestPitch - row
+                if !preview.pitches.contains(pitch) { previewKey(pitch, held: true) }
+            }
+            .onEnded { _ in preview.stop() })
     }
 
     private func drawGrid(in context: inout GraphicsContext) {
@@ -1120,6 +1167,13 @@ struct MIDIEditorView: View {
                 let dy = Int((value.translation.height / rowHeight).rounded())
                 composition.dragNotes(drag.originals, ticks: dx * snapTicks, semitones: -dy,
                                       pitchRange: lowestPitch...highestPitch, resizing: drag.resizing)
+                if audition {
+                    let pitches = Set(composition.notes.filter { selectedNotes.contains($0.id) }.map(\.pitch))
+                    if pitches != lastDragPitches {
+                        lastDragPitches = pitches
+                        previewSelection()
+                    }
+                }
             }
             .onEnded { value in
                 if value.startLocation.y < Self.rulerHeight {
@@ -1133,6 +1187,7 @@ struct MIDIEditorView: View {
                     updateNoteSelection(from: value.startLocation, to: value.location)
                 }
                 selectionBox = nil
+                lastDragPitches.removeAll()
                 if drag != nil { checkpoint() }
                 drag = nil
                 workspace.editing(false)
