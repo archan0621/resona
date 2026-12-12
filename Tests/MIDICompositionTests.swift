@@ -361,3 +361,30 @@ extension MIDICompositionTests {
         XCTAssertEqual(track.notes.count, 1)
     }
 }
+
+extension MIDICompositionTests {
+    func testCrossTrackTransfersPreserveDestinationInstrumentAndRejectCollisions() throws {
+        let note = MIDINote(pitch: 63, startTick: 45, durationTicks: 200, velocity: 82)
+        var song = MIDIComposition(bars: 4, notes: [note])
+        song.tracks.append(MIDITrack(program: 24))
+        let original = try XCTUnwrap(song.current.regions.first)
+        let copy = try XCTUnwrap(song.transfer(original, from: 0, to: 1, at: 0, copy: true))
+        XCTAssertNotEqual(copy, original.id)
+        XCTAssertNotEqual(song.notes.first?.id, note.id)
+        XCTAssertEqual(song.current.program, 24)
+        XCTAssertEqual(song.tracks[0].notes, [note])
+        let before = song
+        XCTAssertNil(song.transfer(original, from: 0, to: 1, at: 0, copy: false))
+        XCTAssertNil(song.transfer(original, from: 0, to: 1, at: 4, copy: false))
+        XCTAssertEqual(song, before)
+        XCTAssertEqual(song.transfer(original, from: 0, to: 1, at: 2, copy: false), original.id)
+        XCTAssertTrue(song.tracks[0].regions.isEmpty)
+        XCTAssertTrue(song.tracks[0].notes.isEmpty)
+        XCTAssertEqual(song.notes.last?.id, note.id)
+        XCTAssertEqual(song.notes.last?.startTick, 3885)
+        XCTAssertEqual(song.current.regions.map(\.range), [0..<1, 2..<3])
+        let exported = try MIDIComposition.readMIDI(song.midiData())
+        XCTAssertEqual(exported.current.program, 24)
+        XCTAssertEqual(exported.notes.map(\.startTick), [45, 3885])
+    }
+}

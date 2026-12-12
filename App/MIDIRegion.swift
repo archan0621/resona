@@ -128,3 +128,51 @@ extension MIDITrack {
         return right.id
     }
 }
+
+extension MIDIComposition {
+    func canTransfer(_ region: MIDIRegion, from source: Int, to destination: Int,
+                     at start: Int, copy: Bool) -> Bool {
+        guard tracks.indices.contains(source), tracks.indices.contains(destination),
+              tracks[source].regions.contains(region), start >= 0, start <= bars - region.bars else {
+            return false
+        }
+        let delta = (start - region.start) * Self.ticksPerBar
+        guard !tracks[source].notes.contains(where: {
+            region.ticks.contains($0.startTick) && $0.startTick + $0.durationTicks + delta > bars * Self.ticksPerBar
+        }) else { return false }
+        let target = tracks[destination]
+        if source != destination && target.isPlaceholder { return true }
+        return target.canPlace(start..<(start + region.bars),
+                               excluding: source == destination && !copy ? region.id : nil, limit: bars)
+    }
+
+    @discardableResult
+    mutating func transfer(_ region: MIDIRegion, from source: Int, to destination: Int,
+                           at start: Int, copy: Bool) -> UUID? {
+        guard canTransfer(region, from: source, to: destination, at: start, copy: copy) else { return nil }
+        if source == destination {
+            return tracks[source].placeRegion(region.id, at: start, copy: copy, limit: bars)
+        }
+        var target = tracks[destination]
+        var layout = target.isPlaceholder ? [] : target.regions
+        let block = MIDIRegion(id: copy ? UUID() : region.id, start: start, bars: region.bars)
+        layout.append(block)
+        target.regionLayout = layout.sorted { $0.start < $1.start }
+        let shifted = tracks[source].notes.compactMap { note -> MIDINote? in
+            guard region.ticks.contains(note.startTick) else { return nil }
+            var result = note
+            if copy { result.id = UUID() }
+            result.startTick += (start - region.start) * Self.ticksPerBar
+            return result
+        }
+        target.notes = (target.notes + shifted).sorted { $0.startTick < $1.startTick }
+        if !copy { tracks[source].removeRegion(region.id) }
+        tracks[destination] = target
+        active = destination
+        return block.id
+    }
+}
+
+private extension MIDITrack {
+    var isPlaceholder: Bool { notes.isEmpty && regionLayout == nil && regionBars == nil }
+}

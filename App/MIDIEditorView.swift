@@ -434,10 +434,9 @@ struct MIDIEditorView: View {
                     ForEach(part.regions) { region in
                         regionControl(region, track: index, barWidth: barWidth, ruler: ruler)
                     }
-                    if active, let placement {
-                        let valid = part.canPlace(placement.range,
-                                                  excluding: placement.copy ? nil : placement.source.id,
-                                                  limit: composition.bars)
+                    if let placement, placement.destination == index {
+                        let valid = composition.canTransfer(placement.source, from: composition.active,
+                                                            to: index, at: placement.start, copy: placement.copy)
                         RoundedRectangle(cornerRadius: 5)
                             .fill((valid ? Color.green : .red).opacity(0.45))
                             .overlay { Text(placement.copy ? "Copy" : "Move").font(.caption.bold()) }
@@ -447,6 +446,7 @@ struct MIDIEditorView: View {
                             .allowsHitTesting(false)
                     }
                 }
+                .clipped()
             }
         }
         .frame(height: ruler + Self.arrangementLaneHeight)
@@ -497,16 +497,18 @@ struct MIDIEditorView: View {
                         guard barWidth > 0 else { return }
                         if !active || !regionSelected { focusRegion(region.id, track: track) }
                         let delta = Int((value.translation.width / barWidth).rounded())
-                        placement = delta == 0 ? nil : RegionPlacement(
-                            source: region, start: region.start + delta,
+                        let rows = Int((value.translation.height / Self.arrangementLaneHeight).rounded())
+                        let destination = min(composition.tracks.count - 1, max(0, track + rows))
+                        placement = delta == 0 && destination == track ? nil : RegionPlacement(
+                            source: region, destination: destination, start: region.start + delta,
                             copy: NSEvent.modifierFlags.contains(.option))
                     }
                     .onEnded { _ in
                         defer { placement = nil }
                         guard let placement else { return }
-                        if let id = composition.current.placeRegion(region.id, at: placement.start,
-                                                                     copy: placement.copy, limit: composition.bars) {
-                            focusRegion(id, track: track)
+                        if let id = composition.transfer(region, from: track, to: placement.destination,
+                                                         at: placement.start, copy: placement.copy) {
+                            focusRegion(id, track: placement.destination)
                         }
                     })
                 .accessibilityLabel("Region at bar \(region.start + 1), \(region.bars) bars")
@@ -549,6 +551,22 @@ struct MIDIEditorView: View {
             focusRegion(id, track: track)
         }
         .disabled(!part.canPlace(destination, limit: composition.bars))
+        if composition.tracks.count > 1 {
+            Menu("Copy to Track") {
+                ForEach(composition.tracks.indices, id: \.self) { destination in
+                    if destination != track {
+                        Button("\(destination + 1)  \(composition.tracks[destination].instrument)") {
+                            if let id = composition.transfer(region, from: track, to: destination,
+                                                             at: region.start, copy: true) {
+                                focusRegion(id, track: destination)
+                            }
+                        }
+                        .disabled(!composition.canTransfer(region, from: track, to: destination,
+                                                           at: region.start, copy: true))
+                    }
+                }
+            }
+        }
         Button("Split in Half") {
             let id = composition.tracks[track].splitRegion(at: region.start + region.bars / 2)
             focusRegion(id, track: track)
@@ -1198,7 +1216,7 @@ struct MIDIExport: Transferable {
 
 private struct RegionPlacement {
     let source: MIDIRegion
+    let destination: Int
     let start: Int
     let copy: Bool
-    var range: Range<Int> { start..<(start + source.bars) }
 }
