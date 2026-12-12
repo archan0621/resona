@@ -298,3 +298,88 @@ extension MIDIExpressionTests {
         XCTAssertEqual(window.tick(atBeat: 5.25), 1680)
     }
 }
+
+extension MIDIExpressionTests {
+    func testMeterSwitchesAccentDownbeatsAndKeepTempoThroughCycleAndPreroll() throws {
+        let meter = MIDIMeter(4, 4, changes: [
+            .init(tick: 1920, meter: MIDIMeter(7, 8)),
+            .init(tick: 3600, meter: MIDIMeter(3, 4))
+        ])
+        var song = MIDIComposition(bars: 3, notes: [
+            MIDINote(pitch: 63, startTick: 1800, durationTicks: 2100)
+        ], meter: meter)
+        song.tempoEvents = [.init(tick: 1920, bpm: 60), .init(tick: 3600, bpm: 120)]
+        XCTAssertEqual(song.endTick, 5040)
+        XCTAssertEqual(song.duration, 7, accuracy: 1e-9)
+        XCTAssertEqual(meter.leadStart(before: 3600, beats: 7), 1920)
+        XCTAssertEqual(meter.leadStart(before: 3600, beats: 11), 0)
+        XCTAssertEqual(meter.leadStart(before: 2160, beats: 6), -480)
+        XCTAssertEqual(meter.leadStart(before: 2040, beats: 1), 1680)
+        let cycle = 1440..<4560
+        let (engine, sequence, _) = try MIDITransport.makeGraph(song, cycle: cycle)
+        defer { engine.stop() }
+        let click = try MIDITransport.addClick(to: sequence, engine: engine, range: cycle,
+                                               loop: true, countIn: 0, song: song)
+        var times = [Double](), accents = [Double]()
+        click.enumerateEvents(in: AVMakeBeatRange(0, 20)) { event, time, _ in
+            guard let note = event as? AVMIDINoteEvent else { return }
+            times.append(time.pointee)
+            if note.key == 76 { accents.append(time.pointee) }
+        }
+        XCTAssertEqual(times, (0...9).map(Double.init))
+        XCTAssertEqual(accents, [1, 8])
+        XCTAssertEqual(click.loopRange.length, 10, accuracy: 1e-8)
+        let lead = PlaybackWindow(end: song.endTick, start: 3600, cycle: nil, leadInBeats: 7, meter: meter, song: song)
+        XCTAssertEqual(lead.range.lowerBound, 1920)
+        XCTAssertEqual(lead.beat(at: 3600), 7, accuracy: 1e-8)
+    }
+
+    func testMeterEditingPreservesRegionLengthsAndRebasesSelectionAcrossShortBars() throws {
+        let note = MIDINote(pitch: 60, startTick: 100, durationTicks: 5500)
+        var song = MIDIComposition(bars: 4, notes: [note])
+        let region = try XCTUnwrap(song.current.regions.first)
+        XCTAssertTrue(song.setSignature(MIDIMeter(7, 8), at: 1920))
+        XCTAssertTrue(song.setSignature(MIDIMeter(3, 4), at: 3600))
+        XCTAssertEqual(song.current.regions.first?.ticks, region.ticks)
+        XCTAssertEqual(song.notes, [note])
+        let cut = try XCTUnwrap(song.excerpt(in: 2200..<4300))
+        XCTAssertEqual(cut.meter.at(0), MIDIMeter(7, 8))
+        XCTAssertEqual(cut.meter.tick(atBar: 1), 1400)
+        XCTAssertEqual(cut.meter.position(1400), "2.1")
+        XCTAssertEqual(cut.meter.at(1400), MIDIMeter(3, 4))
+        let imported = try MIDIComposition.readMIDI(cut.midiData(endTick: 2100))
+        XCTAssertEqual(imported.meter, cut.meter)
+        XCTAssertEqual(imported.notes.first?.durationTicks, 2100)
+        XCTAssertFalse(song.moveSignature(from: 1920, to: 3600))
+        XCTAssertTrue(song.moveSignature(from: 3600, to: 5280))
+        XCTAssertEqual(song.meter.position(5280), "4.1")
+        XCTAssertTrue(song.setSignature(nil, at: 1920))
+        XCTAssertEqual(song.meter.at(5279), .common)
+        XCTAssertEqual(song.current.regions.first?.ticks, region.ticks)
+        XCTAssertEqual(song.notes, [note])
+        XCTAssertEqual(try MIDIProject.read(MIDIProject(song).data()).composition, song)
+    }
+}
+
+extension MIDIExpressionTests {
+    func testKeyMarkerEditsTargetTheClickedBarAndRejectCollisions() throws {
+        var song = MIDIComposition(bars: 4)
+        let first = MIDIKeySignature(fifths: 0, minor: false)
+        let second = MIDIKeySignature(fifths: 2, minor: true)
+        song.setKey(first, at: 0)
+        song.setKey(second, at: 1920)
+        let analysis = KeyAnalysis(song: song, playhead: 100, notes: [], time: nil, regions: [], target: 1920)
+        XCTAssertEqual(analysis.target, 1920)
+        XCTAssertEqual(analysis.playhead, 100)
+        let original = song
+        XCTAssertFalse(song.moveKey(from: 1920, to: 0))
+        XCTAssertFalse(song.moveKey(from: 1920, to: song.endTick))
+        XCTAssertFalse(song.moveKey(from: 100, to: 3840))
+        XCTAssertEqual(song, original)
+        XCTAssertTrue(song.moveKey(from: 1920, to: 3840))
+        XCTAssertEqual(song.key(at: 3839), first)
+        XCTAssertEqual(song.key(at: 3840), second)
+        song.setKey(nil, at: 3840)
+        XCTAssertEqual(song.key(at: 3840), first)
+    }
+}
