@@ -249,7 +249,7 @@ extension Data {
             throw MIDIComposition.ImportError.unsupported
         }
         input = input.dropFirst(header - 6)
-        var keys = [KeyChange]()
+        var keys = [Int: KeyChange]()
         var tempos = [Int: MIDITempoPoint]()
         var meters = [Int: MIDIMeter]()
         for _ in 0..<count {
@@ -257,7 +257,9 @@ extension Data {
                 throw MIDIComposition.ImportError.unsupported
             }
             let events = try input.prefix(size).signatureEvents(division: division, meters: &meters, tempos: &tempos)
-            if keys.isEmpty { keys = events }
+            // Each track has already resolved ties to its last valid key.
+            // Prefer the conductor, then the earliest track containing that tick.
+            for event in events where keys[event.tick] == nil { keys[event.tick] = event }
             input = input.dropFirst(size)
         }
         let first = meters.removeValue(forKey: 0) ?? .common
@@ -273,7 +275,8 @@ extension Data {
         }
         let opening = tempos[0] ?? MIDITempoPoint(tick: 0, bpm: 120)
         if opening.isCanonical { tempos.removeValue(forKey: 0) }
-        return (resolved, keys, opening.bpm, tempos.values.sorted { $0.tick < $1.tick })
+        return (resolved, keys.values.sorted { $0.tick < $1.tick },
+                opening.bpm, tempos.values.sorted { $0.tick < $1.tick })
     }
 
     private func signatureEvents(division: Int, meters: inout [Int: MIDIMeter],

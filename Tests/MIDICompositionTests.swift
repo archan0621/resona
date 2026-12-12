@@ -217,6 +217,41 @@ final class MIDICompositionTests: XCTestCase {
         }
     }
 
+    func testDistributedKeyAndMeterEventsMergeWithConductorPriority() throws {
+        // 960 PPQ. Track 0 changes its key twice at one tick. Track 1 supplies
+        // missing keys and a meter change. Track 2 carries the note and final key.
+        let conductor: [UInt8] = [
+            0, 255, 88, 4, 4, 2, 24, 8, 0, 255, 89, 2, 0, 0,
+            0x87, 0x40, 255, 89, 2, 3, 0, 0, 255, 89, 2, 4, 1
+        ]
+        let signatures: [UInt8] = [
+            0, 255, 89, 2, 0xfc, 1, 0x83, 0x60, 255, 89, 2, 1, 0,
+            0x83, 0x60, 255, 88, 4, 7, 3, 12, 8, 0, 255, 89, 2, 0, 0,
+            0x83, 0x60, 255, 89, 2, 0xff, 0
+        ]
+        let notes: [UInt8] = [
+            0, 0x90, 60, 100, 0x83, 0x60, 255, 89, 2, 2, 0,
+            0x83, 0x60, 255, 88, 4, 7, 3, 12, 8, 0x83, 0x60, 0x80, 60, 0,
+            0x83, 0x60, 255, 89, 2, 2, 1
+        ]
+        let data = signatureFile([conductor, signatures, notes])
+        let meter = MIDIMeter(4, 4, changes: [.init(tick: 480, meter: MIDIMeter(7, 8))])
+        let keys: [KeyChange] = [
+            .init(tick: 0, key: .init(fifths: 0, minor: false)),
+            .init(tick: 240, key: .init(fifths: 1, minor: false)),
+            .init(tick: 480, key: .init(fifths: 4, minor: true)),
+            .init(tick: 720, key: .init(fifths: -1, minor: false)),
+            .init(tick: 960, key: .init(fifths: 2, minor: true))
+        ]
+        let imported = try MIDIComposition.readMIDI(data)
+        XCTAssertEqual(imported.keyChanges, keys)
+        XCTAssertEqual(imported.meter, meter)
+        XCTAssertEqual(imported.notes.first?.durationTicks, 720)
+        let exported = try imported.midiData().midiSignatures()
+        XCTAssertEqual(exported.keys, keys)
+        XCTAssertEqual(exported.meter, meter)
+    }
+
     func testMeterMetadataScansTracksAndRunningStatus() throws {
         let events: [UInt8] = [0, 0x90, 60, 88, 0, 62, 82, 0, 0xC0, 4, 0, 5,
                                0, 0xFF, 1, 7, 0xFF, 0x58, 4, 5, 2, 24, 8,
