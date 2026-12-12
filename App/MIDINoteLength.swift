@@ -69,14 +69,21 @@ enum LengthMode { case relative, align, equal }
 
 extension MIDIComposition {
     mutating func resizeNotes(_ originals: [UUID: MIDINote], anchor: UUID, edge: NoteEdge,
-                              mode: LengthMode, ticks: Int) {
+                              mode: LengthMode, ticks: Int, across: Bool = false) {
         guard let handle = originals[anchor] else { return }
-        let layout = current.regions
+        var blocks = [UUID: MIDIRegion]()
+        for index in tracks.indices where across || index == active {
+            let layout = tracks[index].regions
+            for event in tracks[index].notes {
+                guard let note = originals[event.id] else { continue }
+                blocks[note.id] = layout.first { $0.ticks.contains(note.startTick) }
+            }
+        }
         let limit = bars * Self.ticksPerBar
         var low = -limit
         var high = limit
         for note in originals.values {
-            let block = layout.first { $0.ticks.contains(note.startTick) }
+            let block = blocks[note.id]
             let start = block?.startTick ?? 0
             let end = block?.loopPeriod == nil ? limit : block?.sourceEnd ?? limit
             let stop = note.startTick + note.durationTicks
@@ -106,7 +113,7 @@ extension MIDIComposition {
         case .equal: desired = handle.durationTicks + (edge == .end ? ticks : -ticks)
         }
         let value = min(high, max(low, desired))
-        notes = notes.map { current in
+        editRollNotes(across: across) { current in
             guard var note = originals[current.id] else { return current }
             let stop = note.startTick + note.durationTicks
             switch mode {

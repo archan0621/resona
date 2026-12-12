@@ -89,13 +89,13 @@ extension MIDIComposition {
     /// Time selections modify attacks within the selection. A partial repeat must
     /// become independent first so other iterations retain their original sound.
     @discardableResult
-    mutating func correct(_ correction: NoteCorrection, selection: QuantizeSelection) -> Int {
+    mutating func correct(_ correction: NoteCorrection, selection: QuantizeSelection, across: Bool = false) -> Int {
         var count = 0
         for index in tracks.indices {
             var part = tracks[index]
             if case .pitch = correction, part.drums { continue }
             if selection.regions.isEmpty {
-                guard index == active else { continue }
+                guard index == active || (across && !selection.notes.isEmpty) else { continue }
             } else if !selection.regions.contains(where: { $0.track == part.id }) { continue }
             if let time = selection.time {
                 for block in part.loopedRegions where time.overlaps(block.ticks) && time.clamped(to: block.ticks) != block.ticks {

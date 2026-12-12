@@ -1088,10 +1088,10 @@ extension MIDIComposition {
     }
 
     mutating func dragNotes(_ originals: [UUID: MIDINote], ticks: Int, semitones: Int,
-                            pitchRange: ClosedRange<Int>, resizing: Bool) {
+                            pitchRange: ClosedRange<Int>, resizing: Bool, across: Bool = false) {
         guard let anchor = originals.keys.first else { return }
         if resizing {
-            resizeNotes(originals, anchor: anchor, edge: .end, mode: .relative, ticks: ticks)
+            resizeNotes(originals, anchor: anchor, edge: .end, mode: .relative, ticks: ticks, across: across)
             return
         }
         let end = bars * Self.ticksPerBar
@@ -1102,7 +1102,7 @@ extension MIDIComposition {
             delta = min(end - note.startTick - note.durationTicks, max(lower, delta))
             transpose = min(pitchRange.upperBound - note.pitch, max(pitchRange.lowerBound - note.pitch, transpose))
         }
-        notes = notes.map { current in
+        editRollNotes(across: across) { current in
             guard var note = originals[current.id] else { return current }
             note.startTick += delta
             note.pitch += transpose

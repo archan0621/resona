@@ -2852,3 +2852,60 @@ extension MIDICompositionTests {
         XCTAssertEqual(try MIDIProject.read(MIDIProject(song).data()).composition, song)
     }
 }
+
+extension MIDICompositionTests {
+    func testRollLayersFilterRegionsAndPrioritizeActiveTrack() {
+        let first = MIDINote(pitch: 60, startTick: 0)
+        let later = MIDINote(pitch: 72, startTick: 3840)
+        var song = MIDIComposition(bars: 4, notes: [first, later])
+        let a = MIDIRegion(start: 0, bars: 1)
+        let b = MIDIRegion(start: 2, bars: 1)
+        song.current.regionLayout = [a, b]
+        song.current.setLoop(a.id, until: 3840, limit: 4)
+        let other = MIDITrack(notes: [MIDINote(pitch: 60, startTick: 0)])
+        song.tracks.append(other)
+        let scope = RollScope.regions([RegionKey(track: song.current.id, region: a.id),
+                                       RegionKey(track: other.id, region: other.regions[0].id)])
+        let layers = scope.layers(in: song)
+        XCTAssertEqual(layers.map(\.index), [1, 0])
+        XCTAssertEqual(layers.last?.notes, [first])
+        XCTAssertEqual(layers.last?.repeats().map(\.startTick), [1920])
+        XCTAssertEqual(RollScope.track.layers(in: song).count, 1)
+        song.active = 1
+        XCTAssertEqual(scope.layers(in: song).map(\.index), [0, 1])
+        XCTAssertEqual(RollScope.project.layers(in: song).flatMap(\.notes).count, 3)
+    }
+
+    func testRollGroupTransformsAndTrackPreservingMIDI() throws {
+        let a = MIDINote(pitch: 60, startTick: 120, durationTicks: 240)
+        let b = MIDINote(pitch: 126, startTick: 480, durationTicks: 360)
+        let keep = MIDINote(pitch: 48, startTick: 120)
+        var song = MIDIComposition(bars: 2, notes: [a, keep])
+        song.tracks.append(MIDITrack(notes: [b], program: 24))
+        let ids: Set<UUID> = [a.id, b.id]
+        let before = song
+        XCTAssertFalse(song.transposeRoll(ids, by: 2))
+        XCTAssertEqual(song, before)
+        let originals = [a.id: a, b.id: b]
+        song.dragNotes(originals, ticks: -480, semitones: 12, pitchRange: 0...127, resizing: false, across: true)
+        XCTAssertEqual(song.tracks.map { $0.notes[0].startTick }, [0, 360])
+        XCTAssertEqual(song.tracks.map { $0.notes[0].pitch }, [61, 127])
+        song.resizeNotes(originals, anchor: b.id, edge: .end, mode: .align, ticks: 120, across: true)
+        XCTAssertEqual(song.tracks.map { $0.notes[0].durationTicks }, [840, 480])
+        XCTAssertEqual(song.correct(.trim(.length(240)), selection: QuantizeSelection(notes: ids), across: true), 2)
+        XCTAssertEqual(song.notes[1], keep)
+        let selection = try XCTUnwrap(RollNotes(song, ids: ids))
+        let excerpt = try XCTUnwrap(selection.excerpt(in: song))
+        let loaded = try MIDIComposition.readMIDI(excerpt.midiData(endTick: selection.ticks.count))
+        XCTAssertEqual(loaded.tracks.map(\.program), [0, 24])
+        XCTAssertEqual(loaded.tracks.flatMap(\.notes).map(\.startTick), [0, 360])
+        XCTAssertEqual(loaded.tracks.flatMap(\.notes).map(\.durationTicks), [240, 240])
+        let copies = try XCTUnwrap(selection.paste(into: &song, at: 3840))
+        XCTAssertTrue(copies.isDisjoint(with: ids))
+        XCTAssertEqual(song.tracks.map { $0.notes.last?.startTick }, [3840, 4200])
+        XCTAssertEqual(song.bars, 3)
+        song.editRollNotes(across: true) { ids.contains($0.id) ? nil : $0 }
+        XCTAssertEqual(song.tracks.map { $0.notes.count }, [2, 1])
+        XCTAssertEqual(try MIDIProject.read(MIDIProject(song).data()).composition, song)
+    }
+}
