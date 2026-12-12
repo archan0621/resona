@@ -77,6 +77,7 @@ struct MIDIHumanizeView: View {
     let apply: (MIDIComposition) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var settings = MIDIHumanize()
+    @StateObject private var transport = MIDITransport()
 
     private struct Row: Identifiable {
         let before: MIDINote
@@ -116,7 +117,7 @@ struct MIDIHumanizeView: View {
                 control("Length", $settings.length, limit: 240)
             }
             Divider()
-            HumanizeAudition(original: song, preview: preview, ids: ids, settings: settings)
+            MIDITransformAudition(original: song, preview: preview, ids: ids, transport: transport)
             HStack {
                 Text("Original → Preview").frame(width: 150, alignment: .leading)
                 Text("Position (ticks)").frame(width: 145)
@@ -145,8 +146,9 @@ struct MIDIHumanizeView: View {
                 Button("Reset") { settings = MIDIHumanize() }
                 Text("Variation \(settings.seed)").font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Cancel") { transport.stop(); dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Apply") {
+                    transport.stop()
                     apply(preview)
                     dismiss()
                 }
@@ -175,90 +177,6 @@ struct MIDIHumanizeView: View {
                 .tint(.cyan)
             Text("±\(amount.wrappedValue)" + (title == "Velocity" ? "" : " ticks"))
                 .monospacedDigit().frame(width: 80, alignment: .trailing)
-        }
-    }
-}
-
-private struct HumanizeAudition: View {
-    let original: MIDIComposition
-    let preview: MIDIComposition
-    let ids: Set<UUID>
-    let settings: MIDIHumanize
-    @StateObject private var transport = MIDITransport()
-    @State private var active: MIDIComposition?
-    @State private var modified = false
-    @State private var errorMessage: String?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                auditionButton("Original", usePreview: false)
-                auditionButton("Preview", usePreview: true)
-                Spacer()
-                Label("Loop Selected Notes", systemImage: "repeat")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            if let errorMessage {
-                Text(errorMessage).font(.caption).foregroundStyle(.red)
-            }
-        }
-        .onChange(of: settings) { _, _ in stop() }
-        .onDisappear { stop() }
-    }
-
-    private func auditionButton(_ title: String, usePreview: Bool) -> some View {
-        let playing = transport.isPlaying && modified == usePreview
-        return Button {
-            if playing { stop() } else { play(usePreview) }
-        } label: {
-            Label(title, systemImage: playing ? "stop.fill" : "play.fill")
-                .frame(width: 90)
-        }
-        .tint(playing ? Color.green : nil)
-        .accessibilityValue(playing ? "Playing" : "Stopped")
-        .disabled(ids.isEmpty)
-    }
-
-    private func stop() {
-        transport.stop()
-        active = nil
-        errorMessage = nil
-    }
-
-    private func play(_ usePreview: Bool) {
-        errorMessage = nil
-        guard let before = RollNotes(original, ids: ids),
-              let after = RollNotes(preview, ids: ids) else { return }
-        let selection = usePreview ? after : before
-        var song = usePreview ? preview : original
-        song.stems = []
-        song.tracks = song.tracks.compactMap { track in
-            guard let events = selection.lanes[track.id] else { return nil }
-            var part = track
-            part.accompaniment = nil
-            part.regionLayout = nil
-            part.notes = events
-            part.muted = false
-            part.solo = false
-            return part
-        }
-        song.active = 0
-        do {
-            if let active, transport.isPlaying {
-                try transport.synchronize(from: active, to: song)
-            } else {
-                // Use one cycle for both versions so a moved attack never shifts the comparison clock.
-                let beat = MIDIComposition.ticksPerBeat
-                let start = min(before.ticks.lowerBound, after.ticks.lowerBound) / beat * beat
-                let end = (max(before.ticks.upperBound, after.ticks.upperBound) + beat - 1) / beat * beat
-                try transport.play(song, cycle: start..<end)
-            }
-            active = song
-            modified = usePreview
-        } catch {
-            stop()
-            errorMessage = error.localizedDescription
         }
     }
 }

@@ -72,7 +72,6 @@ struct MIDIStrumView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var settings = MIDIStrumSettings()
     @StateObject private var transport = MIDITransport()
-    @State private var error: String?
 
     var body: some View {
         let edited = settings.strummed(song, ids: ids)
@@ -92,28 +91,16 @@ struct MIDIStrumView: View {
             Toggle("Keep original note ends", isOn: $settings.preserveEnds)
             Text("Spread and velocity change run from the first to the last note. Chords start together on one instrument track.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if let error { Text(error).foregroundStyle(.red) }
             Divider()
+            MIDITransformAudition(original: song, preview: edited, ids: ids, transport: transport)
             HStack {
-                Button("Original") { listen(song) }
-                Button("Preview") { listen(edited) }.disabled(!changed)
-                Button { transport.stop() } label: { Image(systemName: "stop.fill") }
-                    .accessibilityLabel("Stop Preview").disabled(!transport.isPlaying)
                 Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Apply") { apply(edited); dismiss() }
+                Button("Cancel") { transport.stop(); dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Apply") { transport.stop(); apply(edited); dismiss() }
                     .keyboardShortcut(.defaultAction).disabled(!changed)
             }
         }
         .padding(20).frame(width: 490)
-        .onChange(of: settings) { _, _ in transport.stop() }
-        .onDisappear { transport.stop() }
-        .task {
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(100))
-                if transport.isPlaying { transport.update() }
-            }
-        }
     }
 
     private func adjustment(_ label: String, value: Binding<Int>, range: ClosedRange<Double>, suffix: String) -> some View {
@@ -124,20 +111,6 @@ struct MIDIStrumView: View {
                 .accessibilityLabel(label)
             Text("\(value.wrappedValue)\(suffix)").monospacedDigit().frame(width: 66, alignment: .trailing)
         }
-    }
-
-    private func listen(_ source: MIDIComposition) {
-        transport.stop()
-        error = nil
-        guard var clip = RollNotes(source, ids: ids)?.excerpt(in: source) else { return }
-        clip.outputVolume = source.outputVolume
-        clip.outputEQ = source.outputEQ
-        for i in clip.tracks.indices {
-            clip.tracks[i].muted = false
-            clip.tracks[i].solo = false
-        }
-        do { try transport.play(clip) }
-        catch { self.error = error.localizedDescription }
     }
 
     private func preview(_ edited: MIDIComposition) -> some View {
@@ -180,6 +153,105 @@ struct MIDIStrumView: View {
                         .foregroundStyle(.secondary).font(.callout)
                 }
             }
+        }
+    }
+}
+
+struct MIDITransformLoop {
+    let original: MIDIComposition
+    let preview: MIDIComposition
+    let cycle: Range<Int>
+
+    init?(original: MIDIComposition, preview: MIDIComposition, ids: Set<UUID>) {
+        guard let before = RollNotes(original, ids: ids), let after = RollNotes(preview, ids: ids) else { return nil }
+        // Keep the clock and beat phase fixed even when the first attack moves.
+        let beat = MIDIComposition.ticksPerBeat
+        let start = min(before.ticks.lowerBound, after.ticks.lowerBound) / beat * beat
+        let end = (max(before.ticks.upperBound, after.ticks.upperBound) + beat - 1) / beat * beat
+        cycle = start..<end
+        self.original = Self.isolate(original, selection: before)
+        self.preview = Self.isolate(preview, selection: after)
+    }
+
+    private static func isolate(_ source: MIDIComposition, selection: RollNotes) -> MIDIComposition {
+        var song = source
+        song.stems = []
+        song.tracks = song.tracks.compactMap { track in
+            guard let events = selection.lanes[track.id] else { return nil }
+            var part = track
+            part.accompaniment = nil
+            part.regionLayout = nil
+            part.notes = events
+            part.muted = false
+            part.solo = false
+            return part
+        }
+        song.active = 0
+        return song
+    }
+}
+
+struct MIDITransformAudition: View {
+    let original: MIDIComposition
+    let preview: MIDIComposition
+    let ids: Set<UUID>
+    @ObservedObject var transport: MIDITransport
+    @State private var active: MIDIComposition?
+    @State private var modified = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                auditionButton("Original", usePreview: false)
+                auditionButton("Preview", usePreview: true)
+                Spacer()
+                Label("Loop Selected Notes", systemImage: "repeat")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if let errorMessage {
+                Text(errorMessage).font(.caption).foregroundStyle(.red)
+            }
+        }
+        .onChange(of: preview) { _, _ in stop() }
+        .onDisappear { stop() }
+    }
+
+    private func auditionButton(_ title: String, usePreview: Bool) -> some View {
+        let playing = transport.isPlaying && modified == usePreview
+        return Button {
+            if playing { stop() } else { play(usePreview) }
+        } label: {
+            Label(title, systemImage: playing ? "stop.fill" : "play.fill")
+                .frame(width: 90)
+        }
+        .tint(playing ? Color.green : nil)
+        .accessibilityValue(playing ? "Playing" : "Stopped")
+        .disabled(ids.isEmpty)
+    }
+
+    private func stop() {
+        transport.stop()
+        active = nil
+        errorMessage = nil
+    }
+
+    private func play(_ usePreview: Bool) {
+        guard let loop = MIDITransformLoop(original: original, preview: preview, ids: ids) else { return }
+        errorMessage = nil
+        let song = usePreview ? loop.preview : loop.original
+        do {
+            if let active, transport.isPlaying {
+                try transport.synchronize(from: active, to: song)
+            } else {
+                try transport.play(song, cycle: loop.cycle)
+            }
+            active = song
+            modified = usePreview
+        } catch {
+            stop()
+            errorMessage = error.localizedDescription
         }
     }
 }
