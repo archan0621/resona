@@ -2909,3 +2909,55 @@ extension MIDICompositionTests {
         XCTAssertEqual(try MIDIProject.read(MIDIProject(song).data()).composition, song)
     }
 }
+
+extension MIDICompositionTests {
+    func testVelocityLayersLimitRampToVisibleNotesAndExport() throws {
+        let a = MIDINote(pitch: 60, startTick: 0, velocity: 25)
+        let b = MIDINote(pitch: 65, startTick: 480, velocity: 95)
+        let c = MIDINote(pitch: 72, startTick: 1920, velocity: 70)
+        var song = MIDIComposition(bars: 3, notes: [a, c])
+        song.current.regionLayout = [MIDIRegion(start: 0, bars: 1), MIDIRegion(start: 1, bars: 1)]
+        song.tracks.append(MIDITrack(notes: [b], program: 24))
+        song.tracks.append(MIDITrack(notes: [MIDINote(pitch: 64, startTick: 480, velocity: 75)]))
+        let keys = Set(song.tracks.prefix(2).map { RegionKey(track: $0.id, region: $0.regions[0].id) })
+        let edit = try XCTUnwrap(MIDIVelocityEdit(song, scope: .regions(keys), selection: nil))
+        let start = VelocityPoint(tick: 0, velocity: 20)
+        edit.draw(&song, from: start, to: VelocityPoint(tick: 1920, velocity: 120), tolerance: 0, ramp: true)
+        XCTAssertEqual(song.tracks.flatMap(\.notes).map(\.velocity), [20, 70, 45, 75])
+        edit.draw(&song, from: start, to: VelocityPoint(tick: 240, velocity: 120), tolerance: 0, ramp: true)
+        XCTAssertEqual(song.tracks[1].notes[0], b)
+        edit.draw(&song, from: VelocityPoint(tick: 480, velocity: 114), to: start, tolerance: 0, ramp: false)
+        let midi = try MIDIComposition.readMIDI(song.midiData())
+        XCTAssertEqual(midi.tracks.flatMap(\.notes).map(\.velocity), [20, 70, 114, 75])
+    }
+
+    @MainActor
+    func testVelocityGroupRelativeClampEqualAndUndo() throws {
+        let a = MIDINote(pitch: 60, startTick: 0, velocity: 45)
+        let b = MIDINote(pitch: 67, startTick: 0, velocity: 105)
+        let c = MIDINote(pitch: 63, startTick: 0, velocity: 90)
+        var song = MIDIComposition(notes: [a, c])
+        song.tracks.append(MIDITrack(notes: [b], program: 24))
+        XCTAssertNil(MIDIVelocityEdit(song, scope: .project, selection: []))
+        let edit = try XCTUnwrap(MIDIVelocityEdit(song, scope: .project, selection: [a.id, b.id], anchor: a.id))
+        XCTAssertEqual(edit.range, 45...105)
+        let workspace = MIDIWorkspace(song)
+        let manager = UndoManager()
+        manager.groupsByEvent = false
+        workspace.undoManager = manager
+        manager.beginUndoGrouping()
+        workspace.editing(true)
+        edit.adjust(&workspace.composition, to: 98, equal: false)
+        XCTAssertEqual(workspace.composition.tracks.flatMap(\.notes).map(\.velocity), [98, 90, 127])
+        edit.adjust(&workspace.composition, to: 50, equal: false)
+        XCTAssertEqual(workspace.composition.tracks.flatMap(\.notes).map(\.velocity), [50, 90, 110])
+        edit.adjust(&workspace.composition, to: 0, equal: true)
+        XCTAssertEqual(workspace.composition.tracks.flatMap(\.notes).map(\.velocity), [1, 90, 1])
+        workspace.editing(false)
+        manager.endUndoGrouping()
+        manager.undo()
+        XCTAssertEqual(workspace.composition, song)
+        manager.redo()
+        XCTAssertEqual(workspace.composition.tracks[1].notes.first?.velocity, 1)
+    }
+}

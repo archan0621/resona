@@ -1,38 +1,5 @@
 import SwiftUI
 
-struct VelocityPoint: Equatable {
-    var tick: Int
-    var velocity: Int
-
-    init(tick: Int, velocity: Int) {
-        self.tick = tick
-        self.velocity = min(127, max(1, velocity))
-    }
-}
-
-extension MIDITrack {
-    mutating func drawVelocity(from start: VelocityPoint, to end: VelocityPoint,
-                               tolerance: Int, selection: Set<UUID>?) {
-        let first = min(start.tick, end.tick) - tolerance
-        let last = max(start.tick, end.tick) + tolerance
-        let delta = end.tick - start.tick
-        var changed = false
-        var result = notes
-        for i in notes.indices {
-            let note = notes[i]
-            guard (first...last).contains(note.startTick),
-                  selection?.contains(note.id) != false else { continue }
-            let progress = delta == 0 ? 1 : min(1, max(0, Double(note.startTick - start.tick) / Double(delta)))
-            let velocity = start.velocity + Int((Double(end.velocity - start.velocity) * progress).rounded())
-            if note.velocity != velocity {
-                result[i].velocity = velocity
-                changed = true
-            }
-        }
-        if changed { notes = result }
-    }
-}
-
 struct MIDIVelocityLane: View {
     @Binding var part: MIDITrack
     let selected: Set<UUID>
