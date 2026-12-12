@@ -12,6 +12,7 @@ struct MIDIRegionGroup {
         let track: UUID
         let regions: [MIDIRegion]
         let notes: [MIDINote]
+        let controls: [MIDIRegionControls]
     }
 
     let lanes: [Lane]
@@ -26,7 +27,9 @@ struct MIDIRegionGroup {
             let blocks = part.regions.filter { selection.contains(RegionKey(track: part.id, region: $0.id)) }
             guard !blocks.isEmpty else { continue }
             let notes = part.notes.filter { note in blocks.contains { $0.ticks.contains(note.startTick) } }
-            lanes.append(Lane(index: index, track: part.id, regions: blocks, notes: notes))
+            let playback = part.playbackControls
+            let controls = blocks.map { MIDIRegionControls($0, playback: playback) }
+            lanes.append(Lane(index: index, track: part.id, regions: blocks, notes: notes, controls: controls))
         }
         let blocks = lanes.flatMap(\.regions)
         guard blocks.count == selection.count, let first = blocks.map(\.startTick).min(),
@@ -60,10 +63,13 @@ struct MIDIRegionGroup {
         result.tracks = lanes.compactMap { lane in
             guard !lane.notes.isEmpty else { return nil }
             var track = song.tracks[lane.index]
+            track.controls = []
+            track.placeControls(lane.controls, delta: 0)
             track.regionLayout = lane.regions
             track.regionBars = nil
             track.notes = lane.notes
             let events = track.playbackNotes
+            track.controls = track.clippedControls(to: ticks)
             track.regionLayout = nil
             track.notes = events.compactMap { original in
                 guard let block = lane.regions.first(where: { $0.ticks.contains(original.startTick) }) else { return nil }
@@ -88,6 +94,7 @@ extension MIDIComposition {
         for lane in group.lanes {
             let ids = Set(lane.notes.map(\.id))
             var track = tracks[lane.index]
+            track.removeControls(in: lane.regions)
             track.regionLayout = track.regions.filter { !lane.regions.contains($0) }
             track.regionBars = nil
             track.notes.removeAll { ids.contains($0.id) }
@@ -118,6 +125,7 @@ extension MIDIComposition {
                 layout.append(block)
                 selection.insert(RegionKey(track: track.id, region: block.id))
             }
+            track.placeControls(lane.controls, delta: delta)
             track.regionLayout = layout.sorted { $0.startTick < $1.startTick }
             var notes = track.notes
             var ids = Set(notes.map(\.id))

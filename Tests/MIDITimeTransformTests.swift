@@ -74,3 +74,79 @@ final class MIDITimeTransformTests: XCTestCase {
         XCTAssertEqual(fast.preview(song, ids: []), .failure(.empty))
     }
 }
+
+extension MIDITimeTransformTests {
+    func testControlLoopsRestoreInitialValuesAndFlattenOnlyOneRegion() throws {
+        var song = MIDIComposition(bars: 4, notes: [
+            MIDINote(pitch: 60, startTick: 0),
+            MIDINote(pitch: 65, startTick: 3840)
+        ])
+        let first = MIDIRegion(start: 0, bars: 1)
+        let second = MIDIRegion(start: 2, bars: 1)
+        song.current.regionLayout = [first, second]
+        song.current.controls = [
+            .init(tick: 0, kind: .modulation, value: 30),
+            .init(tick: 120, kind: .bend, value: 800),
+            .init(tick: 1920, kind: .bend, value: 0),
+            .init(tick: 3960, kind: .modulation, value: 70)
+        ]
+        song.current.setLoop(first.id, until: 2100, limit: 4)
+        song.current.setLoop(second.id, until: 7680, limit: 4)
+        let playback = song.current.playbackControls
+        XCTAssertEqual(playback.filter { $0.kind == .bend }.map(\.tick), [120, 1920, 2040, 2100])
+        XCTAssertEqual(playback.filter { $0.kind == .bend }.map(\.value), [800, 0, 800, 0])
+        XCTAssertEqual(playback.filter { $0.kind == .modulation }.map(\.tick), [0, 1920, 3960, 5760, 5880])
+        XCTAssertEqual(playback.filter { $0.kind == .modulation }.map(\.value), [30, 30, 70, 30, 70])
+        song.current.makeLoopEditable(first.id)
+        XCTAssertEqual(song.current.loopedRegions.map(\.id), [second.id])
+        XCTAssertEqual(song.current.playbackControls, playback)
+        XCTAssertFalse(song.current.controls.contains { $0.tick == 5880 })
+        XCTAssertEqual(try MIDIProject.read(MIDIProject(song).data()).composition, song)
+    }
+
+    func testControlTransferChasesStateAndProtectsDestination() throws {
+        var song = MIDIComposition(bars: 4, notes: [MIDINote(pitch: 65, startTick: 1920)])
+        let source = MIDIRegion(start: 1, bars: 1)
+        song.current.regionLayout = [MIDIRegion(start: 0, bars: 1), source]
+        song.current.controls = [
+            .init(tick: 120, kind: .modulation, value: 90),
+            .init(tick: 2160, kind: .bend, value: -4096),
+            .init(tick: 3840, kind: .bend, value: 0)
+        ]
+        var target = MIDITrack(notes: [MIDINote(pitch: 72, startTick: 0)])
+        target.controls = [.init(tick: 40, kind: .bend, value: 80)]
+        song.tracks.append(target)
+        let id = try XCTUnwrap(song.transfer(source, from: 0, to: 1, atTick: 3840, copy: false))
+        XCTAssertEqual(song.tracks[0].controls, [.init(tick: 120, kind: .modulation, value: 90)])
+        XCTAssertEqual(song.current.controls, [
+            .init(tick: 40, kind: .bend, value: 80),
+            .init(tick: 3840, kind: .bend, value: 0),
+            .init(tick: 3840, kind: .modulation, value: 90),
+            .init(tick: 4080, kind: .bend, value: -4096),
+            .init(tick: 5760, kind: .bend, value: 80),
+            .init(tick: 5760, kind: .modulation, value: 0)
+        ])
+        song.current.removeRegion(id)
+        XCTAssertEqual(song.current.controls, target.controls)
+    }
+
+    func testControlGroupCopyExcerptAndDelete() throws {
+        var song = MIDIComposition(bars: 5, notes: [MIDINote(pitch: 60, startTick: 1920)])
+        let region = MIDIRegion(start: 1, bars: 1)
+        song.current.regionLayout = [region]
+        song.current.controls = [.init(tick: 1920, kind: .bend, value: 1000),
+                                 .init(tick: 2160, kind: .bend, value: 0)]
+        song.current.setLoop(region.id, until: 5760, limit: 5)
+        let key = RegionKey(track: song.current.id, region: region.id)
+        let group = try XCTUnwrap(MIDIRegionGroup(song, selection: [key]))
+        let clip = try XCTUnwrap(group.excerpt(in: song))
+        XCTAssertEqual(clip.current.controls.map(\.tick), [0, 240, 1920, 2160])
+        let copied = try XCTUnwrap(song.placeGroup(group, delta: 3840, rows: 0, copy: true))
+        XCTAssertEqual(song.current.controls.map(\.tick), [1920, 2160, 5760, 6000])
+        XCTAssertEqual(song.current.playbackControls.map(\.tick), [1920, 2160, 3840, 4080, 5760, 6000, 7680, 7920])
+        song.removeRegions(copied)
+        XCTAssertEqual(song.current.controls.map(\.tick), [1920, 2160])
+        XCTAssertNotNil(song.current.placeRegion(region.id, atTick: 0, copy: false, limit: 5))
+        XCTAssertEqual(song.current.controls.map(\.tick), [0, 240])
+    }
+}

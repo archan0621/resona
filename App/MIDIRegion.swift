@@ -148,6 +148,9 @@ extension MIDITrack {
         }
         guard shifted.allSatisfy({ $0.startTick + $0.durationTicks <= limit * MIDIComposition.ticksPerBar })
         else { return nil }
+        let expression = MIDIRegionControls(original, playback: playbackControls)
+        if !copy { removeControls(in: [original]) }
+        placeControls([expression], delta: delta)
         let kept = copy ? notes : notes.filter { !original.ticks.contains($0.startTick) }
         regionLayout = (layout + [target]).sorted { $0.startTick < $1.startTick }
         notes = (kept + shifted).sorted { $0.startTick < $1.startTick }
@@ -169,7 +172,9 @@ extension MIDITrack {
         }
         let last = notes.filter { region.ticks.contains($0.startTick) }
             .map { $0.startTick + $0.durationTicks }.max() ?? 0
-        layout[index].durationTicks = min(next - region.startTick, max(1, last - region.startTick, durationTicks))
+        let controlEnd = controls.last { region.ticks.contains($0.tick) }.map { $0.tick + 1 } ?? 0
+        layout[index].durationTicks = min(next - region.startTick, max(1, max(controlEnd, last) - region.startTick, durationTicks))
+        moveControlResets(at: region.endTick, to: layout[index].endTick)
         regionLayout = layout
     }
 
@@ -180,7 +185,8 @@ extension MIDITrack {
         guard region.loopPeriod == nil else { return }
         let previous = index > 0 ? layout[index - 1].endTick : 0
         let first = notes.lazy.map(\.startTick).filter { region.ticks.contains($0) }.min() ?? region.endTick - 1
-        let start = max(previous, min(first, tick))
+        let controlStart = controls.first { region.ticks.contains($0.tick) }?.tick ?? first
+        let start = max(previous, min(first, controlStart, tick))
         layout[index].startTick = start
         layout[index].durationTicks = region.endTick - start
         regionLayout = layout
@@ -190,6 +196,7 @@ extension MIDITrack {
         var layout = regions
         guard let index = layout.firstIndex(where: { $0.id == id }) else { return }
         let removed = layout.remove(at: index)
+        removeControls(in: [removed])
         notes.removeAll { removed.ticks.contains($0.startTick) }
         regionLayout = layout
         regionBars = nil
@@ -211,6 +218,8 @@ extension MIDITrack {
         let right = MIDIRegion(startTick: split, durationTicks: layout[index].endTick - split)
         layout[index].durationTicks = split - layout[index].startTick
         layout.insert(right, at: index + 1)
+        let chased = clippedControls(to: split..<(split + 1))
+        controls += chased.map { MIDIControlPoint(tick: split, kind: $0.kind, value: $0.value) }
         var updated = notes
         for i in notes.indices {
             let note = notes[i]
@@ -263,6 +272,8 @@ extension MIDIComposition {
         if copy { block.id = UUID() }
         block.startTick = start
         layout.append(block)
+        let expression = MIDIRegionControls(region, playback: tracks[source].playbackControls)
+        target.placeControls([expression], delta: start - region.startTick)
         target.regionLayout = layout.sorted { $0.startTick < $1.startTick }
         let shifted = tracks[source].notes.compactMap { note -> MIDINote? in
             guard region.ticks.contains(note.startTick) else { return nil }
@@ -280,7 +291,7 @@ extension MIDIComposition {
 }
 
 extension MIDITrack {
-    var isPlaceholder: Bool { notes.isEmpty && regionLayout == nil && regionBars == nil }
+    var isPlaceholder: Bool { notes.isEmpty && controls.isEmpty && regionLayout == nil && regionBars == nil }
 }
 
 extension MIDITrack {
@@ -294,5 +305,83 @@ extension MIDITrack {
         let range = first == last ? anchor..<(anchor + step) : min(first, last)..<max(first, last)
         let clipped = range.clamped(to: region.ticks)
         return clipped.isEmpty ? nil : (region.id, clipped)
+    }
+}
+
+/// Only source events travel with a linked region. Chase the start and remember
+/// the last audible pass so a paste can restore the destination's controller state.
+struct MIDIRegionControls {
+    let region: MIDIRegion
+    let points: [MIDIControlPoint]
+    let ending: [MIDIControlPoint.Kind: Int]
+
+    init(_ region: MIDIRegion, playback: [MIDIControlPoint]) {
+        self.region = region
+        points = MIDIControlPoint.clip(playback, to: region.startTick..<region.sourceEnd)
+        ending = MIDIControlPoint.state(playback, before: region.endTick)
+    }
+}
+
+extension MIDIControlPoint {
+    static func state(_ points: [Self], before tick: Int) -> [Kind: Int] {
+        var state = [Kind: Int]()
+        for point in points.reversed() where point.tick < tick && state[point.kind] == nil {
+            state[point.kind] = point.value
+            if state.count == Kind.allCases.count { break }
+        }
+        return state
+    }
+}
+
+extension MIDITrack {
+    mutating func moveControlResets(at oldTick: Int, to newTick: Int) {
+        guard oldTick != newTick, !controls.isEmpty, !regions.contains(where: { $0.startTick == oldTick }) else { return }
+        guard let block = regions.first(where: { $0.endTick == oldTick }) else { return }
+        let initial = MIDIControlPoint.state(playbackControls, before: block.startTick)
+        let existing = Set(controls.filter { $0.tick == newTick }.map(\.kind))
+        controls = controls.compactMap { point in
+            guard point.tick == oldTick, point.value == 0 || point.value == initial[point.kind] else { return point }
+            return existing.contains(point.kind) ? nil : MIDIControlPoint(tick: newTick, kind: point.kind, value: point.value)
+        }
+    }
+
+    mutating func removeControls(in blocks: [MIDIRegion]) {
+        guard !controls.isEmpty else { return }
+        let starts = Set(regions.map(\.startTick))
+        let playback = playbackControls
+        let initial = Dictionary(uniqueKeysWithValues: blocks.filter { !starts.contains($0.endTick) }.map {
+            ($0.endTick, MIDIControlPoint.state(playback, before: $0.startTick))
+        })
+        controls.removeAll { point in
+            if let state = initial[point.tick], point.value == 0 || point.value == state[point.kind] { return true }
+            return blocks.contains { $0.ticks.contains(point.tick) }
+        }
+    }
+
+    mutating func placeControls(_ slices: [MIDIRegionControls], delta: Int) {
+        guard !controls.isEmpty || slices.contains(where: { !$0.points.isEmpty }) else { return }
+        let destination = playbackControls
+        var result = controls
+        var prior: MIDIRegionControls?
+        for slice in slices {
+            let start = slice.region.startTick + delta
+            let end = slice.region.endTick + delta
+            let previous = prior?.region.endTick == slice.region.startTick
+                ? prior?.ending ?? [:] : MIDIControlPoint.state(destination, before: start)
+            prior = slice
+            let restore = MIDIControlPoint.state(destination, before: end)
+            result.removeAll { (start..<end).contains($0.tick) }
+            for kind in MIDIControlPoint.Kind.allCases {
+                if previous[kind, default: 0] != 0 && !slice.points.contains(where: { $0.kind == kind && $0.tick == 0 }) {
+                    result.append(MIDIControlPoint(tick: start, kind: kind, value: 0))
+                }
+                let value = restore[kind, default: 0]
+                if slice.ending[kind, default: 0] != value && !destination.contains(where: { $0.tick == end && $0.kind == kind }) {
+                    result.append(MIDIControlPoint(tick: end, kind: kind, value: value))
+                }
+            }
+            result += slice.points.map { MIDIControlPoint(tick: start + $0.tick, kind: $0.kind, value: $0.value) }
+        }
+        controls = result
     }
 }
