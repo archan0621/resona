@@ -102,6 +102,9 @@
 		774359BA6F2A9589E6162C1C /* PresetFit.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 1D031976069720B87ECD64E4 /* PresetFit.cpp */; };
 		8474EBFA178466C50FBA6222 /* juce_audio_basics.mm in Sources */ = {isa = PBXBuildFile; fileRef = 161E1C53619B3D8021F615AA /* juce_audio_basics.mm */; settings = {COMPILER_FLAGS = "-fno-objc-arc"; }; };
 		88C1BDC8A098E59FC21B435C /* AutoMasterView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56016A73CB9027C6F493520A /* AutoMasterView.swift */; };
+		DE9BF50F81DC46A3985510E5 /* MasterSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = 825F98E592D04439A79A3A1F /* MasterSource.swift */; };
+		2AAF11F21F114003B6486E3E /* MasterComparison.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7158507D58E04B4E92482F8C /* MasterComparison.swift */; };
+		524DB4EF978D4F078E3AEBDA /* MasterWaveform.swift in Sources */ = {isa = PBXBuildFile; fileRef = 748C8F4B64574DAB8F3D28C3 /* MasterWaveform.swift */; };
 		9A6C2F1F25AF3877A6B06FE3 /* LevelMatching.cpp in Sources */ = {isa = PBXBuildFile; fileRef = CFCF78A6EB9D1D12C3DD62E2 /* LevelMatching.cpp */; };
 		B048A3A9A7695F8ADD231141 /* FactoryMasteringTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C88A6D745F475574F3AF13B8 /* FactoryMasteringTests.swift */; };
 		B538C5708FB778EFECCC4549 /* MasteringPreset.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8D00353F803120EA63BE4CD /* MasteringPreset.swift */; };
@@ -141,6 +144,9 @@
 		4ACD1D8692AC8D631068D5D2 /* AuditionMixTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AuditionMixTests.swift; sourceTree = "<group>"; };
 		50233D6185E664347394CD7B /* ComparisonResult.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ComparisonResult.swift; sourceTree = "<group>"; };
 		56016A73CB9027C6F493520A /* AutoMasterView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AutoMasterView.swift; sourceTree = "<group>"; };
+		825F98E592D04439A79A3A1F /* MasterSource.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MasterSource.swift; sourceTree = "<group>"; };
+		7158507D58E04B4E92482F8C /* MasterComparison.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MasterComparison.swift; sourceTree = "<group>"; };
+		748C8F4B64574DAB8F3D28C3 /* MasterWaveform.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MasterWaveform.swift; sourceTree = "<group>"; };
 		6E06AB6C173DDAB8B5688770 /* Alignment.cpp */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.cpp.cpp; path = Alignment.cpp; sourceTree = "<group>"; };
 		6FEFF0FE548ADFA6824E162C /* Comparison.cpp */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.cpp.cpp; path = Comparison.cpp; sourceTree = "<group>"; };
 		71470ED74E7B2C400A0692F3 /* PresetFit.hpp */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.cpp.h; path = PresetFit.hpp; sourceTree = "<group>"; };
@@ -335,6 +341,9 @@
 				E8D00353F803120EA63BE4CD /* MasteringPreset.swift */,
 				990179803307DAC28D7EC1C6 /* MasteringView.swift */,
 				56016A73CB9027C6F493520A /* AutoMasterView.swift */,
+				825F98E592D04439A79A3A1F /* MasterSource.swift */,
+				7158507D58E04B4E92482F8C /* MasterComparison.swift */,
+				748C8F4B64574DAB8F3D28C3 /* MasterWaveform.swift */,
 				7A436955F1A13D14507F8FB3 /* AuditionTransport.swift */,
 				97710617BDAC4C5085DFF6AE /* FactorySession.swift */,
 			);
@@ -624,6 +633,9 @@
 				774359BA6F2A9589E6162C1C /* PresetFit.cpp in Sources */,
 				9A6C2F1F25AF3877A6B06FE3 /* LevelMatching.cpp in Sources */,
 				88C1BDC8A098E59FC21B435C /* AutoMasterView.swift in Sources */,
+				DE9BF50F81DC46A3985510E5 /* MasterSource.swift in Sources */,
+				2AAF11F21F114003B6486E3E /* MasterComparison.swift in Sources */,
+				524DB4EF978D4F078E3AEBDA /* MasterWaveform.swift in Sources */,
 				663222EBC3B8891A2E595692 /* AuditionTransport.swift in Sources */,
 				5C8D966E824ECCA838C1687F /* FactorySession.swift in Sources */,
 				3F504828FC2F755D53E771A9 /* FactoryMastering.cpp in Sources */,

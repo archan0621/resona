@@ -73,3 +73,56 @@ final class MasteringTests: XCTestCase {
         return url
     }
 }
+
+extension MasteringTests {
+    func testBlindComparisonKeepsOutputUntilRevealAndMatchesBothOrders() {
+        let levels: [FactoryPreset: Double] = [.warm: -10, .snap: -14, .balance: -16, .switchTest: -45]
+        for reverse in [false, true] {
+            var mix = MasterComparison()
+            mix.matchLoudness = false
+            mix.choose(.warm)
+            mix.setReference(.preset(.snap))
+            mix.startBlind(reverse: reverse)
+            XCTAssertEqual(mix.listening, .preset(reverse ? .warm : .snap))
+            mix.choose(.dense)
+            mix.original()
+            XCTAssertEqual(mix.master, .warm)
+            for useB in [false, true] {
+                mix.listenToB(useB)
+                let warm = useB != reverse
+                XCTAssertEqual(mix.listening, .preset(warm ? .warm : .snap))
+                let gain = Double(mix.level(original: -12, loudness: levels))
+                XCTAssertEqual(20 * log10(gain) + (warm ? -10 : -14), -16, accuracy: 0.0001)
+            }
+            mix.reveal()
+            XCTAssertEqual(mix.master, reverse ? .snap : .warm)
+            XCTAssertTrue(mix.revealed?.b == mix.listening)
+            XCTAssertNil(mix.blind)
+            XCTAssertEqual(mix.level(original: -12, loudness: levels), 1)
+        }
+    }
+
+    func testOriginalAndDiagnosticAuditionNeverReplaceTheExportPreset() {
+        var mix = MasterComparison()
+        mix.choose(.open)
+        mix.choose(.switchTest)
+        XCTAssertEqual(mix.master, .open)
+        mix.setReference(.preset(.switchTest))
+        XCTAssertEqual(mix.reference, .original)
+        mix.original()
+        mix.startBlind(reverse: false)
+        mix.reveal()
+        XCTAssertEqual(mix.master, .open)
+        XCTAssertEqual(mix.listening, .original)
+        mix.dismissReveal()
+        XCTAssertNil(mix.revealed)
+        XCTAssertEqual(mix.listening, .original)
+        mix.listenToB(true)
+        XCTAssertEqual(mix.listening, .preset(.open))
+        XCTAssertEqual(mix.level(original: -19, loudness: [.open: -11]), 0.398107, accuracy: 0.00001)
+        mix.setReference(.preset(.dense))
+        mix.choose(.dense)
+        XCTAssertEqual(mix.reference, .preset(.open))
+        XCTAssertNil(mix.revealed)
+    }
+}
