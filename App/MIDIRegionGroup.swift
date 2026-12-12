@@ -13,11 +13,13 @@ struct MIDIRegionGroup {
         let regions: [MIDIRegion]
         let notes: [MIDINote]
         let controls: [MIDIRegionControls]
+        let hasMIDIContent: Bool
     }
 
     let lanes: [Lane]
     let ticks: Range<Int>
     var firstTrack: Int { lanes[0].index }
+    var hasMIDIContent: Bool { lanes.contains(where: \.hasMIDIContent) }
 
     init?(_ song: MIDIComposition, selection: Set<RegionKey>) {
         guard !selection.isEmpty else { return nil }
@@ -29,7 +31,12 @@ struct MIDIRegionGroup {
             let notes = part.notes.filter { note in blocks.contains { $0.ticks.contains(note.startTick) } }
             let playback = part.playbackControls
             let controls = blocks.map { MIDIRegionControls($0, playback: playback) }
-            lanes.append(Lane(index: index, track: part.id, regions: blocks, notes: notes, controls: controls))
+            // A chased value alone does not turn an empty region into an exportable performance.
+            let hasContent = !notes.isEmpty || part.controls.contains { point in
+                blocks.contains { $0.ticks.contains(point.tick) }
+            }
+            lanes.append(Lane(index: index, track: part.id, regions: blocks, notes: notes,
+                              controls: controls, hasMIDIContent: hasContent))
         }
         let blocks = lanes.flatMap(\.regions)
         guard blocks.count == selection.count, let first = blocks.map(\.startTick).min(),
@@ -61,7 +68,7 @@ struct MIDIRegionGroup {
         var result = MIDIComposition(bpm: song.bpm, bars: (ticks.count + MIDIComposition.ticksPerBar - 1) / MIDIComposition.ticksPerBar)
         result.keyChanges = song.keys(in: ticks)
         result.tracks = lanes.compactMap { lane in
-            guard !lane.notes.isEmpty else { return nil }
+            guard lane.hasMIDIContent else { return nil }
             var track = song.tracks[lane.index]
             track.controls = []
             track.placeControls(lane.controls, delta: 0)

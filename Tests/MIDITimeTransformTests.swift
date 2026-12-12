@@ -221,3 +221,36 @@ extension MIDITimeTransformTests {
         XCTAssertEqual(midi.current.controls, clip.current.controls)
     }
 }
+
+extension MIDITimeTransformTests {
+    func testControllerOnlyRegionGroupExportsExplicitEventsAndRejectsInheritedStateAlone() throws {
+        let blocks = (0...2).map { MIDIRegion(start: $0, bars: 1) }
+        var song = MIDIComposition(bars: 3)
+        song.current.regionLayout = blocks
+        song.current.sourceChannel = 7
+        song.current.controls = [
+            .init(tick: 480, kind: .bend, value: 2048),
+            .init(tick: 2040, kind: .modulation, value: 96),
+            .init(tick: 2880, kind: .bend, value: 0)
+        ]
+        let empty = try XCTUnwrap(MIDIRegionGroup(song, selection: [
+            RegionKey(track: song.current.id, region: blocks[2].id)
+        ]))
+        XCTAssertFalse(empty.hasMIDIContent)
+        XCTAssertNil(empty.excerpt(in: song))
+
+        let selected = try XCTUnwrap(MIDIRegionGroup(song, selection: [
+            RegionKey(track: song.current.id, region: blocks[1].id)
+        ]))
+        XCTAssertTrue(selected.hasMIDIContent)
+        let clip = try XCTUnwrap(selected.excerpt(in: song))
+        XCTAssertTrue(clip.notes.isEmpty)
+        XCTAssertEqual(clip.current.sourceChannel, 7)
+        XCTAssertEqual(clip.current.controls, [
+            .init(tick: 0, kind: .bend, value: 2048),
+            .init(tick: 120, kind: .modulation, value: 96),
+            .init(tick: 960, kind: .bend, value: 0)
+        ])
+        XCTAssertEqual(try MIDIProject.read(MIDIProject(clip).data()).composition, clip)
+    }
+}
