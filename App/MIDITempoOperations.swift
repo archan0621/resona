@@ -68,16 +68,6 @@ extension MIDIComposition {
         return commitTempo(next)
     }
 
-    private func tempoIndex(after tick: Int) -> Int {
-        var low = 0
-        var high = tempoEvents.count
-        while low < high {
-            let mid = (low + high) / 2
-            if tempoEvents[mid].tick <= tick { low = mid + 1 } else { high = mid }
-        }
-        return low
-    }
-
     /// Curves are monotone between authored points. Checking their endpoints
     /// also covers a range contained in a single sample of a much longer ramp.
     private func constantTempo(in range: Range<Int>) -> Int? {

@@ -137,10 +137,19 @@ struct MIDIComposition: Codable, Equatable, Sendable {
     static let gridTicks = 120
     var bpm: Int {
         didSet {
-            if bpm != oldValue, tempoEvents.first?.tick == 0 { tempoEvents.removeFirst() }
+            guard bpm != oldValue else { return }
+            if tempoEvents.first?.tick == 0 { tempoEvents.removeFirst() }
+            else { tempoMap = MIDITempoMap(bpm: bpm, events: tempoEvents) }
         }
     }
-    var tempoEvents: [MIDITempoPoint] = []
+    var tempoEvents: [MIDITempoPoint] = [] {
+        didSet { tempoMap = MIDITempoMap(bpm: bpm, events: tempoEvents) }
+    }
+    // Compiling a curve may create thousands of steps. Reuse the value across playhead redraws.
+    private(set) var tempoMap: MIDITempoMap
+    private enum CodingKeys: CodingKey {
+        case bpm, tempoEvents, bars, meter, tracks, active, stems, outputVolume, outputEQ, chords, keyChanges
+    }
     var bars: Int
     private(set) var meter: MIDIMeter
     var endTick: Int { bars * meter.barTicks }
@@ -170,6 +179,7 @@ struct MIDIComposition: Codable, Equatable, Sendable {
     init(bpm: Int = 120, bars: Int = 16, notes: [MIDINote] = [], meter: MIDIMeter = .common) {
         self.meter = meter
         self.bpm = bpm
+        tempoMap = MIDITempoMap(bpm: bpm, events: [])
         self.bars = bars
         tracks = [MIDITrack(notes: notes, gridMeter: meter == .common ? nil : meter)]
     }
@@ -191,6 +201,7 @@ struct MIDIComposition: Codable, Equatable, Sendable {
               KeyChange.valid(keyChanges, limit: bars * meter.barTicks) else {
             throw MIDIProject.Failure.invalid
         }
+        tempoMap = MIDITempoMap(bpm: bpm, events: tempoEvents)
         if let saved = try data.decodeIfPresent([MIDITrack].self, forKey: .tracks), !saved.isEmpty {
             tracks = saved
             active = min(saved.count - 1, max(0, try data.decodeIfPresent(Int.self, forKey: .active) ?? 0))
@@ -275,7 +286,7 @@ struct MIDIComposition: Codable, Equatable, Sendable {
         data.append(bigEndian: 6, bytes: 4)
         let end = endTick ?? self.endTick
         let changes = keyChanges.filter { $0.tick < end }
-        let tempos = tempoEvents.filter { $0.tick > 0 && $0.tick < end }
+        let tempos = tempoMap.changes(in: 0..<max(0, end))
         let conductor = output.count > 1 || !tempos.isEmpty || changes.contains { $0.tick > 0 }
         data.append(bigEndian: conductor ? 1 : 0, bytes: 2)
         data.append(bigEndian: conductor ? output.count + 1 : 1, bytes: 2)
