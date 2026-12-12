@@ -1179,9 +1179,10 @@ extension MIDICompositionTests {
         changed.stems[0].pan = -0.2
         try transport.synchronize(from: song, to: changed)
         XCTAssertTrue(transport.isPlaying)
+        let mixed = changed
         changed.stems[0].regions[0].startTick += 120
-        try transport.synchronize(from: song, to: changed)
-        XCTAssertFalse(transport.isPlaying)
+        try transport.synchronize(from: mixed, to: changed)
+        XCTAssertTrue(transport.isPlaying)
     }
 }
 
@@ -2208,5 +2209,48 @@ extension MIDICompositionTests {
         XCTAssertNil(taps.tap(at: 6))
         XCTAssertNil(taps.tap(at: 6.75))
         XCTAssertEqual(taps.tap(at: 7.5), 80)
+    }
+
+    @MainActor
+    func testLiveAudioEditsMoveOneStemOutOfCycleAndBackWithoutStoppingTheOther() async throws {
+        let url = try writeStem(rate: 48000)
+        defer { try? FileManager.default.removeItem(at: url) }
+        var song = MIDIComposition(bpm: 120, bars: 4)
+        try song.addStems([AudioStem.read(url, at: 0), AudioStem.read(url, at: 0)])
+        let first = song.stems[0].id
+        let second = song.stems[1].id
+        let transport = MIDITransport()
+        try transport.play(song, cycle: 0..<480)
+        defer { transport.stop() }
+        let levels = transport.levels
+        func sample(_ count: Int) async throws -> Float {
+            for _ in 0..<count {
+                try await Task.sleep(for: .milliseconds(50))
+                transport.update()
+                XCTAssertTrue(transport.isPlaying)
+                XCTAssertTrue(transport.levels === levels)
+            }
+            XCTAssertGreaterThan(levels.tracks[second]?.left ?? 0, 0.1)
+            return levels.tracks[first]?.left ?? 0
+        }
+        let initial = try await sample(6)
+        XCTAssertGreaterThan(initial, 0.1)
+        let original = song
+        song.stems[0].regions[0].startTick = 960
+        try transport.synchronize(from: original, to: song)
+        let moved = try await sample(24)
+        XCTAssertLessThan(moved, 0.02)
+        var trimmed = original
+        trimmed.stems[0].regions[0].endFrame = 12000
+        try transport.synchronize(from: song, to: trimmed)
+        let back = try await sample(12)
+        XCTAssertGreaterThan(back, 0.1)
+        for i in 1...10 {
+            let old = trimmed
+            trimmed.stems[0].regions[0].startTick = i * 12
+            try transport.synchronize(from: old, to: trimmed)
+        }
+        let shifted = try await sample(12)
+        XCTAssertGreaterThan(shifted, 0.1)
     }
 }

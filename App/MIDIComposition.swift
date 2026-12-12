@@ -396,7 +396,7 @@ final class MIDITransport: ObservableObject {
             return
         }
         guard old.stems.count == song.stems.count,
-              zip(old.stems, song.stems).allSatisfy({ $0.matchesTimeline($1) }),
+              zip(old.stems, song.stems).allSatisfy({ $0.id == $1.id && $0.bookmark == $1.bookmark }),
               var window, let sequencer, let engine, song.tracks.count == musicTracks.count,
               song.tracks.allSatisfy({ musicTracks[$0.id] != nil }) else {
             let current = tick(bpm: old.bpm)
@@ -444,20 +444,11 @@ final class MIDITransport: ObservableObject {
         }
         let previous = Dictionary(uniqueKeysWithValues: old.tracks.map { ($0.id, $0) })
         do {
-            if retime && !song.stems.isEmpty {
-                let origin = window.range.lowerBound - window.padding
-                let cycle = window.looping ? window.range : nil
-                let phase = max(0, sequencer.currentPositionInBeats * Double(MIDIComposition.ticksPerBeat))
-                let elapsed = cycle.map { phase.truncatingRemainder(dividingBy: Double($0.count)) } ?? phase
-                let next = try StemPlayer.attach(to: engine, song: song, origin: origin, cycle: cycle,
-                                                 levels: levels, elapsedTicks: elapsed)
-                let at = AVAudioTime(hostTime: mach_absolute_time())
-                for player in players {
-                    player.node.stop()
-                    engine.detach(player.node)
-                }
-                players = next
-                for player in next { player.node.play(at: at) }
+            let affected = Set(zip(old.stems, song.stems).compactMap { before, after in
+                retime || !before.matchesTimeline(after) ? after.id : nil
+            })
+            if !affected.isEmpty {
+                try refreshAudio(affected, song: song, window: window, sequencer: sequencer, engine: engine)
             }
             for after in song.tracks {
                 guard let before = previous[after.id], let sampler = instruments[after.id],
@@ -479,6 +470,27 @@ final class MIDITransport: ObservableObject {
         engine.mainMixerNode.outputVolume = song.outputVolume
         Self.mix(song, instruments: instruments)
         StemPlayer.mix(players, song: song)
+    }
+
+    private func refreshAudio(_ ids: Set<UUID>, song: MIDIComposition, window: PlaybackWindow,
+                              sequencer: AVAudioSequencer, engine: AVAudioEngine) throws {
+        let origin = window.range.lowerBound - window.padding
+        let cycle = window.looping ? window.range : nil
+        let phase = max(0, sequencer.currentPositionInBeats * Double(MIDIComposition.ticksPerBeat))
+        let elapsed = cycle.map { phase.truncatingRemainder(dividingBy: Double($0.count)) } ?? phase
+        var selected = song
+        selected.stems.removeAll { !ids.contains($0.id) }
+        let next = try StemPlayer.attach(to: engine, song: selected, origin: origin, cycle: cycle,
+                                         levels: levels, elapsedTicks: elapsed)
+        for player in players where ids.contains(player.id) {
+            player.node.stop()
+            engine.detach(player.node)
+        }
+        players.removeAll { ids.contains($0.id) }
+        players.append(contentsOf: next)
+        StemPlayer.mix(next, song: song)
+        let at = AVAudioTime(hostTime: mach_absolute_time())
+        for player in next { player.node.play(at: at) }
     }
 
     /// Start newly held notes on a separate channel so the previous sequence's pending
