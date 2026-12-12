@@ -183,28 +183,80 @@ struct MIDIStepInput {
 
 extension MIDIComposition {
     /// Commit the entire voicing or leave the song unchanged. An empty step is a rest.
-    mutating func insertStep(_ velocities: [Int: Int], at tick: Int, length: Int) -> Set<UUID>? {
+    mutating func insertStep(_ velocities: [Int: Int], at tick: Int, length: Int,
+                             duration: Int? = nil) -> Set<UUID>? {
         let unit = Self.ticksPerBar
-        guard (1...unit).contains(length), (0...(unit * 1024 - length)).contains(tick),
+        let sounding = duration ?? length
+        guard (1...(unit * 3 / 2)).contains(length), (1...length).contains(sounding),
+              (0...(unit * 1024 - length)).contains(tick),
               velocities.allSatisfy({ (0...127).contains($0.key) && (1...127).contains($0.value) }) else { return nil }
-        let end = tick + length
-        if !velocities.isEmpty {
-            var track = current
-            for block in track.loopedRegions where (block.sourceEnd..<block.endTick).overlaps(tick..<end) {
-                track.makeLoopEditable(block.id)
-            }
-            guard !track.notes.contains(where: { note in
-                velocities[note.pitch] != nil && note.startTick < end && tick < note.startTick + note.durationTicks
-            }) else { return nil }
-            let added = velocities.sorted { $0.key < $1.key }.map {
-                MIDINote(pitch: $0.key, startTick: tick, durationTicks: length, velocity: $0.value)
-            }
-            track.notes = (track.notes + added).sorted { $0.startTick < $1.startTick }
-            current = track
-            bars = max(bars, min(1024, end / unit + 1))
-            return Set(added.map(\.id))
+        let next = tick + length
+        guard !velocities.isEmpty else {
+            bars = max(bars, min(1024, next / unit + 1))
+            return []
         }
+        var track = current
+        let end = tick + sounding
+        guard track.canWriteStep(from: tick, to: end) else { return nil }
+        track.prepareStep(in: tick..<end)
+        guard !track.notes.contains(where: { note in
+            velocities[note.pitch] != nil && note.startTick < end && tick < note.startTick + note.durationTicks
+        }) else { return nil }
+        let added = velocities.sorted { $0.key < $1.key }.map {
+            MIDINote(pitch: $0.key, startTick: tick, durationTicks: sounding, velocity: $0.value)
+        }
+        track.notes = (track.notes + added).sorted { $0.startTick < $1.startTick }
+        current = track
+        bars = max(bars, min(1024, next / unit + 1))
+        return Set(added.map(\.id))
+    }
+
+    /// A selected gated step can bridge its release gap. Without selection,
+    /// only attacks ending exactly at the cursor qualify.
+    mutating func tieStep(at tick: Int, length: Int, previousIDs: Set<UUID> = []) -> Set<UUID>? {
+        let unit = Self.ticksPerBar
+        guard (1...(unit * 3 / 2)).contains(length), (1...(unit * 1024 - length)).contains(tick) else { return nil }
+        let end = tick + length
+        var track = current
+        track.prepareStep(in: (tick - 1)..<end)
+        let targets = track.notes.filter { note in
+            guard previousIDs.isEmpty || previousIDs.contains(note.id) else { return false }
+            let distance = tick - note.startTick
+            return note.durationTicks == distance || (!previousIDs.isEmpty &&
+                MIDIStepRhythm.isGatedStep(advance: distance, duration: note.durationTicks))
+        }
+        let ids = Set(targets.map(\.id))
+        guard !targets.isEmpty, previousIDs.isEmpty || ids == previousIDs,
+              targets.allSatisfy({ track.canWriteStep(from: $0.startTick, to: end) }) else { return nil }
+        var releases = [Int: Int]()
+        for note in targets {
+            guard releases[note.pitch] == nil else { return nil }
+            releases[note.pitch] = note.startTick + note.durationTicks
+        }
+        for note in track.notes where !ids.contains(note.id) && note.startTick < end {
+            if let release = releases[note.pitch], note.startTick + note.durationTicks > release { return nil }
+        }
+        var events = track.notes
+        for i in events.indices where ids.contains(events[i].id) {
+            events[i].durationTicks = end - events[i].startTick
+        }
+        track.notes = events
+        current = track
         bars = max(bars, min(1024, end / unit + 1))
-        return []
+        return ids
+    }
+}
+
+private extension MIDITrack {
+    func canWriteStep(from start: Int, to end: Int) -> Bool {
+        guard let layout = regionLayout else { return true }
+        if let block = layout.first(where: { $0.ticks.contains(start) }) { return end <= block.endTick }
+        return !layout.contains { $0.ticks.overlaps(start..<end) }
+    }
+
+    mutating func prepareStep(in range: Range<Int>) {
+        for block in loopedRegions where (block.sourceEnd..<block.endTick).overlaps(range) {
+            makeLoopEditable(block.id)
+        }
     }
 }
