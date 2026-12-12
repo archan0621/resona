@@ -1006,3 +1006,76 @@ extension MIDICompositionTests {
         XCTAssertEqual(try MIDIProject.read(MIDIProject(song).data()).composition, song)
     }
 }
+
+extension MIDICompositionTests {
+    @MainActor
+    func testLinkedLoopFollowsSourceAndClipsPlaybackSeekAndExport() throws {
+        var song = MIDIComposition(bars: 4, notes: [
+            MIDINote(pitch: 55, startTick: 120, durationTicks: 300, velocity: 81)
+        ])
+        let source = MIDIRegion(startTick: 0, durationTicks: 480)
+        song.current.regionLayout = [source]
+        song.current.setLoop(source.id, until: 1230, limit: song.bars)
+        song.notes[0].pitch = 67
+        let events = song.current.playbackNotes
+        XCTAssertEqual(song.notes.count, 1)
+        XCTAssertEqual(events.map(\.pitch), [67, 67, 67])
+        XCTAssertEqual(events.map(\.startTick), [120, 600, 1080])
+        XCTAssertEqual(events.map(\.durationTicks), [300, 300, 150])
+        XCTAssertEqual(try MIDIProject.read(MIDIProject(song).data()).composition, song)
+        let imported = try MIDIComposition.readMIDI(song.midiData())
+        XCTAssertEqual(imported.notes.map(\.startTick), [120, 600, 1080])
+        XCTAssertEqual(imported.notes.map(\.durationTicks), [300, 300, 150])
+        let (engine, sequencer, _) = try MIDITransport.makeGraph(song, start: 720)
+        defer { engine.stop() }
+        var starts: [Int] = []
+        var lengths: [Int] = []
+        sequencer.tracks[0].enumerateEvents(in: AVMakeBeatRange(0, 16)) { event, time, _ in
+            guard let note = event as? AVMIDINoteEvent else { return }
+            starts.append(Int((time.pointee * 480).rounded()))
+            lengths.append(Int((note.duration * 480).rounded()))
+        }
+        XCTAssertEqual(starts, [0, 360])
+        XCTAssertEqual(lengths, [180, 150])
+        let key = RegionKey(track: song.current.id, region: source.id)
+        let group = try XCTUnwrap(MIDIRegionGroup(song, selection: [key]))
+        let excerpt = try XCTUnwrap(group.excerpt(in: song))
+        XCTAssertEqual(excerpt.notes.map(\.startTick), [120, 600, 1080])
+        _ = try MIDIProject(excerpt).data()
+        song.toggleLoops([key])
+        XCTAssertEqual(song.current.regions, [source])
+        XCTAssertEqual(song.current.playbackNotes, song.notes)
+    }
+
+    func testLoopStopsAtNextRegionAndMaterializesOnSplitOrOverdub() throws {
+        let region = MIDIRegion(startTick: 120, durationTicks: 480)
+        let next = MIDIRegion(startTick: 1560, durationTicks: 240)
+        var track = MIDITrack(notes: [MIDINote(pitch: 61, startTick: 180, durationTicks: 120)],
+                              regionLayout: [region, next])
+        track.setLoop(region.id, until: 9999, limit: 4)
+        XCTAssertEqual(track.regions.first?.endTick, 1560)
+        XCTAssertEqual(track.loopNotes().map(\.startTick), [660, 1140])
+        var split = track
+        XCTAssertNotNil(split.splitRegion(atTick: 720))
+        XCTAssertEqual(split.notes.map(\.startTick), [180, 660, 720, 1140])
+        XCTAssertEqual(split.notes.map(\.durationTicks), [120, 60, 60, 120])
+        XCTAssertTrue(split.loopedRegions.isEmpty)
+        track.notes.append(MIDINote(pitch: 72, startTick: 1100, durationTicks: 120))
+        XCTAssertTrue(track.loopedRegions.isEmpty)
+        XCTAssertEqual(track.notes.map(\.startTick), [180, 660, 1100, 1140])
+        XCTAssertEqual(Set(track.notes.map(\.id)).count, 4)
+    }
+
+    func testTimeCutInsideLoopPreservesOtherIterationsAndCopyStaysLinked() throws {
+        var song = MIDIComposition(bars: 6, notes: [MIDINote(pitch: 65, startTick: 0, durationTicks: 240)])
+        let id = song.current.id
+        song.current.setLoop(id, until: 5760, limit: 6)
+        let other = try XCTUnwrap(song.current.placeRegion(id, atTick: 5760, copy: true, limit: 6))
+        XCTAssertEqual(song.current.loopedRegions.count, 2)
+        let phrase = try XCTUnwrap(MIDIPhrase(song.current, ids: [], time: 1920..<2400))
+        song.cut(phrase)
+        XCTAssertEqual(song.current.loopedRegions.map(\.id), [other])
+        XCTAssertEqual(song.current.playbackNotes.map(\.startTick), [0, 3840, 5760, 7680, 9600])
+        _ = try MIDIProject(song).data()
+    }
+}

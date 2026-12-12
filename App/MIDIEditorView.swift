@@ -596,6 +596,10 @@ struct MIDIEditorView: View {
         guard event.type == .keyDown, !(event.window?.firstResponder is NSTextView),
               placement == nil, resizingRegionFrom == nil, drag == nil else { return false }
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        if modifiers.isEmpty, event.keyCode == 37, !showsLivePiano, regionSelected, take == nil {
+            if !event.isARepeat { composition.toggleLoops(selectedRegions) }
+            return true
+        }
         if modifiers.isEmpty, event.keyCode == 6, !showsLivePiano {
             if !event.isARepeat { zoomSelection(view) }
             return true
@@ -1017,15 +1021,42 @@ struct MIDIEditorView: View {
                 .help("Shift-click to toggle · Drag to move · Option-drag to copy")
             if active && selectedRegions.count <= 1 {
                 HStack(spacing: 0) {
-                    regionEdge(region, view: view, step: step, leading: true)
+                    if region.loopPeriod == nil {
+                        regionEdge(region, view: view, step: step, leading: true)
+                    }
                     Spacer(minLength: 0)
-                    regionEdge(region, view: view, step: step, leading: false)
+                    ZStack(alignment: .top) {
+                        regionEdge(region, view: view, step: step, leading: false)
+                        loopHandle(region, view: view, step: step)
+                    }
                 }
             }
         }
         .frame(width: width, height: laneHeight - 16)
         .contextMenu { regionActions(region, track: track) }
         .offset(x: view.xForTick(region.startTick), y: 8)
+    }
+
+    private func loopHandle(_ region: MIDIRegion, view: ArrangementViewport, step: Int) -> some View {
+        Image(systemName: "arrow.clockwise")
+            .font(.system(size: 9, weight: .bold))
+            .foregroundStyle(region.loopPeriod == nil ? Color.white.opacity(0.8) : .yellow)
+            .frame(width: min(14, view.tickWidth(region.durationTicks) / 3), height: 15)
+            .clipped()
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { value in
+                    workspace.editing(true)
+                    let original = resizingRegionFrom ?? region.endTick
+                    resizingRegionFrom = original
+                    let end = original + view.tickDelta(value.translation.width, step: step)
+                    focusRegion(region.id, track: composition.active)
+                    composition.current.setLoop(region.id, until: end, limit: composition.bars)
+                }
+                .onEnded { _ in resizingRegionFrom = nil; workspace.editing(false); checkpoint() })
+            .accessibilityLabel("Region Loop")
+            .accessibilityValue(region.loopPeriod == nil ? "Off" : beatPosition(region.endTick))
+            .help("Drag to repeat the source · L toggles looping up to the next region")
     }
 
     private func regionEdge(_ region: MIDIRegion, view: ArrangementViewport, step: Int, leading: Bool) -> some View {
@@ -1059,6 +1090,7 @@ struct MIDIEditorView: View {
         if selectedRegions.count > 1,
            selectedRegions.contains(RegionKey(track: composition.tracks[track].id, region: region.id)),
            let group = regionGroup {
+            Button("Toggle Region Loops") { composition.toggleLoops(selectedRegions) }
             Button("Duplicate Selected Regions") { editPhrase(.repeatNotes) }
                 .disabled(!group.canPlace(in: composition, delta: group.ticks.count, rows: 0, copy: true))
             Button("Copy Selected Regions") { editPhrase(.copy) }
@@ -1080,6 +1112,17 @@ struct MIDIEditorView: View {
     private func singleRegionActions(_ region: MIDIRegion, track: Int) -> some View {
         let part = composition.tracks[track]
         let destination = region.endTick..<(region.endTick + region.durationTicks)
+        Button(region.loopPeriod == nil ? "Loop Region" : "Remove Loop") {
+            focusRegion(region.id, track: track)
+            composition.toggleLoops(selectedRegions)
+        }
+        if region.loopPeriod != nil {
+            Button("Convert Loop to Editable Notes") {
+                composition.tracks[track].makeLoopEditable(region.id)
+                focusRegion(region.id, track: track)
+            }
+        }
+        Divider()
         Button("Duplicate Region") {
             let id = composition.tracks[track].placeRegion(region.id, atTick: region.endTick, copy: true,
                                                            limit: composition.bars)
@@ -1114,10 +1157,8 @@ struct MIDIEditorView: View {
         }
         .disabled(region.durationTicks < 2)
         Button("Export Region as MIDI…") {
-            var song = composition
-            song.active = track
-            let ids = Set(part.notes.filter { region.ticks.contains($0.startTick) }.map(\.id))
-            if let excerpt = song.excerpt(in: region.ticks, including: ids) {
+            let key = RegionKey(track: part.id, region: region.id)
+            if let excerpt = MIDIRegionGroup(composition, selection: [key])?.excerpt(in: composition) {
                 exportMIDI(excerpt, filename: "Resona MIDI Region", endTick: region.durationTicks)
             }
         }
@@ -1195,6 +1236,25 @@ struct MIDIEditorView: View {
             let color = part.muted ? Color.gray : Color(red: 0.28, green: 0.83, blue: 0.47)
             context.fill(path, with: .color(color.opacity(focused ? 0.57 : 0.33)))
             context.stroke(path, with: .color(focused ? .white : color.opacity(0.75)))
+            if let period = block.loopPeriod {
+                let start = view.xForTick(block.sourceEnd)
+                let tail = CGRect(x: start, y: rect.minY, width: max(0, rect.maxX - start), height: rect.height)
+                context.fill(Path(tail), with: .color(.black.opacity(0.23)))
+                let spacing = view.tickWidth(period)
+                let skip = max(1, Int(ceil(4 / spacing)))
+                let first = max(0, Int(floor(-start / spacing)))
+                var x = start + Double(first) * spacing
+                while x < min(size.width, rect.maxX) {
+                    let line = Path(CGRect(x: x, y: rect.minY, width: 1, height: rect.height))
+                    context.fill(line, with: .color(.white.opacity(0.4)))
+                    var notch = Path()
+                    notch.move(to: CGPoint(x: x - 4, y: rect.minY))
+                    notch.addLine(to: CGPoint(x: x, y: rect.minY + 5))
+                    notch.addLine(to: CGPoint(x: x + 4, y: rect.minY))
+                    context.fill(notch, with: .color(.white.opacity(0.75)))
+                    x += spacing * Double(skip)
+                }
+            }
             let left = max(0, rect.minX)
             let visibleWidth = min(size.width, rect.maxX) - left
             if visibleWidth > 48 {
@@ -1274,6 +1334,16 @@ struct MIDIEditorView: View {
             instrumentMenu(composition.active)
             Slider(value: $workspace.composition.current.pan, in: -1...1) { Text("Pan") } onEditingChanged: { workspace.editing($0) }
             Button("Center Pan") { composition.current.pan = 0 }.controlSize(.small)
+            if regionSelected, let region = focusedRegion {
+                Toggle("Loop", isOn: Binding(get: { region.loopPeriod != nil }, set: { _ in
+                    composition.toggleLoops(selectedRegions)
+                }))
+                .help("Loop selected regions (L)")
+                if region.loopPeriod != nil {
+                    LabeledContent("Source", value: beatLength(region.sourceLength))
+                    LabeledContent("Total", value: beatLength(region.durationTicks))
+                }
+            }
             if let index = selectedIndex {
                 Divider()
                 LabeledContent("Pitch", value: noteName(composition.notes[index].pitch))
@@ -1640,6 +1710,10 @@ struct MIDIEditorView: View {
                                        height: gridHeight)),
                            with: .color(.white.opacity(strength)))
         }
+        for note in composition.current.loopNotes() {
+            let rect = noteRect(note).insetBy(dx: 0, dy: 2)
+            context.fill(Path(roundedRect: rect, cornerRadius: 3), with: .color(accent.opacity(0.32)))
+        }
         for note in composition.notes {
             var rectangle = noteRect(note).insetBy(dx: 0, dy: 2)
             rectangle.size.width = max(2, rectangle.width - 1)
@@ -1795,6 +1869,9 @@ struct MIDIEditorView: View {
         selectedRegions.removeAll()
         let tick = Int(point.x / beatWidth * Double(MIDIComposition.ticksPerBeat))
         focusedRegionID = composition.current.regions.first { $0.ticks.contains(tick) }?.id
+        if let block = composition.current.loopedRegions.first(where: { ($0.sourceEnd..<$0.endTick).contains(tick) }) {
+            composition.current.makeLoopEditable(block.id)
+        }
         if let note = note(at: point) {
             if !selectedNotes.contains(note.id) { selectedNotes = [note.id] }
             let originals = composition.notes.filter { selectedNotes.contains($0.id) }

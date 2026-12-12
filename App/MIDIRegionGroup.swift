@@ -59,9 +59,12 @@ struct MIDIRegionGroup {
         result.tracks = lanes.compactMap { lane in
             guard !lane.notes.isEmpty else { return nil }
             var track = song.tracks[lane.index]
-            track.regionLayout = nil
+            track.regionLayout = lane.regions
             track.regionBars = nil
-            track.notes = lane.notes.compactMap { original in
+            track.notes = lane.notes
+            let events = track.playbackNotes
+            track.regionLayout = nil
+            track.notes = events.compactMap { original in
                 guard let block = lane.regions.first(where: { $0.ticks.contains(original.startTick) }) else { return nil }
                 var note = original
                 note.durationTicks = min(note.durationTicks, block.endTick - original.startTick)

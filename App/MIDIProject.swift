@@ -57,6 +57,9 @@ struct MIDIProject: Codable, Equatable {
                     guard ids.insert(region.id).inserted, region.startTick >= previousEnd,
                           region.startTick < end, region.durationTicks > 0,
                           region.durationTicks <= end - region.startTick else { throw Failure.invalid }
+                    if let period = region.loopPeriod, period <= 0 || period >= region.durationTicks {
+                        throw Failure.invalid
+                    }
                     previousEnd = region.endTick
                 }
                 var reconciled = track

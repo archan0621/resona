@@ -4,6 +4,7 @@ struct MIDIRegion: Codable, Equatable, Identifiable, Sendable {
     var id: UUID
     var startTick: Int
     var durationTicks: Int
+    var loopPeriod: Int?
 
     var endTick: Int { startTick + durationTicks }
     var ticks: Range<Int> { startTick..<endTick }
@@ -26,7 +27,7 @@ struct MIDIRegion: Codable, Equatable, Identifiable, Sendable {
     }
 
     init(from decoder: Decoder) throws {
-        enum Keys: CodingKey { case id, start, bars, startTick, durationTicks }
+        enum Keys: CodingKey { case id, start, bars, startTick, durationTicks, loopPeriod }
         let values = try decoder.container(keyedBy: Keys.self)
         let id = try values.decode(UUID.self, forKey: .id)
         if values.contains(.startTick) || values.contains(.durationTicks) {
@@ -35,6 +36,11 @@ struct MIDIRegion: Codable, Equatable, Identifiable, Sendable {
         } else {
             try self.init(id: id, start: values.decode(Int.self, forKey: .start),
                           bars: values.decode(Int.self, forKey: .bars))
+        }
+        loopPeriod = try values.decodeIfPresent(Int.self, forKey: .loopPeriod)
+        if let loopPeriod, loopPeriod <= 0 || loopPeriod >= durationTicks {
+            throw DecodingError.dataCorruptedError(forKey: .loopPeriod, in: values,
+                                                   debugDescription: "Invalid MIDI loop period")
         }
         let limit = 1024 * MIDIComposition.ticksPerBar
         guard (0..<limit).contains(startTick), durationTicks > 0, durationTicks <= limit - startTick else {
@@ -53,6 +59,13 @@ extension MIDITrack {
     // Reconcile edits in gaps once when notes change, not for each playback frame.
     mutating func reconcileRegions() {
         guard var layout = regionLayout else { return }
+        // Pasting or recording into a repeat turns it into independently editable notes.
+        if let loop = layout.first(where: { block in
+            block.loopPeriod != nil && notes.contains { (block.sourceEnd..<block.endTick).contains($0.startTick) }
+        }) {
+            makeLoopEditable(loop.id)
+            return
+        }
         let unit = MIDIComposition.ticksPerBar
         var next = 0
         for note in notes.sorted(by: { $0.startTick < $1.startTick }) {
@@ -150,6 +163,10 @@ extension MIDITrack {
         guard let index = layout.firstIndex(where: { $0.id == id }) else { return }
         let region = layout[index]
         let next = index + 1 < layout.count ? layout[index + 1].startTick : limit * MIDIComposition.ticksPerBar
+        if region.loopPeriod != nil {
+            setLoop(id, until: region.startTick + durationTicks, limit: limit)
+            return
+        }
         let last = notes.filter { region.ticks.contains($0.startTick) }
             .map { $0.startTick + $0.durationTicks }.max() ?? 0
         layout[index].durationTicks = min(next - region.startTick, max(1, last - region.startTick, durationTicks))
@@ -160,6 +177,7 @@ extension MIDITrack {
         var layout = regions
         guard let index = layout.firstIndex(where: { $0.id == id }) else { return }
         let region = layout[index]
+        guard region.loopPeriod == nil else { return }
         let previous = index > 0 ? layout[index - 1].endTick : 0
         let first = notes.lazy.map(\.startTick).filter { region.ticks.contains($0) }.min() ?? region.endTick - 1
         let start = max(previous, min(first, tick))
@@ -186,6 +204,10 @@ extension MIDITrack {
     mutating func splitRegion(atTick split: Int) -> UUID? {
         var layout = regions
         guard let index = layout.firstIndex(where: { $0.startTick < split && split < $0.endTick }) else { return nil }
+        if layout[index].loopPeriod != nil {
+            makeLoopEditable(layout[index].id)
+            layout = regions
+        }
         let right = MIDIRegion(startTick: split, durationTicks: layout[index].endTick - split)
         layout[index].durationTicks = split - layout[index].startTick
         layout.insert(right, at: index + 1)
@@ -237,7 +259,9 @@ extension MIDIComposition {
         }
         var target = tracks[destination]
         var layout = target.isPlaceholder ? [] : target.regions
-        let block = MIDIRegion(id: copy ? UUID() : region.id, startTick: start, durationTicks: region.durationTicks)
+        var block = region
+        if copy { block.id = UUID() }
+        block.startTick = start
         layout.append(block)
         target.regionLayout = layout.sorted { $0.startTick < $1.startTick }
         let shifted = tracks[source].notes.compactMap { note -> MIDINote? in

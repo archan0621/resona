@@ -46,7 +46,7 @@ struct MIDITrack: Codable, Equatable, Identifiable, Sendable {
     func clipped(to range: Range<Int>, including ids: Set<UUID>? = nil) -> [MIDINote] {
         let start = range.lowerBound
         let end = range.upperBound
-        return notes.compactMap { note -> MIDINote? in
+        return (ids == nil ? playbackNotes : notes).compactMap { note -> MIDINote? in
             if let ids, !ids.contains(note.id) { return nil }
             let noteStart = max(start, note.startTick)
             let noteEnd = min(end, note.startTick + note.durationTicks)
@@ -166,7 +166,7 @@ struct MIDIComposition: Codable, Equatable, Sendable {
         if let bank = part.variation {
             events.append(Event(tick: 0, order: -1, bytes: [0xB0 | channel, 0, bank]))
         }
-        for note in part.notes {
+        for note in part.playbackNotes {
             events.append(Event(tick: note.startTick, order: 2,
                                 bytes: [0x90 | channel, UInt8(note.pitch), UInt8(note.velocity)]))
             events.append(Event(tick: note.startTick + note.durationTicks, order: 1,
@@ -294,7 +294,7 @@ final class MIDITransport: ObservableObject {
         guard isPlaying else { return }
         guard old.tracks.count == song.tracks.count,
               zip(old.tracks, song.tracks).allSatisfy({ a, b in
-                  a.id == b.id && a.notes == b.notes
+                  a.id == b.id && a.notes == b.notes && a.loopedRegions == b.loopedRegions
               }) else { pause(); return }
         do {
             for (before, after) in zip(old.tracks, song.tracks) {
@@ -498,7 +498,7 @@ final class MIDITransport: ObservableObject {
             instruments[part.id] = sampler
             let track = sequencer.createAndAppendTrack()
             track.destinationAudioUnit = sampler
-            let events = start == 0 && cycle == nil ? part.notes : part.clipped(to: range)
+            let events = start == 0 && cycle == nil ? part.playbackNotes : part.clipped(to: range)
             for note in events {
                 let event = AVMIDINoteEvent(channel: 0, key: UInt32(note.pitch), velocity: UInt32(note.velocity),
                                             duration: Double(note.durationTicks) / ppq)
@@ -776,7 +776,11 @@ extension MIDIComposition {
     mutating func duplicateTrack(_ index: Int) {
         var copy = tracks[index]
         copy.id = UUID()
-        copy.regionLayout = copy.regionLayout?.map { MIDIRegion(startTick: $0.startTick, durationTicks: $0.durationTicks) }
+        copy.regionLayout = copy.regionLayout?.map { original in
+            var region = original
+            region.id = UUID()
+            return region
+        }
         copy.notes = copy.notes.map { note in
             var duplicate = note
             duplicate.id = UUID()

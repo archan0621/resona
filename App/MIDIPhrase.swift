@@ -4,8 +4,10 @@ import Foundation
 struct MIDIPhrase {
     let range: Range<Int>
     let notes: [MIDINote]
+    let timeSelection: Bool
 
     init?(_ track: MIDITrack, ids: Set<UUID>, time: Range<Int>?, span: Range<Int>? = nil) {
+        timeSelection = ids.isEmpty
         if !ids.isEmpty {
             let selected = track.notes.filter { ids.contains($0.id) }
             guard let start = selected.map(\.startTick).min(),
@@ -43,11 +45,17 @@ extension MIDIComposition {
     }
 
     mutating func cut(_ phrase: MIDIPhrase) {
-        let ids = Set(phrase.notes.map(\.id))
         let range = phrase.range
+        if phrase.timeSelection {
+            for block in current.loopedRegions where block.ticks.overlaps(range) {
+                current.makeLoopEditable(block.id)
+            }
+        }
+        let ids = Set(phrase.notes.map(\.id))
         var remaining: [MIDINote] = []
         for note in notes {
-            guard ids.contains(note.id) else {
+            let intersects = note.startTick < range.upperBound && note.startTick + note.durationTicks > range.lowerBound
+            guard phrase.timeSelection ? intersects : ids.contains(note.id) else {
                 remaining.append(note)
                 continue
             }
