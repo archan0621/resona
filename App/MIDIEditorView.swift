@@ -67,6 +67,8 @@ struct MIDIEditorView: View {
     @State private var errorMessage: String?
     @State private var showsLivePiano = false
     @State private var showsLibrary = false
+    @State private var showsMixer = false
+    @State private var editingMixer = false
     @State private var showsInspector = true
     @State private var isFocused = false
     @State private var beatWidth = 36.0
@@ -308,12 +310,12 @@ struct MIDIEditorView: View {
                     Divider()
                 }
                 if isFocused {
-                    editorArea.disabled(take != nil)
+                    lowerPane.disabled(take != nil)
                 } else {
                     VSplitView {
                         trackArea.frame(minHeight: showsLivePiano ? 114 : 130,
                                         idealHeight: 180, maxHeight: .infinity)
-                        editorArea.frame(minHeight: showsLivePiano ? 160 : 260)
+                        lowerPane.frame(minHeight: showsMixer ? (showsLivePiano ? 240 : 310) : (showsLivePiano ? 160 : 260))
                     }
                     .disabled(take != nil)
                 }
@@ -363,7 +365,7 @@ struct MIDIEditorView: View {
             catch { errorMessage = error.localizedDescription }
         }
         .onChange(of: composition) { previous, value in
-            if drag == nil && resizingRegionFrom == nil && !editingVelocity && !editingStem { checkpoint() }
+            if drag == nil && resizingRegionFrom == nil && !editingVelocity && !editingStem && !editingMixer { checkpoint() }
             do { try transport.synchronize(from: previous, to: value) }
             catch { errorMessage = error.localizedDescription }
         }
@@ -403,6 +405,18 @@ struct MIDIEditorView: View {
         }
     }
 
+    @ViewBuilder private var lowerPane: some View {
+        if showsMixer {
+            MixerView(song: $workspace.composition, transport: transport, editing: { started in
+                editingMixer = started
+                workspace.editing(started)
+                if !started { checkpoint() }
+            }, activate: activate) { showsMixer = false }
+        } else {
+            editorArea
+        }
+    }
+
     private var editorArea: some View {
         HStack(spacing: 0) {
             if showsInspector && !isFocused { inspector }
@@ -432,7 +446,12 @@ struct MIDIEditorView: View {
                     .tint(showsLibrary ? .blue : nil)
                     .accessibilityLabel("Instrument Library")
                     .help("Instrument Library (Y when the keyboard is closed)")
-                projectMenu.frame(maxWidth: compact ? 100 : 164)
+                Button { showsMixer.toggle() } label: { Image(systemName: "slider.vertical.3") }
+                    .keyboardShortcut("x", modifiers: [])
+                    .tint(showsMixer ? .blue : nil)
+                    .accessibilityLabel("Mixer")
+                    .help("Mixer (X when the keyboard is closed)")
+                projectMenu.frame(maxWidth: compact ? 78 : 148)
                 if !compact {
                     Menu {
                         Button("Import MIDI…") { importing = true }
@@ -471,13 +490,16 @@ struct MIDIEditorView: View {
                 .keyboardShortcut("k", modifiers: .command)
                 .accessibilityLabel("Piano")
                 .help("Play the selected instrument with the computer keyboard (⌘K)")
-                Button { showsInspector.toggle() } label: { Image(systemName: "sidebar.left") }
+                Button {
+                    if showsMixer { showsMixer = false; showsInspector = true; isFocused = false }
+                    else { showsInspector.toggle() }
+                } label: { Image(systemName: "sidebar.left") }
                     .help("Toggle Inspector")
                 Button { isFocused.toggle() } label: {
                     Image(systemName: isFocused ? "arrow.down.right.and.arrow.up.left" : "viewfinder")
                 }
-                .accessibilityLabel(isFocused ? "Show Track Area" : "Focus Piano Roll")
-                .help(isFocused ? "Show Track Area" : "Focus Piano Roll")
+                .accessibilityLabel(isFocused ? "Show Track Area" : (showsMixer ? "Focus Mixer" : "Focus Piano Roll"))
+                .help(isFocused ? "Show Track Area" : (showsMixer ? "Focus Mixer" : "Focus Piano Roll"))
             }
             .controlSize(.small)
             .padding(.horizontal, compact ? 6 : 14)
