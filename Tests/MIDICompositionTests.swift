@@ -4,6 +4,63 @@ import XCTest
 @testable import Resona
 
 final class MIDICompositionTests: XCTestCase {
+    func testStoppedFlashbackTimingPedalAndPhraseTimeout() throws {
+        var buffer = MIDIFlashback()
+        func send(_ event: MIDITake.Event, _ time: Double) {
+            buffer.receive(event, now: time, bpm: 120, tick: nil, cycle: nil)
+        }
+        send(.pedal(true), 0)
+        send(.press(60, 99), 1)
+        send(.lift(60), 1.25)
+        send(.press(67, 80), 1.5)
+        send(.pedal(false), 1.75)
+        let notes = buffer.passes(now: 2, tick: nil, playhead: 480, timed: true)[0]
+        XCTAssertEqual(notes.map(\.startTick), [480, 960])
+        XCTAssertEqual(notes.map(\.durationTicks), [720, 480])
+        XCTAssertEqual(notes.map(\.velocity), [99, 80])
+        let stack = buffer.passes(now: 2, tick: nil, playhead: 60, timed: false)[0]
+        XCTAssertEqual(stack.map(\.startTick), [60, 60])
+        XCTAssertEqual(stack.map(\.durationTicks), [1, 1])
+        send(.lift(67), 2)
+        send(.press(69, 85), 22)
+        XCTAssertEqual(buffer.passes(now: 23, tick: nil, playhead: 0, timed: true)[0].map(\.pitch), [69])
+    }
+
+    func testFlashbackPlaybackKeepsTimelineAndProtectsExistingRegion() throws {
+        var buffer = MIDIFlashback()
+        buffer.receive(.press(65, 75), now: 0, bpm: 120, tick: 240, cycle: nil)
+        buffer.finishPlayback(at: 720)
+        let passes = buffer.passes(now: 20, tick: nil, playhead: 800, timed: true)
+        var song = MIDIComposition(notes: [MIDINote(pitch: 55, startTick: 0, durationTicks: 360)])
+        let original = song.current
+        let id = try XCTUnwrap(song.insertFlashback(passes))
+        XCTAssertEqual(song.tracks[0], original)
+        XCTAssertEqual(song.active, 1)
+        XCTAssertEqual(song.current.regions.first?.id, id)
+        XCTAssertEqual(song.current.regions.first?.ticks, 240..<720)
+        XCTAssertEqual(try MIDIProject.read(MIDIProject(song).data()).composition, song)
+        var blank = MIDIComposition()
+        XCTAssertNotNil(blank.insertFlashback(passes))
+        XCTAssertEqual(blank.tracks.count, 1)
+        XCTAssertEqual(blank.notes, passes[0])
+    }
+
+    func testFlashbackCycleSeparatesNonemptyPassesAndClipsHeldNotes() throws {
+        var buffer = MIDIFlashback()
+        for tick in [2000520, 2001480] {
+            buffer.receive(.press(64, 80), now: 0, bpm: 120, tick: tick, cycle: 480..<960)
+        }
+        let passes = buffer.passes(now: 1, tick: 2001500, playhead: 0, timed: true)
+        XCTAssertEqual(passes.count, 2)
+        XCTAssertEqual(passes.flatMap { $0.map(\.startTick) }, [840, 840])
+        XCTAssertEqual(passes.flatMap { $0.map(\.durationTicks) }, [120, 20])
+        var song = MIDIComposition()
+        XCTAssertNotNil(song.insertFlashback(passes))
+        XCTAssertTrue(song.tracks[1].muted)
+        XCTAssertFalse(song.current.muted)
+        XCTAssertEqual(try MIDIProject.read(MIDIProject(song).data()).composition, song)
+    }
+
     func testRegionResizePreservesExistingNotesAndPersistsLength() throws {
         let saved = Data(#"{"bpm":120,"bars":8,"notes":[]}"#.utf8)
         var composition = try JSONDecoder().decode(MIDIComposition.self, from: saved)
