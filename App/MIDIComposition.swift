@@ -715,10 +715,12 @@ final class MIDITransport: ObservableObject {
         track.destinationAudioUnit = sampler
         window.write(part, to: track)
         sequence.rate = clock.rate
-        sequence.prepareToPlay()
         if instruments[part.id] != nil {
             removeInstrument(part.id, from: engine, clock: clock, keepStrip: true)
         }
+        // Detaching the previous sampler reconfigures the running engine.
+        // Prepare the sequence against the final graph before chasing notes.
+        sequence.prepareToPlay()
         let beat = max(0, clock.currentPositionInBeats)
         sequence.currentPositionInBeats = window.looping
             ? beat.truncatingRemainder(dividingBy: track.loopRange.length) : beat
