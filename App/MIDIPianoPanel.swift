@@ -3,6 +3,25 @@ import SwiftUI
 
 /// Keep typing routed to the document even while mouse-playing the child panel.
 private final class PianoWindow: NSPanel {
+    // The SwiftUI anchor is recreated whenever the keyboard closes or docks.
+    // Weak document keys keep placement local to the lifetime of each window.
+    static let placements = NSMapTable<NSWindow, NSValue>.weakToStrongObjects()
+
+    func place(_ proposed: NSRect, fallback: NSScreen?) {
+        func area(_ screen: NSScreen) -> CGFloat {
+            let overlap = screen.visibleFrame.intersection(proposed)
+            return overlap.isNull ? 0 : overlap.width * overlap.height
+        }
+        let best = NSScreen.screens.filter { area($0) > 0 }.max { area($0) < area($1) }
+        guard let bounds = (best ?? fallback ?? NSScreen.main)?.visibleFrame else { return }
+        var target = proposed
+        target.size.width = min(target.width, bounds.width)
+        target.size.height = min(target.height, bounds.height)
+        target.origin.x = max(bounds.minX, min(target.minX, bounds.maxX - target.width))
+        target.origin.y = max(bounds.minY, min(target.minY, bounds.maxY - target.height))
+        if frame != target { setFrame(target, display: isVisible) }
+    }
+
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 }
@@ -74,20 +93,39 @@ struct MIDIPianoPanel<Content: View>: NSViewRepresentable {
             guard let parent = window, let panel, !isHiddenOrHasHiddenAncestor, panel.parent !== parent else { return }
             hide()
             let frame = parent.frame
-            panel.setFrameOrigin(NSPoint(x: frame.midX - panel.frame.width / 2,
-                                         y: frame.minY + max(12, (frame.height - panel.frame.height) * 0.35)))
-            if let screen = parent.screen {
-                panel.setFrame(panel.constrainFrameRect(panel.frame, to: screen), display: false)
-            }
+            var initial = panel.frame
+            initial.origin = NSPoint(x: frame.midX - initial.width / 2,
+                                     y: frame.minY + max(12, (frame.height - initial.height) * 0.35))
+            panel.place(PianoWindow.placements.object(forKey: parent)?.rectValue ?? initial, fallback: parent.screen)
             parent.addChildWindow(panel, ordered: .above)
             let center = NotificationCenter.default
             center.addObserver(self, selector: #selector(hideForSheet), name: NSWindow.willBeginSheetNotification, object: parent)
             center.addObserver(self, selector: #selector(showAfterSheet), name: NSWindow.didEndSheetNotification, object: parent)
-            if parent.attachedSheet == nil { panel.orderFront(nil) }
+            center.addObserver(self, selector: #selector(fitDisplay), name: NSApplication.didChangeScreenParametersNotification, object: nil)
+            if parent.attachedSheet == nil { panel.orderFront(nil) } else { panel.orderOut(nil) }
         }
 
         @objc private func hideForSheet() { panel?.orderOut(nil) }
-        @objc private func showAfterSheet() { panel?.orderFront(nil) }
+        @objc private func showAfterSheet() {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let parent = self.window, let panel = self.panel,
+                      panel.parent === parent, parent.attachedSheet == nil, !self.isHiddenOrHasHiddenAncestor else { return }
+                panel.orderFront(nil)
+            }
+        }
+
+        @objc private func fitDisplay() {
+            guard let panel, let parent = panel.parent else { return }
+            panel.place(panel.frame, fallback: parent.screen)
+        }
+
+        func windowDidMove(_ notification: Notification) {
+            // Wait for window tracking to finish before fitting a cross-display drag.
+            NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(fitDisplay), object: nil)
+            perform(#selector(fitDisplay), with: nil, afterDelay: 0.15)
+        }
+
+        func windowDidEndLiveResize(_ notification: Notification) { fitDisplay() }
 
         func windowShouldClose(_ sender: NSWindow) -> Bool {
             closeAction?()
@@ -95,10 +133,15 @@ struct MIDIPianoPanel<Content: View>: NSViewRepresentable {
         }
 
         private func hide() {
+            NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(fitDisplay), object: nil)
             NotificationCenter.default.removeObserver(self, name: NSWindow.willBeginSheetNotification, object: nil)
             NotificationCenter.default.removeObserver(self, name: NSWindow.didEndSheetNotification, object: nil)
+            NotificationCenter.default.removeObserver(self, name: NSApplication.didChangeScreenParametersNotification, object: nil)
             guard let panel else { return }
-            panel.parent?.removeChildWindow(panel)
+            if let parent = panel.parent {
+                PianoWindow.placements.setObject(NSValue(rect: panel.frame), forKey: parent)
+                parent.removeChildWindow(panel)
+            }
             panel.orderOut(nil)
         }
 
