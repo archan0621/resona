@@ -50,6 +50,8 @@ struct MIDIStepRhythmControls: View {
     @Binding var rhythm: MIDIStepRhythm
 
     var body: some View {
+        let remaining = 3 - rhythm.tripletIndex
+        let triplet = rhythm.division == .triplet
         HStack(spacing: 4) {
             Picker("Step Length", selection: $rhythm.base) {
                 ForEach(MIDIStepRhythm.bases, id: \.self) { ticks in
@@ -61,10 +63,12 @@ struct MIDIStepRhythmControls: View {
             Toggle("•", isOn: toggled(.dotted))
                 .accessibilityLabel("Dotted Step")
                 .help("Add half of the current note value")
-            Toggle("3", isOn: toggled(.triplet))
-                .accessibilityLabel("Triplet Group")
-                .accessibilityValue(rhythm.division == .triplet ? "\(3 - rhythm.tripletIndex) remaining" : "Off")
-                .help("Enter three steps in the time of two")
+            Toggle(isOn: toggled(.triplet)) {
+                Text(triplet ? "\(remaining)" : "3").monospacedDigit()
+            }
+            .accessibilityLabel("Triplet Group")
+            .accessibilityValue(triplet ? "\(remaining) remaining" : "Off")
+            .help(triplet ? "Triplet · \(remaining) remaining" : "Enter three steps in the time of two")
             Menu {
                 Picker("Step Gate", selection: $rhythm.gate) {
                     ForEach(MIDIStepRhythm.Gate.allCases, id: \.self) { gate in
@@ -72,17 +76,17 @@ struct MIDIStepRhythmControls: View {
                     }
                 }.pickerStyle(.inline)
             } label: {
-                Text("Gate \(rhythm.gate.rawValue)%").monospacedDigit()
+                Text("Gate \(rhythm.gate.rawValue)%").monospacedDigit().lineLimit(1)
             }
-            .frame(width: 86)
+            .frame(width: 104)
             .accessibilityLabel("Step Gate")
-            .accessibilityValue(rhythm.gate.title)
-            .help("Control sounding time without changing the distance between attacks")
+            .accessibilityValue("\(rhythm.gate.title) · \(rhythm.gate.rawValue)%")
+            .help("\(rhythm.gate.title) · Hold for \(rhythm.duration) of \(rhythm.advance) ticks")
         }
         .toggleStyle(.button)
         .controlSize(.small)
         .font(.caption)
-        .frame(width: 220, height: 26)
+        .frame(width: 240, height: 26)
     }
 
     private func toggled(_ value: MIDIStepRhythm.Division) -> Binding<Bool> {
