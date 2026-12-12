@@ -19,7 +19,11 @@ struct MIDIFlashback {
 
     mutating func receive(_ event: MIDITake.Event, now: TimeInterval, bpm: Int,
                           tick: Int?, cycle: Range<Int>?) {
-        if case .pedal(let down) = event { pedal = down }
+        if case .pedal(let down) = event {
+            // The keyboard also sends its current pedal state before each note.
+            guard pedal != down else { return }
+            pedal = down
+        }
         let idle = tick == nil
         if case .press = event {
             if !available || finished != nil || idle != (origin != nil) ||

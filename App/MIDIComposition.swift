@@ -637,6 +637,12 @@ final class MIDITransport: ObservableObject {
         clickTrack?.isMuted = !enabled
     }
 
+    func performanceTick(bpm: Int) -> Int? {
+        guard let tick = captureTick(bpm: bpm) else { return nil }
+        guard let window, window.looping else { return tick }
+        return window.range.lowerBound + Int((clock * Double(bpm * MIDIComposition.ticksPerBeat) / 60).rounded())
+    }
+
     func captureTick(bpm: Int) -> Int? {
         guard isPlaying, remainingBeats == 0 else { return nil }
         return tick(bpm: bpm)

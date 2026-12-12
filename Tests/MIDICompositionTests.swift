@@ -22,6 +22,7 @@ final class MIDICompositionTests: XCTestCase {
         XCTAssertEqual(stack.map(\.startTick), [60, 60])
         XCTAssertEqual(stack.map(\.durationTicks), [1, 1])
         send(.lift(67), 2)
+        send(.pedal(false), 22)
         send(.press(69, 85), 22)
         XCTAssertEqual(buffer.passes(now: 23, tick: nil, playhead: 0, timed: true)[0].map(\.pitch), [69])
     }

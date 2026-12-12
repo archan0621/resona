@@ -20,6 +20,8 @@ struct MIDIEditorView: View {
     @State private var cycle: Range<Int>?
     @State private var recordingTrack: MIDITrack?
     @State private var take: MIDITake?
+    @State private var flashbacks = [UUID: MIDIFlashback]()
+    @AppStorage("resona.midi.timedFlashback") private var timedFlashback = true
     @State private var importing = false
     @State private var readingAudio = false
     @State private var editingTempo = false
@@ -187,6 +189,7 @@ struct MIDIEditorView: View {
         arrangementStart = 0
         zoomRecall = nil
         showsChords = !song.chords.isEmpty
+        flashbacks.removeAll()
         workspace.replaceProject(song)
         activate(song.active)
         isFocused = false
@@ -303,6 +306,7 @@ struct MIDIEditorView: View {
             }
             if !transport.isPlaying && composition.keyChanges.isEmpty && composition.chords.isEmpty && composition.stems.isEmpty &&
                 composition.tracks.count == 1 && composition.notes.isEmpty {
+                flashbacks.removeAll()
                 composition = imported
                 activate(0)
             } else {
@@ -442,7 +446,9 @@ struct MIDIEditorView: View {
             selectedRegions.removeAll()
         }
         .onReceive(Timer.publish(every: 0.05, on: .main, in: .common).autoconnect()) { _ in
+            let playing = transport.isPlaying
             transport.update()
+            if playing && !transport.isPlaying { finishFlashbacks(at: composition.bars * MIDIComposition.ticksPerBar) }
             if !transport.isPlaying, let take { finishRecording(at: take.endTick) }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
@@ -627,6 +633,20 @@ struct MIDIEditorView: View {
             .keyboardShortcut("r", modifiers: [])
             .accessibilityLabel(take == nil ? "Record MIDI" : "Finish Recording")
             .help("Record on the selected track (R)")
+            .contextMenu {
+                Button("Flashback Capture", action: recallPerformance).disabled(!canRecall)
+            }
+            Button(action: recallPerformance) {
+                controlIcon("arrow.counterclockwise.circle.fill")
+                    .foregroundStyle(canRecall ? Color.red : Color.secondary)
+            }
+            .accessibilityLabel("Flashback Capture")
+            .keyboardShortcut("r", modifiers: .shift)
+            .help("Flashback Capture (⇧R) · Restore recent MIDI notes · Right-click for timing")
+            .disabled(!canRecall)
+            .contextMenu {
+                Toggle("Flashback Capture MIDI in Stop Mode", isOn: $timedFlashback)
+            }
             Button(action: toggleCycle) { controlIcon("repeat", active: cycle == nil ? nil : .yellow) }
                 .disabled(take != nil || rendering)
                 .accessibilityLabel(cycle == nil ? "Cycle Selection" : "Disable Cycle")
@@ -2555,9 +2575,42 @@ struct MIDIEditorView: View {
         return true
     }
 
-    private func capture(_ event: MIDITake.Event) {
-        guard take != nil, let tick = transport.captureTick(bpm: composition.bpm) else { return }
-        take?.receive(event, at: tick)
+    private func capture(_ event: MIDITake.Event, track: UUID) {
+        if take != nil {
+            if let tick = transport.captureTick(bpm: composition.bpm) { take?.receive(event, at: tick) }
+            return
+        }
+        let tick = transport.performanceTick(bpm: composition.bpm)
+        guard !transport.isPlaying || tick != nil else { return }
+        guard flashbacks[track] != nil || track == composition.current.id else { return }
+        flashbacks[track, default: MIDIFlashback()].receive(
+            event, now: ProcessInfo.processInfo.systemUptime, bpm: composition.bpm,
+            tick: tick, cycle: transport.isPlaying ? cycle : nil)
+    }
+
+    private var canRecall: Bool {
+        take == nil && !rendering && !readingAudio && flashbacks[composition.current.id]?.available == true
+    }
+
+    private func finishFlashbacks(at tick: Int) {
+        for id in flashbacks.keys { flashbacks[id]?.finishPlayback(at: tick) }
+    }
+
+    private func recallPerformance() {
+        let source = composition.current.id
+        guard canRecall, let buffer = flashbacks[source] else { return }
+        let passes = buffer.passes(now: ProcessInfo.processInfo.systemUptime,
+                                   tick: transport.performanceTick(bpm: composition.bpm),
+                                   playhead: transport.tick(bpm: composition.bpm), timed: timedFlashback)
+        var song = composition
+        guard let region = song.insertFlashback(passes) else {
+            errorMessage = "The performance does not fit. Move the playhead earlier and try again."
+            return
+        }
+        errorMessage = nil
+        flashbacks[source] = nil
+        composition = song
+        focusRegion(region, track: song.active)
     }
 
     private func seek(to tick: Int) {
@@ -2567,6 +2620,7 @@ struct MIDIEditorView: View {
         cycle = nil
         selectedTime = nil
         selectedRegions.removeAll()
+        if let time = transport.performanceTick(bpm: composition.bpm) { finishFlashbacks(at: time) }
         transport.seek(to: tick, in: composition)
         if resume { play() }
     }
@@ -2583,6 +2637,7 @@ struct MIDIEditorView: View {
     private func toggleRecord() {
         if take != nil { stopPlayback(); return }
         if let cycle {
+            if let time = transport.performanceTick(bpm: composition.bpm) { finishFlashbacks(at: time) }
             transport.seek(to: cycle.lowerBound, in: composition)
             self.cycle = nil
         }
@@ -2596,6 +2651,7 @@ struct MIDIEditorView: View {
     }
 
     private func stopPlayback() {
+        if let time = transport.performanceTick(bpm: composition.bpm) { finishFlashbacks(at: time) }
         finishRecording(at: transport.tick(bpm: composition.bpm))
         transport.pause()
     }
@@ -2624,6 +2680,7 @@ struct MIDIEditorView: View {
     private func play(leadIn: Int = 0) {
         do {
             errorMessage = nil
+            if let time = transport.performanceTick(bpm: composition.bpm) { finishFlashbacks(at: time) }
             try transport.play(composition, cycle: cycle, metronome: metronome, countIn: leadIn)
         } catch { errorMessage = error.localizedDescription }
     }
@@ -2636,6 +2693,7 @@ struct MIDIEditorView: View {
 
     private func exportWAV() {
         errorMessage = nil
+        if let time = transport.performanceTick(bpm: composition.bpm) { finishFlashbacks(at: time) }
         transport.stop()
         rendering = true
         let composition = composition

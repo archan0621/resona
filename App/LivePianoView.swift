@@ -11,7 +11,8 @@ struct LivePianoView: View {
     @Binding var input: ChordInput
     let canStep: Bool
     let insert: ([Int: Int], Int) -> Bool
-    let receive: (MIDITake.Event) -> Void
+    let receive: (MIDITake.Event, UUID) -> Void
+    @State private var soundingTrack: UUID?
     let dismiss: () -> Void
     @State private var octaveShift = 0
     @State private var velocity = 96
@@ -143,7 +144,7 @@ struct LivePianoView: View {
 
     private func send(_ event: MIDITake.Event) {
         input.receive(event)
-        receive(event)
+        receive(event, soundingTrack ?? part.id)
         if autoStep, canStep, let notes = step.receive(event, sounding: input) {
             commit(notes)
         }
@@ -151,6 +152,7 @@ struct LivePianoView: View {
 
     private func prepareInstrument() {
         releaseAll()
+        soundingTrack = part.id
         piano.close()
         do {
             try piano.prepare(part, mix: mix)
