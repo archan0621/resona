@@ -275,3 +275,47 @@ extension ComparisonTests {
         XCTAssertEqual(MasterWaveform.loopRange(start: 42, end: 45, width: 100, duration: 0.08, current: nil), 0..<0.08)
     }
 }
+
+extension ComparisonTests {
+    @MainActor
+    func testMasterSourceSurvivesSameLengthReplacementAndReleasesOnlyItsOwnCopy() async throws {
+        let original = try fixture(duration: 3) { _ in (0.25, -0.5) }
+        let replacement = try fixture(duration: 3) { _ in (-0.75, 0) }
+        var first: MasterSource? = try await MasterSource.load(original)
+        let copy = try XCTUnwrap(first?.snapshot)
+        XCTAssertEqual(first?.url, original)
+        XCTAssertNotEqual(copy, original)
+        XCTAssertEqual(first?.info.sampleCount, 144_000)
+        XCTAssertEqual(first?.waveform.peak, 0.5)
+        XCTAssertEqual(try Data(contentsOf: copy), try Data(contentsOf: original))
+
+        try Data(contentsOf: replacement).write(to: original, options: .atomic)
+        let second = try await MasterSource.load(original)
+        XCTAssertEqual(second.waveform.peak, 0.75)
+        let dry = try await MasterWaveformData.load(url: copy)
+        XCTAssertEqual(dry.peak, 0.5)
+        first = nil
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy.deletingLastPathComponent().path))
+        XCTAssertEqual(try Data(contentsOf: second.snapshot), try Data(contentsOf: original))
+    }
+
+    @MainActor
+    func testMasterSourceRejectsTooShortInputAndHonorsCancellation() async throws {
+        let short = try fixture(duration: 0.49) { _ in (0, 0) }
+        do {
+            _ = try await MasterSource.load(short)
+            XCTFail("A clip below the mastering minimum was accepted")
+        } catch {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: short.path))
+        }
+        let valid = try fixture(duration: 0.5) { _ in (0.125, -0.125) }
+        let load = Task { @MainActor in try await MasterSource.load(valid) }
+        load.cancel()
+        do {
+            _ = try await load.value
+            XCTFail("A cancelled import returned a source")
+        } catch is CancellationError {}
+        let source = try await MasterSource.load(valid)
+        XCTAssertEqual(source.waveform.duration, 0.5)
+    }
+}
