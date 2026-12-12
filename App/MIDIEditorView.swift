@@ -1613,6 +1613,15 @@ struct MIDIEditorView: View {
                                                                       width: visibleWidth - 18, height: 13))
             }
         }
+        for section in part.performance?.sections ?? [] {
+            let start = max(0, view.xForTick(section.ticks.lowerBound))
+            let end = min(size.width, view.xForTick(section.ticks.upperBound))
+            guard start < end else { continue }
+            let band = CGRect(x: start, y: laneHeight - 12, width: end - start, height: 4)
+            context.fill(Path(band), with: .color(.purple))
+            context.fill(Path(CGRect(x: start, y: 8, width: 1, height: laneHeight - 16)),
+                         with: .color(.purple.opacity(0.9)))
+        }
         let low = part.notes.map(\.pitch).min() ?? 0
         let spread = max(12, (part.notes.map(\.pitch).max() ?? 0) - low)
         let unit = Double(MIDIComposition.ticksPerBar)
@@ -1682,24 +1691,23 @@ struct MIDIEditorView: View {
             Stepper("Bars  \(composition.bars)", value: $workspace.composition.bars, in: minimumBars...1024)
             LabeledContent("Time signature", value: "4/4")
             instrumentMenu(composition.active)
-            if let pattern = composition.current.accompaniment {
-                VStack(alignment: .leading, spacing: 7) {
-                    Label("Following Chords", systemImage: "link").foregroundStyle(.purple).bold()
-                    Picker("Pattern", selection: Binding(get: { pattern }, set: { next in
-                        guard next != pattern else { return }
-                        var track = composition.current
-                        if track.name == pattern.rawValue { track.name = next.rawValue }
-                        track.follow(composition.chords, using: next)
-                        composition.current = track
-                        selectedNotes = []
-                    })) {
-                        ForEach(Accompaniment.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }.labelsHidden().accessibilityLabel("Accompaniment Pattern")
-                    Text("Editing notes or regions unlinks this track.").foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Button("Unlink and Keep MIDI") { composition.current.accompaniment = nil }
+            if let map = composition.current.playingMap {
+                let scope = selectedTime.map { "Section  \(beatPosition($0.lowerBound)) – \(beatPosition($0.upperBound))" }
+                PerformanceInspector(map: map, selection: selectedTime, scope: scope ?? "Track Defaults") { next in
+                    guard next != map else { return }
+                    var track = composition.current
+                    if track.name == map.base.pattern.rawValue { track.name = next.base.pattern.rawValue }
+                    track.perform(next, over: composition.chords)
+                    composition.current = track
+                    selectedNotes = []
+                } editing: { started in
+                    editingVelocity = started
+                    workspace.editing(started)
+                    if !started { checkpoint() }
+                } unlink: {
+                    composition.current.accompaniment = nil
                 }
-                .controlSize(.small).font(.caption)
+                .disabled(take != nil || rendering)
             }
             Slider(value: $workspace.composition.current.pan, in: -1...1) { Text("Pan") } onEditingChanged: { workspace.editing($0) }
             Button("Center Pan") { composition.current.pan = 0 }.controlSize(.small)

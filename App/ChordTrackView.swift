@@ -235,3 +235,56 @@ private struct ChordEntryView: View {
         .padding(22).frame(width: 428).onAppear { focused = true }
     }
 }
+
+struct PerformanceInspector: View {
+    let map: PerformanceMap
+    let selection: Range<Int>?
+    let scope: String
+    let change: (PerformanceMap) -> Void
+    let editing: (Bool) -> Void
+    let unlink: () -> Void
+
+    private var style: PlayingStyle { map.style(at: selection?.lowerBound) }
+
+    private func parameter<T>(_ key: WritableKeyPath<PlayingStyle, T>) -> Binding<T> {
+        Binding(get: { style[keyPath: key] }, set: { value in
+            var next = map
+            next.edit(selection) { $0[keyPath: key] = value }
+            change(next)
+        })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Label("Following Chords", systemImage: "link").foregroundStyle(.purple).bold()
+            Text(scope).monospacedDigit().foregroundStyle(.secondary)
+            Picker("Pattern", selection: parameter(\.pattern)) {
+                ForEach(Accompaniment.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }.labelsHidden().accessibilityLabel("Accompaniment Pattern")
+            LabeledContent("Intensity", value: String(style.intensity)).monospacedDigit()
+            let intensity = parameter(\.intensity)
+            Slider(value: Binding(get: { Double(intensity.wrappedValue) },
+                                  set: { intensity.wrappedValue = Int($0.rounded()) }),
+                   in: 0...100, step: 1, onEditingChanged: editing)
+                .accessibilityLabel("Intensity").tint(.purple)
+            Text("Complexity")
+            Picker("Complexity", selection: parameter(\.complexity)) {
+                ForEach(PlayingStyle.Complexity.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }.labelsHidden().pickerStyle(.segmented)
+            if let selection {
+                Button("Use Track Defaults") {
+                    var next = map
+                    next.set(nil, in: selection)
+                    change(next)
+                }.disabled(!map.sections.contains { $0.ticks.overlaps(selection) })
+            } else {
+                Text("Drag the ruler to edit a section.").foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text("Editing notes or regions unlinks this track.").foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Unlink and Keep MIDI", action: unlink)
+        }
+        .controlSize(.small).font(.caption)
+    }
+}
