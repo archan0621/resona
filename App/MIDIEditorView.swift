@@ -18,9 +18,15 @@ struct MIDIEditorView: View {
     @AppStorage("resona.midi.countIn") private var countIn = false
     @AppStorage("resona.midi.countInBeats") private var countInLength = 0
     private var countInBeats: Int {
-        countInLength > 0 ? countInLength : composition.meter.numerator * (countInLength == -2 ? 2 : 1)
+        if countInLength > 0 { return countInLength }
+        let grid = composition.meter
+        let bar = grid.bar(at: signatureCursor)
+        let from = grid.tick(atBar: bar - (countInLength == -2 ? 2 : 1))
+        return grid.beat(at: grid.tick(atBar: bar)) - grid.beat(at: from)
     }
     @State private var customMeter = false
+    @State private var editingSignatureTick = 0
+    @State private var showsSignatures = false
     @State private var cycle: Range<Int>?
     @State private var recordingTrack: MIDITrack?
     @State private var take: MIDITake?
@@ -305,6 +311,7 @@ struct MIDIEditorView: View {
         zoomRecall = nil
         showsChords = !song.chords.isEmpty
         showsTempo = !song.tempoEvents.isEmpty
+        showsSignatures = !song.meter.changes.isEmpty
         flashbacks.removeAll()
         workspace.replaceProject(song)
         activate(song.active)
@@ -421,17 +428,18 @@ struct MIDIEditorView: View {
                 arrangementStart = 0
                 zoomRecall = nil
             }
-            if !transport.isPlaying && composition.tempoEvents.isEmpty && composition.keyChanges.isEmpty && composition.chords.isEmpty && composition.stems.isEmpty &&
+            if !transport.isPlaying && composition.meter.changes.isEmpty && composition.tempoEvents.isEmpty && composition.keyChanges.isEmpty && composition.chords.isEmpty && composition.stems.isEmpty &&
                 composition.tracks.count == 1 && composition.notes.isEmpty && composition.current.controls.isEmpty {
                 flashbacks.removeAll()
                 regionSolo.reset()
                 composition = imported
                 showsTempo = !imported.tempoEvents.isEmpty
+                showsSignatures = !imported.meter.changes.isEmpty
                 activate(0)
             } else {
                 let first = composition.tracks.count
                 try composition.appendMIDI(imported)
-                if imported.tempoEvents != composition.tempoEvents || imported.bpm != composition.bpm {
+                if imported.meter != composition.meter || imported.tempoEvents != composition.tempoEvents || imported.bpm != composition.bpm {
                     tempoImportNotice = UUID()
                 }
                 activate(first)
@@ -468,7 +476,7 @@ struct MIDIEditorView: View {
                           canStep: !transport.isPlaying && take == nil && !rendering,
                           insert: insertStep, tie: tieStep, receive: capture, dismiss: closeKeyboard)
             if let notice = tempoImportNotice {
-                Label("MIDI tracks added using the current project tempo.", systemImage: "info.circle")
+                Label("MIDI tracks added using the current project tempo and time signatures.", systemImage: "info.circle")
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(8)
                     .task(id: notice) {
@@ -508,6 +516,7 @@ struct MIDIEditorView: View {
             midiInput.start()
             showsChords = !composition.chords.isEmpty
             showsTempo = !composition.tempoEvents.isEmpty
+            showsSignatures = !composition.meter.changes.isEmpty
             activate(composition.active)
         }
         .onChange(of: workspace.restoration) { _, _ in
@@ -539,7 +548,9 @@ struct MIDIEditorView: View {
             }
         }
         .sheet(isPresented: $customMeter) {
-            MeterEditor(meter: composition.meter, apply: setMeter)
+            MeterEditor(meter: composition.meter.at(editingSignatureTick)) {
+                setSignature($0, at: editingSignatureTick)
+            }
         }
         .sheet(item: $transform) { input in
             switch input.kind {
@@ -603,7 +614,7 @@ struct MIDIEditorView: View {
         }
         .onChange(of: workspace.rejectedLoopEdits) { errorMessage = loopLimitMessage }
         .onChange(of: composition.meter) { old, new in
-            arrangementStart *= Double(old.barTicks) / Double(new.barTicks)
+            arrangementStart *= Double(old.tick(atBar: composition.bars)) / Double(new.tick(atBar: composition.bars))
             zoomRecall = nil
         }
         .onChange(of: composition.endTick) { _, end in
@@ -1001,6 +1012,11 @@ struct MIDIEditorView: View {
         isFocused = false
     }
 
+    private func editKey(at tick: Int) {
+        keyAnalysis = KeyAnalysis(song: composition, playhead: signatureCursor, notes: selectedNotes,
+                                  time: selectedTime, regions: selectedRegions, target: tick)
+    }
+
     private var keyDisplay: some View {
         let now = min(transport.tick(bpm: composition.bpm), composition.endTick - 1)
         let key = composition.key(at: now)
@@ -1020,32 +1036,68 @@ struct MIDIEditorView: View {
         .help("Analyze MIDI, set a key change or choose a piano roll scale")
     }
 
-    private func setMeter(_ meter: MIDIMeter) {
-        guard meter != composition.meter else { return }
-        if !composition.changeMeter(meter) {
-            errorMessage = "This time signature needs more than 1024 bars to fit the existing music."
+    private var signatureCursor: Int {
+        min(composition.endTick - 1, max(0, transport.tick(bpm: composition.bpm)))
+    }
+
+    private func setSignature(_ value: MIDIMeter?, at tick: Int) {
+        guard composition.setSignature(value, at: tick) else {
+            errorMessage = "This time signature change cannot fit within 1024 bars."
+            return
+        }
+        if tick > 0 { showsSignatures = true }
+    }
+
+    private func moveSignature(_ original: Int, to tick: Int) {
+        guard original != tick else { return }
+        if !composition.moveSignature(from: original, to: tick) {
+            errorMessage = "Choose a free bar within the project for this time signature."
+        }
+    }
+
+    @ViewBuilder private func meterChoices(at tick: Int, checked: Bool) -> some View {
+        ForEach(MIDIMeter.presets, id: \.self) { meter in
+            Button { setSignature(meter, at: tick) } label: {
+                if checked && composition.meter.at(tick) == meter { Label(meter.title, systemImage: "checkmark") }
+                else { Text(meter.title) }
+            }
+        }
+        Divider()
+        Button("Custom…") {
+            editingSignatureTick = tick
+            customMeter = true
         }
     }
 
     private var meterMenu: some View {
-        Menu {
-            ForEach(MIDIMeter.presets, id: \.self) { meter in
-                Button { setMeter(meter) } label: {
-                    if composition.meter == meter { Label(meter.title, systemImage: "checkmark") }
-                    else { Text(meter.title) }
-                }
+        let cursor = signatureCursor
+        let grid = composition.meter
+        let current = grid.changes.last { $0.tick <= cursor }?.tick ?? 0
+        let bar = grid.bar(at: cursor)
+        let start = grid.tick(atBar: bar)
+        let signature = grid.at(cursor)
+        return Menu {
+            Button(showsSignatures ? "Hide Signature Track" : "Show Signature Track") { showsSignatures.toggle() }
+            if start != current {
+                Menu("Add Change at Bar \(bar + 1)") { meterChoices(at: start, checked: false) }
+            }
+            if current > 0 {
+                Button("Delete Change at Bar \(grid.bar(at: current) + 1)") { setSignature(nil, at: current) }
             }
             Divider()
-            Button("Custom…") { customMeter = true }
+            if !grid.changes.isEmpty {
+                Text("Edit from Bar \(grid.bar(at: current) + 1)")
+            }
+            meterChoices(at: current, checked: true)
         } label: {
-            Text(composition.meter.title)
+            Text(signature.title)
                 .font(.system(size: 13, weight: .medium, design: .monospaced))
                 .foregroundStyle(accent).fixedSize()
         }
         .menuStyle(.borderlessButton).menuIndicator(.hidden)
         .fixedSize()
-        .accessibilityLabel("Time Signature").accessibilityValue(composition.meter.title)
-        .help("Set the time signature for all tracks")
+        .accessibilityLabel("Time Signature").accessibilityValue(signature.title)
+        .help("Edit the active time signature or add a change at this bar")
         .disabled(take != nil || rendering)
     }
 
@@ -1089,8 +1141,10 @@ struct MIDIEditorView: View {
 
     private var playheadLabel: String {
         let meter = composition.meter
-        let beat = transport.tick(bpm: composition.bpm) / meter.beatTicks
-        return String(format: "%03d . %d", beat / meter.numerator + 1, beat % meter.numerator + 1)
+        let tick = signatureCursor
+        let bar = meter.bar(at: tick)
+        let beat = (tick - meter.tick(atBar: bar)) / meter.at(tick).beatTicks
+        return String(format: "%03d . %d", bar + 1, beat + 1)
     }
 
     private func openTempoOperations() {
@@ -1177,7 +1231,7 @@ struct MIDIEditorView: View {
     }
 
     private func zoomTracks(_ view: ArrangementViewport, to value: Double) {
-        let head = view.x(playheadBar)
+        let head = view.xForTick(transport.tick(bpm: composition.bpm))
         navigate(view.zoomed(to: value, at: (0...view.width).contains(head) ? head : view.width / 2))
     }
 
@@ -1199,7 +1253,7 @@ struct MIDIEditorView: View {
             guard let audioSelection else { return false }
             if !event.isARepeat { performAudio(audioSelection, .split(transport.tick(bpm: composition.bpm))) }
         case 123, 124:
-            let step = 1 / max(1, log2(Double(view.bars * view.meter.numerator)))
+            let step = 1 / max(1, log2(Double(view.meter.beat(at: composition.endTick))))
             zoomTracks(view, to: view.zoom + (event.keyCode == 124 ? step : -step))
         case 125: laneHeight = min(140, laneHeight + 12)
         case 126: laneHeight = max(60, laneHeight - 12)
@@ -1210,7 +1264,7 @@ struct MIDIEditorView: View {
 
     private var trackAreaMinimum: CGFloat {
         let base: CGFloat = showsLivePiano && pianoDocked ? 100 : 130
-        return base + (showsTempo ? 78 : 0) + (showsChords ? 42 : 0)
+        return base + (showsTempo ? 78 : 0) + (showsChords ? 42 : 0) + (showsSignatures ? 34 : 0)
     }
 
     private var trackArea: some View {
@@ -1219,9 +1273,16 @@ struct MIDIEditorView: View {
                                            zoom: arrangementZoom, start: arrangementStart, meter: composition.meter)
             VStack(spacing: 0) {
                 arrangementRuler(view)
+                if showsSignatures {
+                    MIDISignatureTrackView(song: composition, view: view, playhead: signatureCursor,
+                                           set: setSignature, move: moveSignature, editKey: editKey,
+                                           setKey: { composition.setKey($0, at: $1) },
+                                           moveKey: { composition.moveKey(from: $0, to: $1) })
+                        .disabled(take != nil || rendering)
+                }
                 if showsTempo {
                     TempoTrackView(song: $workspace.composition, view: view,
-                                   step: arrangementSnap.step(barWidth: view.barWidth, division: snapTicks, meter: view.meter),
+                                   snap: arrangementSnap, division: snapTicks,
                                    playhead: transport.tick(bpm: composition.bpm), editing: editTempo, operations: openTempoOperations)
                         .disabled(take != nil || rendering)
                 }
@@ -1248,7 +1309,7 @@ struct MIDIEditorView: View {
                     }
                     .overlay {
                         Canvas { context, size in
-                            drawPlayhead(in: &context, x: view.x(playheadBar), height: size.height, ruler: 0)
+                            drawPlayhead(in: &context, x: view.xForTick(transport.tick(bpm: composition.bpm)), height: size.height, ruler: 0)
                         }
                         .padding(.leading, 185)
                         .allowsHitTesting(false)
@@ -1272,7 +1333,7 @@ struct MIDIEditorView: View {
             .background(ArrangementInput { event, x in
                 guard x >= 185, placement == nil, resizingRegionFrom == nil else { return false }
                 let pointer = x - 185
-                let head = view.x(playheadBar)
+                let head = view.xForTick(transport.tick(bpm: composition.bpm))
                 let anchor = abs(pointer - head) < 14 ? head : pointer
                 if event.type == .magnify {
                     navigate(view.zoomed(to: view.zoom + event.magnification / 2, at: anchor))
@@ -1301,7 +1362,7 @@ struct MIDIEditorView: View {
 
     private func chordLane(_ view: ArrangementViewport) -> some View {
         ChordTrackView(song: $workspace.composition, view: view,
-                       step: arrangementSnap.step(barWidth: view.barWidth, division: snapTicks, meter: view.meter),
+                       snap: arrangementSnap, division: snapTicks,
                        playhead: transport.tick(bpm: composition.bpm),
                        suggested: MIDIChord.matches(inputNotes.velocities.keys).first ?? selectionChords.first,
                        selection: chordSelection, dropTarget: droppingChords, select: selectChord,
@@ -1360,8 +1421,8 @@ struct MIDIEditorView: View {
     private func exportChords(_ blocks: [ChordBlock]) {
         guard let first = blocks.first, let last = blocks.last, !rendering else { return }
         let length = last.endTick - first.startTick
-        let unit = composition.meter.barTicks
-        var song = MIDIComposition(bpm: composition.bpm, bars: (length + unit - 1) / unit, meter: composition.meter)
+        let grid = composition.meter.excerpt(in: first.startTick..<last.endTick)
+        var song = MIDIComposition(bpm: composition.bpm, bars: grid.bars(covering: length), meter: grid)
         song.copyTempo(from: composition, in: first.startTick..<last.endTick)
         song.keyChanges = composition.keys(in: first.startTick..<last.endTick)
         song.current = composition.chordInstrument(blocks, offset: first.startTick)
@@ -1392,7 +1453,7 @@ struct MIDIEditorView: View {
             })
         let number = composition.tracks.count + (composition.stems.firstIndex { $0.id == stem.id } ?? 0) + 1
         return AudioStemRow(stem: binding, number: number, tempoMap: composition.tempoMap, view: view, height: laneHeight,
-                            step: arrangementSnap.step(barWidth: view.barWidth, division: snapTicks, meter: view.meter),
+                            snap: arrangementSnap, division: snapTicks,
                             editing: { started in
                                 editingStem = started
                                 workspace.editing(started)
@@ -1460,7 +1521,7 @@ struct MIDIEditorView: View {
 
     private func arrangementRuler(_ view: ArrangementViewport) -> some View {
         HStack(spacing: 0) {
-            HStack(spacing: 3) {
+            HStack(spacing: 5) {
                 Button {
                     composition.tracks.append(MIDITrack())
                     activate(composition.tracks.count - 1)
@@ -1471,13 +1532,18 @@ struct MIDIEditorView: View {
                     if !showsChords { chordSelection = nil }
                 } label: { Image(systemName: "music.note.list") }
                 .keyboardShortcut("g", modifiers: [])
-                .tint(showsChords ? .purple : nil)
+                .foregroundStyle(showsChords ? Color.purple : .primary)
                 .accessibilityLabel("Chord Track")
                 .accessibilityValue(showsChords ? "On" : "Off")
                 .help("Show Chord Track (G when the keyboard is closed)")
+                Button { showsSignatures.toggle() } label: { Image(systemName: "number") }
+                    .foregroundStyle(showsSignatures ? Color.cyan : .primary)
+                    .accessibilityLabel("Signature Track")
+                    .accessibilityValue(showsSignatures ? "On" : "Off")
+                    .help("Show time and key signatures")
                 Button { showsTempo.toggle() } label: { Image(systemName: "metronome") }
                     .keyboardShortcut("t", modifiers: [.option, .command])
-                    .tint(showsTempo ? .cyan : nil)
+                    .foregroundStyle(showsTempo ? Color.cyan : .primary)
                     .accessibilityLabel("Tempo Track")
                     .accessibilityValue(showsTempo ? "On" : "Off")
                     .help("Show Tempo Track (⌥⌘T)")
@@ -1498,6 +1564,7 @@ struct MIDIEditorView: View {
                 .help("Scroll the arrangement with the playhead")
             }
             .controlSize(.small)
+            .buttonStyle(TrackHeaderButtonStyle())
             .padding(.horizontal, 6)
             .frame(width: 185)
             Canvas { context, size in
@@ -1529,22 +1596,21 @@ struct MIDIEditorView: View {
                 return
             }
             if abs(value.translation.width) < 3 { return }
-            let step = arrangementSnap.step(barWidth: view.barWidth, division: snapTicks, meter: view.meter)
             selectedRegions.removeAll()
-            selectedTime = view.selection(from: value.startLocation.x, to: value.location.x, step: step)
+            selectedTime = view.selection(from: value.startLocation.x, to: value.location.x, snap: arrangementSnap, division: snapTicks)
             selectedNotes.removeAll()
         }.onEnded { value in
-            let step = arrangementSnap.step(barWidth: view.barWidth, division: snapTicks, meter: view.meter)
             if let track, let box = marquee {
                 marquee = nil
                 if box.selection.isEmpty {
                     activate(track)
-                    selectedTime = view.selection(from: value.startLocation.x, to: value.location.x, step: step)
+                    selectedTime = view.selection(from: value.startLocation.x, to: value.location.x, snap: arrangementSnap, division: snapTicks)
                 } else {
                     selectRegions(box.selection, track: track)
                 }
             } else if track == nil && abs(value.translation.width) < 3 {
-                seek(to: view.snappedTick(at: value.location.x, step: min(step, view.meter.beatTicks)))
+                let snap: ArrangementSnap = arrangementSnap == .bar ? .beat : arrangementSnap
+                seek(to: view.snappedTick(at: value.location.x, snap: snap, division: snapTicks))
             }
         }
     }
@@ -1738,7 +1804,7 @@ struct MIDIEditorView: View {
         selectRegions(keys, track: composition.active)
     }
 
-    private func regionDrag(_ region: MIDIRegion, track: Int, view: ArrangementViewport, step: Int) -> some Gesture {
+    private func regionDrag(_ region: MIDIRegion, track: Int, view: ArrangementViewport) -> some Gesture {
         let key = RegionKey(track: composition.tracks[track].id, region: region.id)
         return DragGesture(minimumDistance: 0, coordinateSpace: .global)
             .onChanged { value in
@@ -1762,7 +1828,7 @@ struct MIDIEditorView: View {
                 guard let group = draggingRegions else { return }
                 droppingChords = showsChords && chordFrame.contains(value.location)
                 if droppingChords { placement = nil; return }
-                let delta = view.tickDelta(value.translation.width, step: step)
+                let delta = view.tickDelta(value.translation.width, from: region.startTick, snap: arrangementSnap, division: snapTicks)
                 let rows = Int((value.translation.height / laneHeight).rounded())
                 let copy = flags.contains(.option)
                 if delta == 0 && rows == 0 {
@@ -1826,26 +1892,24 @@ struct MIDIEditorView: View {
     }
 
     private func regionControl(_ region: MIDIRegion, track: Int, view: ArrangementViewport) -> some View {
-        let barWidth = view.barWidth
         let active = composition.active == track && focusedRegion?.id == region.id
-        let step = arrangementSnap.step(barWidth: barWidth, division: snapTicks, meter: view.meter)
         let width = view.tickWidth(region.durationTicks)
         return ZStack(alignment: .trailing) {
             Color.clear
                 .contentShape(Rectangle())
-                .gesture(regionDrag(region, track: track, view: view, step: step))
-                .accessibilityLabel("Region at \(beatPosition(region.startTick)), \(beatLength(region.durationTicks))")
+                .gesture(regionDrag(region, track: track, view: view))
+                .accessibilityLabel("Region at \(beatPosition(region.startTick)), \(beatLength(region.durationTicks, from: region.startTick))")
                 .accessibilityValue(region.isMuted ? "Muted" : "Unmuted")
                 .help(editorTool == .mute ? "Click to mute or unmute this region" : "Shift-click to toggle · Drag to move · Option-drag to copy")
             if active && selectedRegions.count <= 1 {
                 HStack(spacing: 0) {
                     if region.loopPeriod == nil {
-                        regionEdge(region, view: view, step: step, leading: true)
+                        regionEdge(region, view: view, leading: true)
                     }
                     Spacer(minLength: 0)
                     ZStack(alignment: .top) {
-                        regionEdge(region, view: view, step: step, leading: false)
-                        loopHandle(region, view: view, step: step)
+                        regionEdge(region, view: view, leading: false)
+                        loopHandle(region, view: view)
                     }
                 }
             }
@@ -1855,7 +1919,7 @@ struct MIDIEditorView: View {
         .offset(x: view.xForTick(region.startTick), y: 8)
     }
 
-    private func loopHandle(_ region: MIDIRegion, view: ArrangementViewport, step: Int) -> some View {
+    private func loopHandle(_ region: MIDIRegion, view: ArrangementViewport) -> some View {
         Image(systemName: "arrow.clockwise")
             .font(.system(size: 9, weight: .bold))
             .foregroundStyle(region.loopPeriod == nil ? Color.white.opacity(0.8) : .yellow)
@@ -1867,7 +1931,7 @@ struct MIDIEditorView: View {
                     workspace.editing(true)
                     let original = resizingRegionFrom ?? region.endTick
                     resizingRegionFrom = original
-                    let end = original + view.tickDelta(value.translation.width, step: step)
+                    let end = original + view.tickDelta(value.translation.width, from: original, snap: arrangementSnap, division: snapTicks)
                     focusRegion(region.id, track: composition.active)
                     if !composition.current.setLoop(region.id, until: end, limit: composition.bars) {
                         errorMessage = loopLimitMessage
@@ -1879,7 +1943,10 @@ struct MIDIEditorView: View {
             .help("Drag to repeat the source · L toggles looping up to the next region")
     }
 
-    private func regionEdge(_ region: MIDIRegion, view: ArrangementViewport, step: Int, leading: Bool) -> some View {
+    private func regionEdge(_ region: MIDIRegion, view: ArrangementViewport, leading: Bool) -> some View {
+        let fixed = leading ? region.endTick - 1 : region.startTick
+        let step = view.step(at: fixed, snap: arrangementSnap, division: snapTicks)
+        let minimum = view.meter.trimMinimum(in: region.ticks, leading: leading, step: step)
         let width = view.tickWidth(region.durationTicks)
         let original = leading ? region.startTick : region.durationTicks
         return Capsule()
@@ -1892,15 +1959,20 @@ struct MIDIEditorView: View {
                     workspace.editing(true)
                     let start = resizingRegionFrom ?? original
                     resizingRegionFrom = start
-                    let delta = view.tickDelta(value.translation.width, step: step)
-                    resizeRegion(region, value: start + delta, leading: leading, step: step)
+                    let edge = leading ? start : region.startTick + start
+                    let delta = view.tickDelta(value.translation.width, from: edge, snap: arrangementSnap, division: snapTicks)
+                    resizeRegion(region, value: start + delta, leading: leading, minimum: minimum)
                 }
                 .onEnded { _ in resizingRegionFrom = nil; workspace.editing(false); checkpoint() })
             .accessibilityLabel(leading ? "MIDI Region Start" : "MIDI Region Length")
-            .accessibilityValue(leading ? beatPosition(original) : beatLength(original))
+            .accessibilityValue(leading ? beatPosition(original) : beatLength(original, from: region.startTick))
             .accessibilityAdjustableAction { direction in
-                resizeRegion(region, value: original + (direction == .increment ? step : -step),
-                             leading: leading, step: step)
+                let edge = leading ? region.startTick : region.endTick
+                let tick = max(0, direction == .increment ? edge : edge - 1)
+                let localStep = view.step(at: tick, snap: arrangementSnap, division: snapTicks)
+                let cell = view.meter.cell(at: tick, step: localStep)
+                let target = direction == .increment ? cell.upperBound : cell.lowerBound
+                resizeRegion(region, value: original + target - edge, leading: leading, minimum: minimum)
             }
             .help(leading ? "Drag to adjust the start without moving notes" : "Drag to adjust the end")
     }
@@ -2007,12 +2079,12 @@ struct MIDIEditorView: View {
         }
     }
 
-    private func resizeRegion(_ region: MIDIRegion, value: Int, leading: Bool, step: Int) {
+    private func resizeRegion(_ region: MIDIRegion, value: Int, leading: Bool, minimum: Int) {
         focusRegion(region.id, track: composition.active)
         if leading {
-            let latest = region.endTick - min(step, region.durationTicks)
+            let latest = region.endTick - minimum
             composition.current.resizeRegionStart(region.id, to: min(latest, value))
-        } else if !composition.current.resizeRegion(region.id, durationTicks: max(min(step, region.durationTicks), value),
+        } else if !composition.current.resizeRegion(region.id, durationTicks: max(minimum, value),
                                                     limit: composition.bars) {
             errorMessage = loopLimitMessage
         }
@@ -2021,37 +2093,44 @@ struct MIDIEditorView: View {
     private func drawArrangementGrid(in context: inout GraphicsContext, size: CGSize,
                                      view: ArrangementViewport, ruler: Bool) {
         let interval = view.labelInterval
-        let splitRuler = ruler && !composition.keyChanges.isEmpty
+        let splitRuler = ruler && !showsSignatures && !composition.keyChanges.isEmpty
         let labelY = splitRuler ? 8.0 : size.height / 2
+        var nextLabel = -Double.infinity
         for bar in view.visible {
-            let x = view.x(Double(bar))
+            let ticks = view.meter.range(ofBar: bar)
+            let local = view.meter.at(ticks.lowerBound)
+            let x = view.xForTick(ticks.lowerBound)
             let labeled = bar.isMultiple(of: interval)
-            if labeled || view.barWidth > 5 {
+            if labeled || view.tickWidth(ticks.count) > 5 {
                 context.fill(Path(CGRect(x: x, y: 0, width: 1, height: size.height)),
                              with: .color(.white.opacity(labeled ? 0.16 : 0.06)))
             }
-            if ruler && labeled {
+            if ruler && labeled && x >= nextLabel {
+                nextLabel = x + 34
                 context.draw(Text("\(bar + 1)").font(.system(size: 10, design: .monospaced))
                     .foregroundColor(.white.opacity(0.8)),
                              at: CGPoint(x: x + 5, y: labelY), anchor: .leading)
             }
-            let step = arrangementSnap.step(barWidth: view.barWidth, division: snapTicks, meter: view.meter)
-            if step < view.meter.beatTicks && view.tickWidth(step) >= 6 {
-                for tick in stride(from: step, to: view.meter.barTicks, by: step)
-                where !tick.isMultiple(of: view.meter.beatTicks) {
+            let step = view.step(at: ticks.lowerBound, snap: arrangementSnap, division: snapTicks)
+            if step < local.beatTicks && view.tickWidth(step) >= 6 {
+                for tick in stride(from: step, to: ticks.count, by: step)
+                where !tick.isMultiple(of: local.beatTicks) {
                     let y = ruler ? size.height - 4 : 0
                     let line = CGRect(x: x + view.tickWidth(tick), y: y, width: 1, height: size.height - y)
                     context.fill(Path(line), with: .color(.white.opacity(ruler ? 0.24 : 0.04)))
                 }
             }
-            let beatWidth = view.tickWidth(view.meter.beatTicks)
+            let beatWidth = view.tickWidth(local.beatTicks)
             if beatWidth >= 12 {
-                for beat in 1..<view.meter.numerator {
+                for beat in 1..<local.numerator where beat * local.beatTicks < ticks.count {
                     let bx = x + Double(beat) * beatWidth
                     let y = ruler ? size.height - 7 : 0
                     context.fill(Path(CGRect(x: bx, y: y, width: 1, height: size.height - y)),
                                  with: .color(.white.opacity(ruler ? 0.4 : 0.065)))
-                    if ruler && beatWidth >= 60 {
+                    let room = view.tickWidth(ticks.count - beat * local.beatTicks)
+                    let labelWidth = bar < 99 && beat < 9 ? 32.0 : 46.0
+                    if ruler && beatWidth >= labelWidth && room >= labelWidth && bx >= nextLabel {
+                        nextLabel = bx + labelWidth
                         context.draw(Text("\(bar + 1).\(beat + 1)").font(.system(size: 9, design: .monospaced))
                             .foregroundColor(.white.opacity(0.52)),
                                      at: CGPoint(x: bx + 3, y: labelY), anchor: .leading)
@@ -2132,10 +2211,9 @@ struct MIDIEditorView: View {
         }
         let low = part.notes.map(\.pitch).min() ?? 0
         let spread = max(12, (part.notes.map(\.pitch).max() ?? 0) - low)
-        let unit = Double(view.meter.barTicks)
         for note in part.notes {
-            let x = view.x(Double(note.startTick) / unit)
-            let width = Double(note.durationTicks) / unit * view.barWidth
+            let x = view.xForTick(note.startTick)
+            let width = view.tickWidth(note.durationTicks)
             guard x < size.width, x + width > 0 else { continue }
             let y = laneHeight - 15 - Double(note.pitch - low) / Double(spread) * (laneHeight - 44)
             context.fill(Path(CGRect(x: x, y: y, width: max(1, width), height: 2)),
@@ -2145,22 +2223,21 @@ struct MIDIEditorView: View {
 
     private func drawArrangementOverlay(in context: inout GraphicsContext, size: CGSize,
                                         view: ArrangementViewport, active: Bool, ruler: Bool) {
-        let unit = Double(view.meter.barTicks)
         if active, let range = selectedTime {
-            let x = view.x(Double(range.lowerBound) / unit)
-            let width = Double(range.count) / unit * view.barWidth
+            let x = view.xForTick(range.lowerBound)
+            let width = view.tickWidth(range.count)
             let selection = Path(CGRect(x: x, y: 0, width: width, height: size.height))
             context.fill(selection, with: .color(accent.opacity(0.14)))
             context.stroke(selection, with: .color(accent.opacity(0.75)))
         }
         if let cycle {
-            let x = view.x(Double(cycle.lowerBound) / unit)
-            let width = Double(cycle.count) / unit * view.barWidth
+            let x = view.xForTick(cycle.lowerBound)
+            let width = view.tickWidth(cycle.count)
             context.fill(Path(CGRect(x: x, y: 0, width: width, height: ruler ? size.height : 3)),
                          with: .color(.yellow.opacity(0.35)))
         }
         if ruler {
-            drawPlayhead(in: &context, x: view.x(playheadBar), height: size.height, ruler: size.height)
+            drawPlayhead(in: &context, x: view.xForTick(transport.tick(bpm: composition.bpm)), height: size.height, ruler: size.height)
         }
     }
 
@@ -2243,8 +2320,8 @@ struct MIDIEditorView: View {
                 }))
                 .help("Loop selected regions (L)")
                 if region.loopPeriod != nil {
-                    LabeledContent("Source", value: beatLength(region.sourceLength))
-                    LabeledContent("Total", value: beatLength(region.durationTicks))
+                    LabeledContent("Source", value: beatLength(region.sourceLength, from: region.startTick))
+                    LabeledContent("Total", value: beatLength(region.durationTicks, from: region.startTick))
                 }
             }
             if selectedNotes.count > 1 {
@@ -2255,7 +2332,7 @@ struct MIDIEditorView: View {
                 Divider()
                 LabeledContent("Pitch", value: MIDINote.name(composition.notes[index].pitch))
                 LabeledContent("Position", value: beatPosition(composition.notes[index].startTick))
-                LabeledContent("Length", value: beatLength(composition.notes[index].durationTicks))
+                LabeledContent("Length", value: beatLength(composition.notes[index].durationTicks, from: composition.notes[index].startTick))
                 VStack(alignment: .leading) {
                     Text("Velocity  \(composition.notes[index].velocity)")
                     Slider(value: Binding(
@@ -2542,15 +2619,15 @@ struct MIDIEditorView: View {
     private var timeRuler: some View {
         Canvas { context, size in
             let grid = rollGrid
-            let barWidth = grid.beatWidth * Double(grid.beatsPerBar)
-            let interval = 1 << max(0, Int(ceil(log2(34 / barWidth))))
+            var previousLabel = -Double.infinity
             for beat in grid.visibleBeats(scrollX: scrollX, width: size.width) {
-                let x = Double(beat) * grid.beatWidth - scrollX
-                let isBar = beat.isMultiple(of: grid.beatsPerBar)
+                let x = grid.x(at: beat) - scrollX
+                let isBar = grid.isBar(beat)
                 let tick = CGRect(x: x, y: isBar ? 0 : 20, width: 1, height: size.height)
                 context.fill(Path(tick), with: .color(.white.opacity(isBar ? 0.35 : 0.2)))
-                let bar = beat / grid.beatsPerBar
-                if isBar && beat < grid.beatCount && bar.isMultiple(of: interval) {
+                if isBar && beat < grid.beatCount && x - previousLabel >= 34 {
+                    let bar = grid.bar(at: beat)
+                    previousLabel = x
                     let label = Text("\(bar + 1)").font(.system(size: 10, design: .monospaced))
                     context.draw(label.foregroundColor(.white.opacity(0.85)),
                                  at: CGPoint(x: x + 7, y: 13), anchor: .leading)
@@ -2685,13 +2762,13 @@ struct MIDIEditorView: View {
         if let take { return "Recording · \(take.notes.count) notes · \(take.controls.count) controller events" }
         if let ticks = selectedTime {
             if selectionMuted { return "\(muteSummary.count) muted in range" }
-            let unit = composition.meter.barTicks
-            if ticks.lowerBound.isMultiple(of: unit), ticks.upperBound.isMultiple(of: unit) {
-                let first = ticks.lowerBound / unit + 1
-                let last = ticks.upperBound / unit
+            let grid = composition.meter
+            let first = grid.bar(at: ticks.lowerBound) + 1
+            let last = grid.bar(at: ticks.upperBound)
+            if ticks.lowerBound == grid.tick(atBar: first - 1), ticks.upperBound == grid.tick(atBar: last) {
                 return first == last ? "Bar \(first) selected" : "Bars \(first)–\(last) selected"
             }
-            return "\(beatPosition(ticks.lowerBound)) · \(beatLength(ticks.count)) selected"
+            return "\(beatPosition(ticks.lowerBound)) · \(beatLength(ticks.count, from: ticks.lowerBound)) selected"
         }
         if selectionMuted {
             let count = muteSummary.count
@@ -2717,7 +2794,7 @@ struct MIDIEditorView: View {
         }
         if selectedRegions.count > 1 { return "\(selectedRegions.count) regions selected" }
         if regionSelected, let region = focusedRegion {
-            return "MIDI Region · \(beatPosition(region.startTick)) · \(beatLength(region.durationTicks))"
+            return "MIDI Region · \(beatPosition(region.startTick)) · \(beatLength(region.durationTicks, from: region.startTick))"
         }
         return composition.notes.count == 1 ? "1 note" : "\(composition.notes.count) notes"
     }
@@ -2726,8 +2803,14 @@ struct MIDIEditorView: View {
         composition.meter.position(tick)
     }
 
-    private func beatLength(_ ticks: Int) -> String {
-        String(format: "%.2f beats", Double(ticks) / Double(composition.meter.beatTicks))
+    private func beatLength(_ ticks: Int, from start: Int) -> String {
+        let meter = composition.meter
+        func position(_ tick: Int) -> Double {
+            let beat = meter.beat(at: tick)
+            let left = meter.tick(atBeat: beat)
+            return Double(beat) + Double(tick - left) / Double(meter.tick(atBeat: beat + 1) - left)
+        }
+        return String(format: "%.2f beats", position(start + ticks) - position(start))
     }
 
     private func previewSelection() {
@@ -2836,18 +2919,21 @@ struct MIDIEditorView: View {
                            with: .color(.white.opacity(0.08)))
         }
         let meter = composition.meter
-        let end = composition.endTick
-        for tick in stride(from: 0, through: end, by: meter.beatTicks) {
-            let line = CGRect(x: xPosition(for: tick), y: 0, width: 0.5, height: gridHeight)
-            context.stroke(Path(line), with: .color(.white.opacity(tick.isMultiple(of: meter.barTicks) ? 0.4 : 0.18)))
-        }
-        for bar in stride(from: 0, to: end, by: meter.barTicks) {
-            for offset in stride(from: snapTicks, to: meter.barTicks, by: snapTicks)
-                where !offset.isMultiple(of: meter.beatTicks) {
-                let line = CGRect(x: xPosition(for: bar + offset), y: 0, width: 0.5, height: gridHeight)
+        for bar in 0..<composition.bars {
+            let range = meter.range(ofBar: bar)
+            let beat = meter.at(range.lowerBound).beatTicks
+            for tick in stride(from: range.lowerBound, to: range.upperBound, by: beat) {
+                let line = CGRect(x: xPosition(for: tick), y: 0, width: 0.5, height: gridHeight)
+                context.stroke(Path(line), with: .color(.white.opacity(tick == range.lowerBound ? 0.4 : 0.18)))
+            }
+            for offset in stride(from: snapTicks, to: range.count, by: snapTicks)
+                where !offset.isMultiple(of: beat) {
+                let line = CGRect(x: xPosition(for: range.lowerBound + offset), y: 0, width: 0.5, height: gridHeight)
                 context.stroke(Path(line), with: .color(.white.opacity(0.07)))
             }
         }
+        let closing = CGRect(x: gridWidth, y: 0, width: 0.5, height: gridHeight)
+        context.stroke(Path(closing), with: .color(.white.opacity(0.4)))
         for layer in rollLayers {
             let color = layered ? rollColor(layer.index) : accent
             if layered {
@@ -3228,7 +3314,9 @@ struct MIDIEditorView: View {
                     return
                 }
                 guard var drag else { return }
-                let dx = Int((value.translation.width / xPosition(for: snapTicks)).rounded())
+                let distance = value.translation.width / xPosition(for: 1)
+                let origin = drag.snapOrigin
+                let dx = composition.meter.dragDelta(distance, from: origin, step: snapTicks)
                 let dy = Int((value.translation.height / rowHeight).rounded())
                 if drag.copying {
                     guard dx != 0 || dy != 0 else { return }
@@ -3237,7 +3325,7 @@ struct MIDIEditorView: View {
                           let ids = group.paste(into: &composition, at: group.ticks.lowerBound) else { return }
                     let copies = composition.tracks.flatMap(\.notes).filter { ids.contains($0.id) }
                     drag = NoteDrag(originals: Dictionary(uniqueKeysWithValues: copies.map { ($0.id, $0) }),
-                                    copySource: source, sourceIDs: selectedNotes)
+                                    copySource: source, sourceIDs: selectedNotes, copiedOrigin: origin)
                     self.drag = drag
                     selectedNotes = Set(drag.originals.keys)
                 }
@@ -3247,9 +3335,10 @@ struct MIDIEditorView: View {
                     self.drag = drag
                     let flags = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags
                     let mode: LengthMode = flags.contains(.shift) ? (flags.contains(.option) ? .equal : .align) : .relative
-                    composition.resizeNotes(drag.originals, anchor: anchor, edge: edge, mode: mode, ticks: dx * snapTicks, across: layered)
+                    composition.resizeNotes(drag.originals, anchor: anchor, edge: edge, mode: mode, ticks: dx,
+                                            across: layered, constrainToRegion: rollScope.isRegionSelection)
                 } else {
-                    composition.dragNotes(drag.originals, ticks: dx * snapTicks, semitones: -dy,
+                    composition.dragNotes(drag.originals, ticks: dx, semitones: -dy,
                                           pitchRange: lowestPitch...highestPitch, resizing: false, across: layered)
                 }
                 if audition {
@@ -3379,10 +3468,9 @@ struct MIDIEditorView: View {
             let row = max(lowestPitch, min(highestPitch, highestPitch - Int(point.y / rowHeight)))
             let pitch = quantization.snapNew && !composition.current.drums ? quantization.pitches.nearest(row) : row
             let cell = composition.meter.cell(at: min(composition.endTick - 1, max(0, tick)), step: snapTicks)
-            let start = max(layered && focusedRegionID != nil ? focusedRegion?.startTick ?? 0 : 0, cell.lowerBound)
-            let note = MIDINote(pitch: pitch, startTick: start,
-                                durationTicks: min(MIDIComposition.ticksPerBeat,
-                                                   composition.endTick - start))
+            let region = focusedRegionID == nil ? nil : focusedRegion
+            let span = rollScope.pencilSpan(in: region, cell: cell, end: composition.endTick)
+            let note = MIDINote(pitch: pitch, startTick: span.lowerBound, durationTicks: span.count)
             composition.notes.append(note)
             focusedRegionID = composition.current.regions.first { $0.ticks.contains(note.startTick) }?.id
             selectedNotes = [note.id]
@@ -3935,6 +4023,13 @@ private struct NoteDrag {
     var copying = false
     var copySource: MIDIComposition?
     var sourceIDs: Set<UUID> = []
+    var copiedOrigin: Int?
+
+    var snapOrigin: Int {
+        if let copiedOrigin { return copiedOrigin }
+        guard let anchor, let note = originals[anchor] else { return 0 }
+        return note.startTick + (edge == .end ? note.durationTicks : 0)
+    }
 }
 
 struct MIDIExport: Transferable {
@@ -4053,7 +4148,7 @@ private struct TempoEntry: View {
     }
 }
 
-private struct MeterEditor: View {
+struct MeterEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var numerator: Int
     @State private var denominator: Int
@@ -4087,5 +4182,15 @@ private struct MeterEditor: View {
             }
         }
         .padding(22).frame(width: 380)
+    }
+}
+
+
+private struct TrackHeaderButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.frame(width: 22, height: 22)
+            .background(.white.opacity(configuration.isPressed ? 0.16 : 0),
+                        in: RoundedRectangle(cornerRadius: 4))
+            .contentShape(Rectangle())
     }
 }

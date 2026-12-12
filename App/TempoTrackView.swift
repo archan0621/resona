@@ -3,7 +3,8 @@ import SwiftUI
 struct TempoTrackView: View {
     @Binding var song: MIDIComposition
     let view: ArrangementViewport
-    let step: Int
+    let snap: ArrangementSnap
+    let division: Int
     let playhead: Int
     let editing: (Bool) -> Void
     let operations: () -> Void
@@ -330,7 +331,7 @@ struct TempoTrackView: View {
 
     private func tap(_ location: CGPoint, double: Bool, points: [MIDITempoPoint],
                      scale: ClosedRange<Int>, onCurve: Bool) {
-        let tick = hit(location, in: points, scale: scale)?.tick ?? view.snappedTick(at: location.x, step: step)
+        let tick = hit(location, in: points, scale: scale)?.tick ?? view.snappedTick(at: location.x, snap: snap, division: division)
         // A click near a handle may snap to its occupied tick. Keep the existing value intact.
         if tick == 0 || song.tempoEvents.contains(where: { $0.tick == tick }) {
             if double { beginEntry(at: tick) }
@@ -439,7 +440,7 @@ struct TempoTrackView: View {
         var tick = original.tick
         if state.horizontal, tick > 0 || state.copying {
             let x = state.viewport.xForTick(tick) + delta.width
-            tick = state.viewport.snappedTick(at: x, step: step)
+            tick = state.viewport.snappedTick(at: x, snap: snap, division: division)
         }
         let units = state.fine ? 0.2 : Double(state.scale.upperBound - state.scale.lowerBound) / (height - 2 * inset)
         let bpm = state.horizontal ? original.bpm : min(999, max(4, original.bpm - Int((delta.height * units).rounded())))
