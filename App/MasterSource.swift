@@ -50,18 +50,59 @@ final class MasterSource: Sendable {
     func discardSnapshot() { directory.discard() }
 
     static func load(_ url: URL) async throws -> MasterSource {
+        try await prepare { snapshot in
+            try copy(url, to: snapshot)
+            return url
+        }
+    }
+
+    static func bounce(_ song: MIDIComposition, title: String, range: Range<Int>?, tail: Bool) async throws -> MasterSource {
+        try Task.checkCancellation()
+        let frames = try MIDITransport.bounceFrameCount(song, range: range, tail: tail)
+        guard (22_050...24_000_000).contains(frames) else { throw BounceError.length }
+        guard song.outputVolume > 0, song.hasAudibleContent else { throw BounceError.silent }
+        return try await prepare(expectedFrames: frames) { snapshot in
+            try MIDITransport.renderWAV(song, to: snapshot, range: range, tail: tail, floatingPoint: true)
+            // The display name is also the suggested export stem. Never use it as a write path.
+            return snapshot.deletingLastPathComponent().appendingPathComponent("Display", isDirectory: true)
+                .appendingPathComponent(displayName(title)).appendingPathExtension("wav")
+        }
+    }
+
+    private static func displayName(_ title: String) -> String {
+        let separators = CharacterSet(charactersIn: "/:\\").union(.controlCharacters).union(.whitespacesAndNewlines)
+        var name = title.components(separatedBy: separators).filter { !$0.isEmpty }.joined(separator: " ")
+        if name.lowercased().hasSuffix(".wav") { name.removeLast(4) }
+        let edges = CharacterSet(charactersIn: " .")
+        var stem = ""
+        for character in name.trimmingCharacters(in: edges) {
+            guard stem.utf8.count + character.utf8.count <= 200 else { break }
+            stem.append(character)
+        }
+        let result = stem.trimmingCharacters(in: edges)
+        return result.isEmpty ? "Mix" : result
+    }
+
+    private static func prepare(expectedFrames: Int64? = nil,
+                                write: @escaping @Sendable (URL) throws -> URL) async throws -> MasterSource {
         try Task.checkCancellation()
         let worker = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
             let directory = try MasteringDirectory()
             let snapshot = directory.url.appendingPathComponent("Original.wav")
-            try copy(url, to: snapshot)
+            let url = try write(snapshot)
             try Task.checkCancellation()
             let info = try validate(snapshot)
+            if let expectedFrames {
+                guard info.sampleRate == 44_100, info.sampleCount == expectedFrames, info.channelCount == 2,
+                      info.bitsPerSample == 32 else { throw CocoaError(.fileReadCorruptFile) }
+            }
             let waveform = try await MasterWaveformData.load(url: snapshot)
             try Task.checkCancellation()
             guard abs(waveform.duration - info.duration) < 0.5 / info.sampleRate else {
                 throw CocoaError(.fileReadCorruptFile)
             }
+            if expectedFrames != nil, waveform.peak <= 0.00001 { throw BounceError.silent }
             return MasterSource(url: url, directory: directory, info: info, waveform: waveform)
         }
         return try await withTaskCancellationHandler {
@@ -70,6 +111,17 @@ final class MasterSource: Sendable {
             return source
         } onCancel: {
             worker.cancel()
+        }
+    }
+
+    private enum BounceError: LocalizedError {
+        case length, silent
+
+        var errorDescription: String? {
+            switch self {
+            case .length: "Choose a mix or selection lasting at least half a second and up to 24 million frames at 44.1 kHz, including the tail."
+            case .silent: "The mix has no audible signal. Check the selected range, mute and solo buttons, and output level."
+            }
         }
     }
 

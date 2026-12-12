@@ -3,6 +3,83 @@ import XCTest
 @testable import Resona
 
 final class FactoryMasteringTests: XCTestCase {
+    func testSongAndSelectionFeedMasteringWithoutChangingTheMixOrSnapshot() async throws {
+        let song = MIDIComposition(bpm: 120, bars: 1, notes: [
+            MIDINote(pitch: 60, startTick: 0, durationTicks: 360),
+            MIDINote(pitch: 64, startTick: 480, durationTicks: 720),
+            MIDINote(pitch: 67, startTick: 960, durationTicks: 720)
+        ])
+        let original = song
+        let cases: [(Range<Int>?, Bool, Int64)] = [(nil, true, 132_300), (480..<1440, false, 44_100)]
+        for (range, tail, frames) in cases {
+            let title = range == nil ? "../테스트: Mix\nA.WAV" : " .. / : "
+            let source = try await MasterSource.bounce(song, title: title, range: range, tail: tail)
+            defer { source.discardSnapshot() }
+            XCTAssertEqual(source.url.lastPathComponent, range == nil ? "테스트 Mix A.wav" : "Mix.wav")
+            XCTAssertEqual(source.snapshot.lastPathComponent, "Original.wav")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: source.url.path))
+            XCTAssertEqual(source.info.sampleRate, 44_100)
+            XCTAssertEqual(source.info.channelCount, 2)
+            XCTAssertEqual(source.info.bitsPerSample, 32)
+            XCTAssertEqual(source.info.sampleCount, frames)
+            XCTAssertEqual(try AVAudioFile(forReading: source.snapshot).fileFormat.commonFormat, .pcmFormatFloat32)
+            XCTAssertEqual(source.waveform.duration, Double(frames) / 44_100, accuracy: 0.00001)
+            XCTAssertGreaterThan(source.waveform.peak, 0.001)
+            let dry = try Data(contentsOf: source.snapshot)
+            let audition = try await FactoryAudition.prepare(source: source.snapshot, estimatedPCMBytes: frames * 8) { _ in }
+            defer { audition.discardPreviews() }
+            XCTAssertTrue(audition.sourceLoudness.isFinite)
+            XCTAssertEqual(audition.previews.count, FactoryPreset.allCases.count)
+            for preview in audition.previews.values {
+                let info = try WavInfo(url: preview.url)
+                XCTAssertEqual(info.sampleCount, frames)
+                XCTAssertEqual(info.bitsPerSample, 24)
+                XCTAssertEqual(info.sampleRate, 44_100)
+                XCTAssertTrue(preview.loudness.isFinite)
+                XCTAssertLessThanOrEqual(preview.truePeak, -1)
+            }
+            XCTAssertEqual(try Data(contentsOf: source.snapshot), dry)
+            XCTAssertEqual(song, original)
+        }
+    }
+
+    func testMixHandoffRejectsInvalidLengthAndSilence() async throws {
+        let song = MIDIComposition(bpm: 120, bars: 1, notes: [MIDINote(pitch: 60, startTick: 960)])
+        var long = song
+        long.bars = 1024
+        var muted = song
+        muted.current.muted = true
+        let cases: [(MIDIComposition, Range<Int>?, String)] = [
+            (long, nil, "24 million"),
+            (song, 480..<480, "nonempty range"),
+            (song, 0..<(song.endTick + 1), "inside the project"),
+            (song, 0..<479, "half a second"),
+            (muted, nil, "audible signal"),
+            (song, 0..<480, "audible signal")
+        ]
+        for (mix, range, reason) in cases {
+            do {
+                _ = try await MasterSource.bounce(mix, title: "", range: range, tail: false)
+                XCTFail("Accepted an invalid mastering source")
+            } catch {
+                XCTAssertTrue(error.localizedDescription.contains(reason), error.localizedDescription)
+            }
+        }
+    }
+
+    @MainActor
+    func testCancelledMixHandoffDoesNotPublishASnapshot() async throws {
+        let song = MIDIComposition(notes: [MIDINote(pitch: 60, startTick: 0)])
+        let job = Task { @MainActor in
+            try await MasterSource.bounce(song, title: "Cancelled", range: nil, tail: true)
+        }
+        job.cancel()
+        do {
+            _ = try await job.value
+            XCTFail("Published a cancelled mix")
+        } catch is CancellationError {}
+    }
+
     func testStorageBudgetIncludesAll24BitPreviewsAndHandlesUnknownCapacity() {
         let storage = FactoryPreviewStorage(estimatedPCMBytes: 24_000_000 * 2 * 4)
         XCTAssertEqual(storage.requiredBytes, 1_588_239_360)
