@@ -71,7 +71,7 @@ struct LivePianoView: View {
         .padding(.vertical, 9)
         .background(panel)
         .overlay(alignment: .top) { Rectangle().fill(accent.opacity(0.4)).frame(height: 1) }
-        .background(PianoKeyInput(handle: handleKey))
+        .background(MIDIKeyInput(handle: handleKey))
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
             releaseAll()
         }
@@ -146,6 +146,7 @@ struct LivePianoView: View {
         guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
               !(event.window?.firstResponder is NSTextView) else { return false }
 
+        if key == "K", event.modifierFlags.contains(.shift) { return false }
         let began = event.type == .keyDown && !event.isARepeat
         if event.keyCode == 48 {
             guard !event.modifierFlags.contains(.shift) else { return false }
@@ -215,7 +216,7 @@ struct LivePianoView: View {
 }
 
 
-private struct PianoKeyInput: NSViewRepresentable {
+struct MIDIKeyInput: NSViewRepresentable {
     let handle: (NSEvent) -> Bool
 
     func makeNSView(context: Context) -> NSView {
@@ -223,7 +224,8 @@ private struct PianoKeyInput: NSViewRepresentable {
         let coordinator = context.coordinator
         coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) {
             [weak view, weak coordinator] event in
-            guard let window = view?.window, window.isKeyWindow, event.window === window else { return event }
+            guard let view, !view.isHiddenOrHasHiddenAncestor,
+                  let window = view.window, window.isKeyWindow, event.window === window else { return event }
             return coordinator?.handle(event) == true ? nil : event
         }
         return view

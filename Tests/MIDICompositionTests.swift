@@ -591,3 +591,75 @@ extension MIDICompositionTests {
         XCTAssertNil(track.snappedSelection(from: 40, to: 45, step: 120))
     }
 }
+
+extension MIDICompositionTests {
+    @MainActor
+    func testCountInProtectsStartAndCancelsAtCursor() throws {
+        let song = MIDIComposition(bpm: 120, bars: 8)
+        let transport = MIDITransport()
+        transport.seek(to: 1920, in: song)
+        try transport.play(song, metronome: true, countIn: 4)
+        XCTAssertEqual(transport.remainingBeats, 4)
+        XCTAssertNil(transport.captureTick(bpm: song.bpm))
+        transport.setMetronome(false)
+        XCTAssertTrue(transport.isPlaying)
+        transport.pause()
+        XCTAssertEqual(transport.tick(bpm: song.bpm), 1920)
+        XCTAssertEqual(transport.remainingBeats, 0)
+    }
+
+    func testClickAndLeadInShareTimelineButStayOutOfExports() throws {
+        let song = MIDIComposition(bpm: 120, bars: 2, notes: [
+            MIDINote(pitch: 60, startTick: 0), MIDINote(pitch: 72, startTick: 1920)
+        ])
+        let (engine, sequence, _) = try MIDITransport.makeGraph(song, start: 480, leadInBeats: 4)
+        defer { engine.stop() }
+        let click = try MIDITransport.addClick(to: sequence, engine: engine, range: 480..<3840,
+                                               loop: false, countIn: 4)
+        XCTAssertEqual(sequence.tracks.count, 2)
+        var starts: [Double] = []
+        sequence.tracks[0].enumerateEvents(in: AVMakeBeatRange(0, 12)) { event, time, _ in
+            if event is AVMIDINoteEvent { starts.append(time.pointee) }
+        }
+        XCTAssertEqual(starts, [3, 7])
+        var strong: [Double] = []
+        var all: [Double] = []
+        click.enumerateEvents(in: AVMakeBeatRange(0, 12)) { event, time, _ in
+            guard let note = event as? AVMIDINoteEvent else { return }
+            if note.key == 76 { strong.append(time.pointee) }
+            all.append(time.pointee)
+        }
+        XCTAssertEqual(strong, [3, 7])
+        XCTAssertEqual(all, (0...10).map(Double.init))
+        let exported = try MIDIComposition.readMIDI(song.midiData())
+        XCTAssertEqual(exported.tracks.count, 1)
+        XCTAssertEqual(exported.notes.map(\.pitch), [60, 72])
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var silent = song
+        silent.current.muted = true
+        try MIDITransport.renderWAV(silent, to: url)
+        let file = try AVAudioFile(forReading: url)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 44100))
+        try file.read(into: buffer)
+        let samples = try XCTUnwrap(buffer.floatChannelData)[0]
+        let peak = (0..<Int(buffer.frameLength)).reduce(Float(0)) { max($0, abs(samples[$1])) }
+        XCTAssertLessThan(peak, 0.0001)
+    }
+
+    @MainActor
+    func testCountingEndsAndCaptureUsesOriginalTimeline() async throws {
+        let song = MIDIComposition(bpm: 240, bars: 4)
+        let transport = MIDITransport()
+        transport.seek(to: 3840, in: song)
+        try transport.play(song, metronome: false, countIn: 1)
+        defer { transport.stop() }
+        XCTAssertNil(transport.captureTick(bpm: song.bpm))
+        try await Task.sleep(for: .milliseconds(450))
+        transport.update()
+        XCTAssertEqual(transport.remainingBeats, 0)
+        let tick = try XCTUnwrap(transport.captureTick(bpm: song.bpm))
+        XCTAssertGreaterThanOrEqual(tick, 3840)
+        XCTAssertLessThan(tick, 4800)
+    }
+}

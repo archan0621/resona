@@ -10,6 +10,9 @@ struct MIDIEditorView: View {
     private static let arrangementLaneHeight = 76.0
     private let lowestPitch = 0
     private let highestPitch = 127
+    @AppStorage("resona.midi.metronome") private var metronome = false
+    @AppStorage("resona.midi.countIn") private var countIn = false
+    @AppStorage("resona.midi.countInBeats") private var countInBeats = 4
     @State private var cycle: Range<Int>?
     @State private var recordingTrack: MIDITrack?
     @State private var take: MIDITake?
@@ -336,118 +339,174 @@ struct MIDIEditorView: View {
     }
 
     private var transportBar: some View {
-        HStack(spacing: 12) {
-            projectMenu
-            Button { importing = true } label: {
-                Label("Import MIDI", systemImage: "square.and.arrow.down")
-            }
-            .disabled(take != nil)
-            .labelStyle(.iconOnly)
-            .help("Import MIDI as new tracks (⌘I)")
-            .foregroundStyle(accent)
-            Spacer(minLength: 4)
-            HStack(spacing: 12) {
-                Button { seek(to: 0) } label: {
-                    Image(systemName: "backward.end.fill")
+        GeometryReader { geometry in
+            let compact = geometry.size.width < 1000
+            HStack(spacing: compact ? 5 : 10) {
+                projectMenu.frame(maxWidth: compact ? 100 : 164)
+                if !compact {
+                    Button { importing = true } label: {
+                        Image(systemName: "square.and.arrow.down")
+                    }
+                    .accessibilityLabel("Import MIDI")
+                    .disabled(take != nil)
+                    .help("Import MIDI as new tracks (⌘I)")
                 }
+                Spacer(minLength: 0)
+                playbackButtons
+                positionDisplay
+                clickButtons
+                Spacer(minLength: 0)
+                Menu {
+                    Button("MIDI File…") { exportMIDI(composition, filename: "Resona MIDI") }
+                    Button("Audio WAV…", action: exportWAV)
+                        .disabled(composition.audibleTracks.isEmpty)
+                } label: {
+                    Image(systemName: "square.and.arrow.up")
+                }
+                .accessibilityLabel("Export")
+                .help("Export MIDI or WAV")
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .disabled(take != nil || composition.tracks.allSatisfy { $0.notes.isEmpty } || rendering)
+                Button {
+                    if showsLivePiano { closeKeyboard() } else { showsLivePiano = true }
+                } label: { Image(systemName: "pianokeys") }
+                .tint(showsLivePiano ? accent : nil)
+                .keyboardShortcut("k", modifiers: .command)
+                .accessibilityLabel("Piano")
+                .help("Play the selected instrument with the computer keyboard (⌘K)")
+                Button { showsInspector.toggle() } label: { Image(systemName: "sidebar.left") }
+                    .help("Toggle Inspector")
+                Button { isFocused.toggle() } label: {
+                    Image(systemName: isFocused ? "arrow.down.right.and.arrow.up.left" : "viewfinder")
+                }
+                .accessibilityLabel(isFocused ? "Show Track Area" : "Focus Piano Roll")
+                .help(isFocused ? "Show Track Area" : "Focus Piano Roll")
+            }
+            .controlSize(.small)
+            .padding(.horizontal, compact ? 6 : 14)
+            .frame(height: geometry.size.height)
+        }
+        .frame(height: 60)
+        .background(MIDIKeyInput { event in
+            guard event.keyCode == 40, event.type == .keyDown,
+                  event.modifierFlags.intersection([.command, .option, .control]).isEmpty,
+                  !(event.window?.firstResponder is NSTextView) else { return false }
+            if event.modifierFlags.contains(.shift) {
+                if !event.isARepeat && take == nil { countIn.toggle() }
+                return true
+            }
+            guard !showsLivePiano else { return false }
+            if !event.isARepeat { toggleMetronome() }
+            return true
+        })
+        .background(LinearGradient(colors: [Color(white: 0.24), Color(white: 0.18)],
+                                   startPoint: .top, endPoint: .bottom))
+        .overlay(alignment: .bottom) { Divider() }
+    }
+
+    private var playbackButtons: some View {
+        HStack(spacing: 1) {
+            Button { seek(to: 0) } label: { controlIcon("backward.end.fill") }
                 .keyboardShortcut(.return, modifiers: [])
                 .disabled(take != nil || rendering)
                 .help("Go to Beginning (Return)")
                 .accessibilityLabel("Go to Beginning")
-                Button {
-                    if transport.isPlaying { stopPlayback() } else { play() }
-                } label: {
-                    Image(systemName: transport.isPlaying ? "stop.fill" : "play.fill")
-                        .font(.system(size: 14, weight: .semibold))
-                        .frame(width: 24, height: 24)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(accent)
-                .keyboardShortcut(.space, modifiers: [])
-                .accessibilityLabel(transport.isPlaying ? "Stop" : "Play")
-                .help(transport.isPlaying ? "Stop (Space)" : "Play (Space)")
-                .disabled((!transport.isPlaying && composition.audibleTracks.isEmpty) || rendering)
-                Button(action: toggleCycle) {
-                    Image(systemName: "repeat").font(.body.weight(.semibold))
-                        .foregroundStyle(cycle == nil ? Color.secondary : .yellow)
-                }
+            Button {
+                if transport.isPlaying { stopPlayback() } else { play() }
+            } label: {
+                controlIcon(transport.isPlaying ? "stop.fill" : "play.fill",
+                            active: transport.isPlaying ? .green : nil)
+            }
+            .keyboardShortcut(.space, modifiers: [])
+            .accessibilityLabel(transport.isPlaying ? "Stop" : "Play")
+            .help(transport.isPlaying ? "Stop (Space)" : "Play (Space)")
+            .disabled(!transport.isPlaying && !metronome && composition.audibleTracks.isEmpty || rendering)
+            Button(action: toggleRecord) {
+                controlIcon("circle.fill", active: take == nil ? nil : .red)
+                    .foregroundStyle(take == nil ? Color.red : .white)
+            }
+            .disabled(rendering)
+            .keyboardShortcut("r", modifiers: [])
+            .accessibilityLabel(take == nil ? "Record MIDI" : "Finish Recording")
+            .help("Record on the selected track (R)")
+            Button(action: toggleCycle) { controlIcon("repeat", active: cycle == nil ? nil : .yellow) }
                 .disabled(take != nil || rendering)
                 .accessibilityLabel(cycle == nil ? "Cycle Selection" : "Disable Cycle")
                 .keyboardShortcut("l", modifiers: .command)
                 .help("Cycle selected time, bars or region (⌘L)")
-                Button(action: toggleRecord) {
-                    Image(systemName: take == nil ? "record.circle" : "stop.circle.fill")
-                        .font(.title2)
-                        .foregroundStyle(.red)
-                }
-                .buttonStyle(.plain)
-                .disabled(rendering)
-                .keyboardShortcut("r", modifiers: [])
-                .accessibilityLabel(take == nil ? "Record MIDI" : "Finish Recording")
-                .help("Record on the selected track (R)")
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(take == nil ? "BAR / BEAT" : "● REC")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                    Text(playheadLabel)
-                        .font(.system(size: 19, weight: .medium, design: .monospaced))
-                        .foregroundStyle(accent)
-                        .contentTransition(.numericText())
-                }
-                .frame(width: 90, alignment: .leading)
-                Divider().frame(height: 26)
-                Stepper("\(composition.bpm) BPM", value: $workspace.composition.bpm, in: 4...999)
-                    .disabled(take != nil)
-                    .font(.system(.caption, design: .monospaced))
-                    .fixedSize()
-                Text("4/4")
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .fixedSize()
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(surface, in: RoundedRectangle(cornerRadius: 10))
-            .overlay {
-                RoundedRectangle(cornerRadius: 10).strokeBorder(.white.opacity(0.09))
-                    .allowsHitTesting(false)
-            }
-            Spacer(minLength: 4)
-            Menu {
-                Button("MIDI File…") { exportMIDI(composition, filename: "Resona MIDI") }
-                Button("Audio WAV…", action: exportWAV)
-                    .disabled(composition.audibleTracks.isEmpty)
-            } label: {
-                Label("Export", systemImage: "square.and.arrow.up")
-            }
-            .disabled(take != nil || composition.tracks.allSatisfy { $0.notes.isEmpty } || rendering)
-            Button {
-                if showsLivePiano { closeKeyboard() } else { showsLivePiano = true }
-            } label: {
-                Label("Piano", systemImage: "pianokeys")
-            }
-            .tint(showsLivePiano ? accent : nil)
-            .keyboardShortcut("k", modifiers: .command)
-            .help("Play the selected instrument with the computer keyboard (⌘K)")
-            Button {
-                showsInspector.toggle()
-            } label: {
-                Image(systemName: "sidebar.left")
-            }
-            .help("Toggle Inspector")
-            Button {
-                isFocused.toggle()
-            } label: {
-                Image(systemName: isFocused ? "arrow.down.right.and.arrow.up.left" : "viewfinder")
-            }
-            .accessibilityLabel(isFocused ? "Show Track Area" : "Focus Piano Roll")
-            .help(isFocused ? "Show Track Area" : "Focus Piano Roll")
         }
-        .controlSize(.small)
-        .padding(.horizontal, 12)
-        .frame(height: 64)
-        .background(panel)
-        .overlay(alignment: .bottom) { Rectangle().fill(accent.opacity(0.20)).frame(height: 1) }
+        .buttonStyle(.plain)
+        .clipShape(RoundedRectangle(cornerRadius: 5))
+    }
+
+    private func controlIcon(_ name: String, active: Color? = nil) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 13, weight: .semibold))
+            .frame(width: 32, height: 29)
+            .background(active?.opacity(0.78) ?? Color.black.opacity(0.30))
+            .contentShape(Rectangle())
+    }
+
+    private func toggleMetronome() {
+        metronome.toggle()
+        transport.setMetronome(metronome)
+    }
+
+    private var clickButtons: some View {
+        HStack(spacing: 1) {
+            Button { countIn.toggle() } label: {
+                Text(countInBeats == 4 ? "1234" : "\(countInBeats)×")
+                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                    .frame(width: 36, height: 29)
+                    .background(countIn ? Color.purple : Color.black.opacity(0.30))
+                    .contentShape(Rectangle())
+            }
+            .disabled(take != nil)
+            .accessibilityLabel("Count-in")
+            .accessibilityValue(countIn ? "\(countInBeats) beats" : "Off")
+            .help("Count in before recording (⇧K) · Right-click for length")
+            .contextMenu {
+                ForEach([1, 2, 4, 8], id: \.self) { beats in
+                    Button(beats == 1 ? "1 Beat" : "\(beats) Beats") {
+                        countInBeats = beats
+                        countIn = true
+                    }
+                }
+            }
+            Button(action: toggleMetronome) {
+                controlIcon("metronome", active: metronome ? .purple : nil)
+            }
+            .accessibilityLabel("Metronome")
+            .accessibilityValue(metronome ? "On" : "Off")
+            .help("Toggle click (K when the keyboard is closed)")
+        }
+        .buttonStyle(.plain)
+        .clipShape(RoundedRectangle(cornerRadius: 5))
+    }
+
+    private var positionDisplay: some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(transport.remainingBeats > 0 ? "COUNT IN" : take == nil ? "BAR / BEAT" : "● REC")
+                    .font(.system(size: 9, weight: .semibold))
+                Text(transport.remainingBeats > 0 ? "\(transport.remainingBeats)" : playheadLabel)
+                    .font(.system(size: 17, weight: .medium, design: .monospaced))
+            }
+            .frame(width: 82, alignment: .leading)
+            .foregroundStyle(take == nil ? accent : Color.red)
+            Divider().frame(height: 28)
+            Stepper("\(composition.bpm) BPM", value: $workspace.composition.bpm, in: 4...999)
+                .disabled(take != nil)
+                .font(.system(.caption, design: .monospaced))
+                .fixedSize()
+            Divider().frame(height: 28)
+            Text("4/4").font(.system(.caption, design: .monospaced)).fixedSize()
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 43)
+        .background(Color(white: 0.085), in: RoundedRectangle(cornerRadius: 5))
+        .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(.white.opacity(0.16)).allowsHitTesting(false) }
     }
 
     private var playheadLabel: String {
@@ -1372,8 +1431,8 @@ struct MIDIEditorView: View {
     }
 
     private func capture(_ event: MIDITake.Event) {
-        guard take != nil else { return }
-        take?.receive(event, at: transport.tick(bpm: composition.bpm))
+        guard take != nil, let tick = transport.captureTick(bpm: composition.bpm) else { return }
+        take?.receive(event, at: tick)
     }
 
     private func seek(to tick: Int) {
@@ -1404,7 +1463,7 @@ struct MIDIEditorView: View {
         }
         activate(composition.active)
         showsLivePiano = true
-        if !transport.isPlaying { play() }
+        if !transport.isPlaying { play(leadIn: countIn ? countInBeats : 0) }
         if transport.isPlaying {
             recordingTrack = composition.current
             take = MIDITake(bars: composition.bars)
@@ -1437,10 +1496,10 @@ struct MIDIEditorView: View {
         selectedNotes = Set(notes.map(\.id))
     }
 
-    private func play() {
+    private func play(leadIn: Int = 0) {
         do {
             errorMessage = nil
-            try transport.play(composition, cycle: cycle)
+            try transport.play(composition, cycle: cycle, metronome: metronome, countIn: leadIn)
         } catch { errorMessage = error.localizedDescription }
     }
 
