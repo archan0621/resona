@@ -4,6 +4,10 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct MIDIEditorView: View {
+    @ObservedObject var handoff: MasterHandoff
+    @State private var projectID = UUID()
+    @State private var bounceRequest: BounceRequest?
+    @State private var wavName = ""
     private static let storageKey = "resona.midi.composition"
     private static let rulerHeight = 28.0
     private static let arrangementRulerHeight = 30.0
@@ -290,7 +294,6 @@ struct MIDIEditorView: View {
     }
 
     private func restoreDraft() {
-        guard !didRestore else { return }
         didRestore = true
         guard FileManager.default.fileExists(atPath: MIDIProjectSession.recoveryFile.path) else { return }
         do {
@@ -302,6 +305,7 @@ struct MIDIEditorView: View {
     }
 
     private func loadProject(_ song: MIDIComposition) {
+        projectID = UUID()
         regionSolo.reset()
         rollScope = .track
         rollClipboard = nil
@@ -505,8 +509,8 @@ struct MIDIEditorView: View {
                         if !Task.isCancelled && notice == tempoImportNotice { tempoImportNotice = nil }
                     }
             }
-            if let errorMessage {
-                Label(errorMessage, systemImage: "exclamationmark.circle")
+            if let message = errorMessage ?? handoff.warning {
+                Label(message, systemImage: "exclamationmark.circle")
                     .foregroundStyle(.red)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(8)
@@ -533,8 +537,10 @@ struct MIDIEditorView: View {
         .focusedSceneValue(\.projectActions, take == nil && !rendering && !readingAudio ? projectActions : nil)
         .onAppear {
             workspace.undoManager = undoManager
-            restoreDraft()
             midiInput.start()
+            // Returning from Auto Master should preserve the edit selection and visible lanes.
+            guard !didRestore else { return }
+            restoreDraft()
             showsChords = !composition.chords.isEmpty
             showsTempo = !composition.tempoEvents.isEmpty
             showsSignatures = !composition.meter.changes.isEmpty
@@ -563,6 +569,11 @@ struct MIDIEditorView: View {
 
     private var projectDialogs: some View {
         projectView
+        .sheet(item: $bounceRequest) { request in
+            BounceSheet(request: request) { range, tail in
+                bounce(request, range: range, tail: tail)
+            }
+        }
         .sheet(item: $tempoSelection) { selection in
             MIDITempoOperationsView(input: selection) { next in
                 guard selection.song == composition else {
@@ -674,10 +685,10 @@ struct MIDIEditorView: View {
             if case let .failure(error) = result { errorMessage = error.localizedDescription }
         }
         .fileExporter(isPresented: $exportingWAV, item: wavExport,
-                      contentTypes: [.wav], defaultFilename: "Resona MIDI.wav") { result in
+                      contentTypes: [.wav], defaultFilename: wavName) { result in
             wavExport = nil
             if case let .failure(error) = result { errorMessage = error.localizedDescription }
-        }
+        } onCancellation: { wavExport = nil }
     }
 
     private func editVelocity(_ started: Bool) {
@@ -763,13 +774,17 @@ struct MIDIEditorView: View {
                     if !selectedNotes.isEmpty {
                         Button("Selected Notes as MIDI…", action: exportSelectedNotes).disabled(!canExportNotes)
                     }
-                    Button("Audio WAV…", action: exportWAV)
-                        .disabled(!composition.hasAudibleContent)
+                    Divider()
+                    let audible = monitorState.mix.hasAudibleContent
+                    Button("Audio WAV…") { chooseBounce(mastering: false) }
+                        .disabled(!audible)
+                    Button("Send to Auto Master…") { chooseBounce(mastering: true) }
+                        .disabled(!audible)
                 } label: {
                     Image(systemName: "square.and.arrow.up")
                 }
                 .accessibilityLabel("Export")
-                .help("Export MIDI or WAV")
+                .help("Export MIDI or WAV, or send to Auto Master")
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .disabled(take != nil || (composition.stems.isEmpty && !composition.tracks.contains(where: \.hasExportableMIDI)) || rendering)
@@ -4125,22 +4140,52 @@ struct MIDIEditorView: View {
         exportingMIDI = true
     }
 
-    private func exportWAV() {
+    private var bounceRegions: Range<Int>? {
+        guard let audioSelection else { return regionGroup?.ticks }
+        for stem in composition.stems {
+            if let region = stem.regions.first(where: { $0.id == audioSelection }) {
+                let grid = AudioFrameGrid(rate: stem.rate, tempoMap: composition.tempoMap)
+                return region.startTick..<(region.startTick + region.duration(grid))
+            }
+        }
+        return nil
+    }
+
+    private func chooseBounce(mastering: Bool) {
+        guard take == nil, !rendering else { return }
         errorMessage = nil
-        if let time = transport.performanceTick(bpm: composition.bpm) { finishFlashbacks(at: time) }
-        transport.stop()
+        if mastering && !handoff.checkAvailability() { return }
+        stopPlayback()
+        let marker = selectedMarker.flatMap { composition.markerRange(at: $0) }
+        bounceRequest = BounceRequest(song: monitorState.mix, title: project.title, cycle: cycle,
+                                      selection: selectedTime, regions: bounceRegions,
+                                      marker: marker?.lowerBound == selectedMarker ? marker : nil,
+                                      mastering: mastering)
+    }
+
+    private func bounce(_ request: BounceRequest, range: Range<Int>?, tail: Bool) {
+        let song = request.song
+        let title = request.title + (range == nil ? "" : " - Selection")
+        if request.mastering {
+            let mix = MasterHandoff.Mix(projectID: projectID, song: song, title: title, range: range, tail: tail)
+            handoff.send(mix)
+            return
+        }
+
         rendering = true
-        let composition = composition
         Task {
             defer { rendering = false }
             do {
-                let data = try await Task.detached(priority: .userInitiated) {
-                    let url = FileManager.default.temporaryDirectory
-                        .appendingPathComponent(UUID().uuidString).appendingPathExtension("wav")
-                    defer { try? FileManager.default.removeItem(at: url) }
-                    try MIDITransport.renderWAV(composition, to: url)
-                    return try Data(contentsOf: url)
-                }.value
+                let data = try await NativeAudioJobs.shared.run {
+                    try await Task.detached(priority: .userInitiated) {
+                        let directory = try MasteringDirectory()
+                        defer { directory.discard() }
+                        let url = directory.url.appendingPathComponent("Mix.wav")
+                        try MIDITransport.renderWAV(song, to: url, range: range, tail: tail)
+                        return try Data(contentsOf: url, options: .alwaysMapped)
+                    }.value
+                }
+                wavName = title + ".wav"
                 wavExport = MasteredWav(data: data)
                 exportingWAV = true
             } catch { errorMessage = error.localizedDescription }

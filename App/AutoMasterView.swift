@@ -3,6 +3,9 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct AutoMasterView: View {
+    @ObservedObject var handoff: MasterHandoff
+    @State private var projectID: UUID?
+    @State private var visible = false
     @State private var source: MasterSource?
     @State private var session: FactoryAudition?
     @State private var mix = MasterComparison()
@@ -60,17 +63,26 @@ struct AutoMasterView: View {
         .overlay { if isTargeted && !busy && !blind { RoundedRectangle(cornerRadius: 10).stroke(mint, lineWidth: 3) } }
         .dropDestination(for: URL.self) { urls, _ in
             guard !busy, !blind, urls.count == 1, let url = urls.first, url.isFileURL else { return false }
-            render(url)
+            render(.file(url))
             return true
         } isTargeted: { isTargeted = $0 }
         .fileImporter(isPresented: $isPicking, allowedContentTypes: [.wav]) { result in
             switch result {
-            case .success(let url): render(url)
+            case .success(let url): render(.file(url))
             case .failure(let failure): error = failure.localizedDescription
             }
         }
         .onReceive(timer) { _ in if transport.isPlaying { transport.update() } }
-        .onDisappear { transport.pause() }
+        .onAppear {
+            visible = true
+            receiveMix()
+        }
+        .onChange(of: handoff.incoming?.id) { receiveMix() }
+        .onDisappear {
+            visible = false
+            transport.pause()
+            updateAvailability()
+        }
         .fileExporter(isPresented: $isExporting, item: exportItem, contentTypes: [.wav],
                       defaultFilename: exportName) { result in
             exportItem = nil
@@ -79,6 +91,7 @@ struct AutoMasterView: View {
             case .failure(let failure): error = failure.localizedDescription
             }
         } onCancellation: { exportItem = nil }
+        .onChange(of: isExporting) { updateAvailability() }
     }
 
     private var header: some View {
@@ -125,6 +138,8 @@ struct AutoMasterView: View {
             Button("Choose WAV…") { isPicking = true }
                 .accessibilityLabel("Choose Source WAV")
                 .buttonStyle(.borderedProminent).foregroundStyle(surface).controlSize(.large)
+            Button("Go to MIDI → Export → Send to Auto Master…") { handoff.tab = .midi }
+                .buttonStyle(.link)
             Text("Mono or stereo   ·   8–192 kHz   ·   24-bit WAV output")
                 .foregroundStyle(.secondary).font(.caption)
             Spacer()
@@ -367,7 +382,7 @@ struct AutoMasterView: View {
                         .disabled(settings == FactorySettings())
                     Spacer()
                     if pending { Button("Revert") { settings = session.settings } }
-                    Button("Apply") { if let source { render(source.url, adjusting: true) } }
+                    Button("Apply") { if let source { render(.adjust(source)) } }
                         .disabled(!pending)
                 }
             }.controlSize(.small).disabled(busy)
@@ -404,7 +419,8 @@ struct AutoMasterView: View {
 
     private func syncMonitor() {
         guard let session else { return }
-        let level = mix.level(original: session.sourceLoudness, loudness: session.previews.mapValues(\.loudness))
+        let level = mix.level(original: session.sourceLoudness, loudness: session.previews.mapValues(\.loudness),
+                              sourceTruePeak: session.sourceTruePeak)
         transport.select(mix.listening, level: level)
     }
 
@@ -424,23 +440,61 @@ struct AutoMasterView: View {
         playback { try transport.setLoop(range) }
     }
 
-    private func render(_ url: URL, adjusting: Bool = false) {
-        guard !busy, !blind else { return }
+    private func updateAvailability() {
+        handoff.update(busy: busy, blind: blind, pending: pending)
+    }
+
+    private func receiveMix() {
+        guard visible, let incoming = handoff.take() else { return }
+        render(.project(incoming))
+    }
+
+    private enum Input {
+        case file(URL)
+        case project(MasterHandoff.Mix)
+        case adjust(MasterSource)
+    }
+
+    private func render(_ inputRequest: Input) {
+        guard !busy, !blind else { updateAvailability(); return }
         error = nil
         savedMessage = nil
-        work = "Analyzing \(url.lastPathComponent)…"
-        let options = adjusting ? settings : FactorySettings()
+        let adjusting: Bool
+        let nextProjectID: UUID?
+        switch inputRequest {
+        case .adjust:
+            adjusting = true
+            nextProjectID = projectID
+            work = "Updating masters…"
+        case .file(let url):
+            adjusting = false
+            nextProjectID = nil
+            work = "Analyzing \(url.lastPathComponent)…"
+        case .project(let incoming):
+            adjusting = false
+            nextProjectID = incoming.projectID
+            work = "Bouncing \(incoming.title)…"
+        }
+        let refreshing = nextProjectID != nil && nextProjectID == projectID
+        let options = adjusting || refreshing ? settings : FactorySettings()
+        updateAvailability()
         job = Task {
             defer {
                 renderProgress = nil
                 work = nil
                 job = nil
+                updateAvailability()
             }
             do {
                 try await NativeAudioJobs.shared.run {
                     let input: MasterSource
-                    if adjusting, let source { input = source }
-                    else { input = try await MasterSource.load(url) }
+                    switch inputRequest {
+                    case .adjust(let current): input = current
+                    case .file(let url): input = try await MasterSource.load(url)
+                    case .project(let incoming):
+                        input = try await MasterSource.bounce(incoming.song, title: incoming.title,
+                                                              range: incoming.range, tail: incoming.tail)
+                    }
                     let pcmBytes = input.info.sampleCount * Int64(input.info.channelCount) * 4
                     work = "Analyzing loudness and tonal balance…"
                     let prepared = try await FactoryAudition.prepare(source: input.snapshot, estimatedPCMBytes: pcmBytes,
@@ -455,6 +509,7 @@ struct AutoMasterView: View {
                     // Menu and view closures may keep old values alive after the graph swap.
                     let oldSession = session
                     let oldSource = source
+                    projectID = nextProjectID
                     source = input
                     session = prepared
                     Task.detached(priority: .utility) {
@@ -463,14 +518,15 @@ struct AutoMasterView: View {
                     }
                     settings = options
                     if !adjusting {
+                        let preset = refreshing ? mix.master : prepared.recommended
                         mix = MasterComparison()
-                        mix.choose(prepared.recommended)
+                        mix.choose(preset)
                     }
                     syncMonitor()
                     if adjusting {
                         try transport.seek(previous.position)
                         try transport.setLoop(previous.loop)
-                        if previous.playing { try transport.toggle() }
+                        if previous.playing && visible { try transport.toggle() }
                     }
                 }
             } catch is CancellationError {
@@ -485,7 +541,7 @@ struct AutoMasterView: View {
         savedMessage = nil
         work = "Preparing WAV…"
         Task {
-            defer { work = nil }
+            defer { work = nil; updateAvailability() }
             do {
                 let data = try await Task.detached(priority: .userInitiated) {
                     try withExtendedLifetime(session) { try Data(contentsOf: preview.url, options: .alwaysMapped) }

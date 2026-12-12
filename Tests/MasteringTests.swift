@@ -3,6 +3,45 @@ import XCTest
 @testable import Resona
 
 final class MasteringTests: XCTestCase {
+    @MainActor
+    func testMasterHandoffFreezesOneProjectMixAndOnlySwitchesItsOwnWindow() throws {
+        let window = MasterHandoff()
+        let other = MasterHandoff()
+        var song = MIDIComposition(bars: 4, notes: [.init(pitch: 60, startTick: 0)])
+        let mix = MasterHandoff.Mix(projectID: UUID(), song: song, title: "Mix", range: 240..<960, tail: false)
+        XCTAssertTrue(window.send(mix))
+        song.current.notes.removeAll()
+        XCTAssertEqual(window.tab, .autoMaster)
+        XCTAssertEqual(other.tab, .midi)
+        XCTAssertNil(other.take())
+        XCTAssertFalse(window.send(mix))
+        let received = try XCTUnwrap(window.take())
+        XCTAssertEqual(received.id, mix.id)
+        XCTAssertEqual(received.song.current.notes.first?.pitch, 60)
+        XCTAssertEqual(received.range, 240..<960)
+        XCTAssertFalse(received.tail)
+        XCTAssertNil(window.take())
+        XCTAssertFalse(window.send(mix))
+        window.update(busy: false, blind: false, pending: false)
+        XCTAssertTrue(window.send(mix))
+    }
+
+    @MainActor
+    func testMasterHandoffProtectsBlindComparisonsAndUnappliedChanges() {
+        let window = MasterHandoff()
+        let mix = MasterHandoff.Mix(projectID: UUID(), song: MIDIComposition(), title: "Mix", range: nil, tail: true)
+        window.update(busy: false, blind: true, pending: false)
+        XCTAssertFalse(window.send(mix))
+        window.update(busy: false, blind: false, pending: true)
+        XCTAssertFalse(window.send(mix))
+        XCTAssertEqual(window.tab, .midi)
+        XCTAssertNil(window.take())
+        XCTAssertNotNil(window.warning)
+        window.update(busy: false, blind: false, pending: false)
+        XCTAssertNil(window.warning)
+        XCTAssertTrue(window.send(mix))
+    }
+
     func testSavedPresetRendersStereoWavWithPeakCeiling() throws {
         let source = try fixture()
         let output = temporaryWav()
