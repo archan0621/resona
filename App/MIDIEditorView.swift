@@ -2631,6 +2631,8 @@ struct MIDIEditorView: View {
         if let ids = action.apply(to: &song, scope: rollScope, ids: selectedNotes) {
             composition = song
             setNoteSelection(ids)
+        } else if action.exceedsDivisionLimit(in: song, scope: rollScope, ids: selectedNotes) {
+            errorMessage = "This would create too many notes. Choose a longer division or select fewer notes."
         }
     }
 
@@ -2638,7 +2640,7 @@ struct MIDIEditorView: View {
         let raw = point.x / beatWidth * Double(MIDIComposition.ticksPerBeat)
         let repeating = flags.contains(.option)
         let step = flags.contains(.control) && !repeating ? 1 : snapTicks
-        let tick = Int((raw / Double(step)).rounded()) * step
+        let tick = NoteSplice.cutTick(raw, anchor: note, step: step, repeating: repeating)
         cutPreview = NoteCut(anchor: note, tick: tick, repeating: repeating)
     }
 
