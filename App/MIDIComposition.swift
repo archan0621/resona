@@ -3,10 +3,18 @@ import Foundation
 
 struct MIDINote: Codable, Equatable, Identifiable, Sendable {
     var id = UUID()
-    var pitch: Int
-    var startTick: Int
-    var durationTicks: Int = 480
+    var pitch: Int {
+        didSet { if pitch != oldValue { originalPitch = nil } }
+    }
+    var startTick: Int {
+        didSet { if startTick != oldValue { originalTick = nil } }
+    }
+    var durationTicks: Int = 480 {
+        didSet { if durationTicks != oldValue { originalTick = nil } }
+    }
     var velocity: Int = 96
+    var originalPitch: Int?
+    var originalTick: Int?
 
     static func name(_ pitch: Int) -> String {
         let names = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"]
@@ -1032,15 +1040,7 @@ struct MIDITake {
 extension MIDIComposition {
     mutating func quantize(_ ids: Set<UUID>, step: Int) {
         guard step > 0 else { return }
-        let end = bars * Self.ticksPerBar
-        tracks[active].notes = notes.map { original in
-            guard ids.contains(original.id) else { return original }
-            var note = original
-            let nearest = (note.startTick + step / 2) / step
-            let last = max(0, end - note.durationTicks) / step
-            note.startTick = min(nearest, last) * step
-            return note
-        }
+        correct(.time(TimeQuantizer(step: step)), selection: QuantizeSelection(notes: ids))
     }
 
     mutating func buildChord(from root: MIDINote, quality: ChordQuality) -> Set<UUID> {

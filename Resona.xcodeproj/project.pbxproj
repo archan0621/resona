@@ -28,6 +28,7 @@
 		A10101010101010101010109 /* MIDIRegion.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1010101010101010101010A /* MIDIRegion.swift */; };
 		A10101010101010101010117 /* MIDIRegionLoop.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010118 /* MIDIRegionLoop.swift */; };
 		A1010101010101010101011B /* AudioStemRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1010101010101010101011C /* AudioStemRow.swift */; };
+		A1010101010101010101012D /* MIDIQuantization.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1010101010101010101012E /* MIDIQuantization.swift */; };
 		A1010101010101010101012B /* ChordTrackView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1010101010101010101012C /* ChordTrackView.swift */; };
 		A10101010101010101010129 /* ChordTrack.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1010101010101010101012A /* ChordTrack.swift */; };
 		A10101010101010101010127 /* MIDIChord.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010128 /* MIDIChord.swift */; };
@@ -122,6 +123,7 @@
 		A1010101010101010101010A /* MIDIRegion.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIRegion.swift; sourceTree = "<group>"; };
 		A10101010101010101010118 /* MIDIRegionLoop.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIRegionLoop.swift; sourceTree = "<group>"; };
 		A1010101010101010101011C /* AudioStemRow.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AudioStemRow.swift; sourceTree = "<group>"; };
+		A1010101010101010101012E /* MIDIQuantization.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIQuantization.swift; sourceTree = "<group>"; };
 		A1010101010101010101012C /* ChordTrackView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ChordTrackView.swift; sourceTree = "<group>"; };
 		A1010101010101010101012A /* ChordTrack.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ChordTrack.swift; sourceTree = "<group>"; };
 		A10101010101010101010128 /* MIDIChord.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIChord.swift; sourceTree = "<group>"; };
@@ -191,6 +193,7 @@
 				A1010101010101010101010A /* MIDIRegion.swift */,
 				A10101010101010101010118 /* MIDIRegionLoop.swift */,
 				A1010101010101010101011C /* AudioStemRow.swift */,
+				A1010101010101010101012E /* MIDIQuantization.swift */,
 				A1010101010101010101012C /* ChordTrackView.swift */,
 				A1010101010101010101012A /* ChordTrack.swift */,
 				A10101010101010101010128 /* MIDIChord.swift */,
@@ -424,6 +427,7 @@
 				A10101010101010101010109 /* MIDIRegion.swift in Sources */,
 				A10101010101010101010117 /* MIDIRegionLoop.swift in Sources */,
 				A1010101010101010101011B /* AudioStemRow.swift in Sources */,
+				A1010101010101010101012D /* MIDIQuantization.swift in Sources */,
 				A1010101010101010101012B /* ChordTrackView.swift in Sources */,
 				A10101010101010101010129 /* ChordTrack.swift in Sources */,
 				A10101010101010101010127 /* MIDIChord.swift in Sources */,

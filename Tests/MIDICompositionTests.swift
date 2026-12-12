@@ -2368,4 +2368,72 @@ extension MIDICompositionTests {
         XCTAssertTrue(transport.isPlaying)
         XCTAssertGreaterThan(levels.tracks[original.current.id]?.left ?? 0, 0.001)
     }
+
+    func testScaleQuantizerNearestAcrossEveryKeyAndMIDIBoundary() {
+        for root in 0..<12 {
+            for scale in PitchScale.allCases {
+                let quantizer = ScaleQuantizer(root: root, scale: scale)
+                let pitches = (0...127).filter(quantizer.contains)
+                for pitch in 0...127 {
+                    let target = quantizer.nearest(pitch)
+                    XCTAssertTrue(pitches.contains(target))
+                    XCTAssertFalse(pitches.contains { abs($0 - pitch) < abs(target - pitch) })
+                }
+            }
+        }
+        XCTAssertEqual(ScaleQuantizer().nearest(61), 62)
+        XCTAssertEqual(ScaleQuantizer(preferUp: false).nearest(61), 60)
+    }
+
+    func testCorrectionsReapplyFromOriginalAndResetIndependentlyAfterSave() throws {
+        let original = MIDINote(pitch: 61, startTick: 103, durationTicks: 210, velocity: 71)
+        let other = MIDINote(pitch: 66, startTick: 187)
+        var song = MIDIComposition(notes: [original, other])
+        let selection = QuantizeSelection(notes: [original.id])
+        XCTAssertEqual(song.correct(.pitch(ScaleQuantizer()), selection: selection), 1)
+        XCTAssertEqual(song.notes[0].pitch, 62)
+        song.correct(.pitch(ScaleQuantizer(preferUp: false)), selection: selection)
+        XCTAssertEqual(song.notes[0].pitch, 60)
+        song.correct(.time(TimeQuantizer(step: 120, strength: 50)), selection: selection)
+        XCTAssertEqual(song.notes[0].startTick, 112)
+        song.correct(.time(TimeQuantizer(step: 120, swing: 66)), selection: selection)
+        XCTAssertEqual(song.notes[0].startTick, 158)
+        let midi = try MIDIComposition.readMIDI(song.midiData())
+        XCTAssertTrue(midi.notes.contains { $0.pitch == 60 && $0.startTick == 158 && $0.velocity == 71 })
+        var loaded = try MIDIProject.read(MIDIProject(song).data()).composition
+        loaded.correct(.time(nil), selection: selection)
+        XCTAssertEqual(loaded.notes[0].startTick, 103)
+        XCTAssertEqual(loaded.notes[0].pitch, 60)
+        loaded.correct(.pitch(nil), selection: selection)
+        XCTAssertEqual(loaded.notes, [original, other])
+        song.notes[0].pitch = 80
+        song.notes[0].startTick = 300
+        XCTAssertEqual(song.correct(.pitch(nil), selection: selection), 0)
+        XCTAssertEqual(song.correct(.time(nil), selection: selection), 0)
+    }
+
+    func testCorrectionsRespectLoopIterationAndSelectedLanes() throws {
+        var song = MIDIComposition(bars: 3, notes: [MIDINote(pitch: 61, startTick: 38)])
+        let id = song.current.regions[0].id
+        song.current.setLoop(id, until: 5760, limit: 3)
+        let selection = QuantizeSelection(time: 1920..<3840)
+        let before = song
+        XCTAssertEqual(song.correct(.pitch(nil), selection: selection), 0)
+        XCTAssertEqual(song, before)
+        XCTAssertEqual(song.correct(.pitch(ScaleQuantizer()), selection: selection), 1)
+        XCTAssertEqual(song.notes.map(\.pitch), [61, 62, 61])
+        XCTAssertEqual(song.notes.map(\.startTick), [38, 1958, 3878])
+        song.tracks.append(MIDITrack(notes: [MIDINote(pitch: 63, startTick: 39)]))
+        song.tracks.append(MIDITrack(notes: [MIDINote(pitch: 37, startTick: 39)], drums: true))
+        let lanes = QuantizeSelection(regions: Set(song.tracks.dropFirst().map {
+            RegionKey(track: $0.id, region: $0.regions[0].id)
+        }))
+        XCTAssertEqual(song.correct(.pitch(ScaleQuantizer()), selection: lanes), 1)
+        XCTAssertEqual(song.tracks[1].notes[0].pitch, 64)
+        XCTAssertEqual(song.tracks[2].notes[0].pitch, 37)
+        XCTAssertEqual(song.correct(.time(TimeQuantizer(step: 120)), selection: lanes), 2)
+        XCTAssertEqual(song.notes[0].startTick, 38)
+        XCTAssertEqual(song.tracks[2].notes[0].startTick, 0)
+        XCTAssertEqual(try MIDIProject.read(MIDIProject(song).data()).composition, song)
+    }
 }

@@ -57,6 +57,8 @@ struct MIDIProject: Codable, Equatable {
                   track.matchesAccompaniment(song.chords), track.equalizer?.valid != false, track.program < 128, (track.variation ?? 0) < 128, (0...1).contains(track.volume), (-1...1).contains(track.pan),
                   Set(track.notes.map(\.id)).count == track.notes.count else { throw Failure.invalid }
             for note in track.notes {
+                if let pitch = note.originalPitch, !(0...127).contains(pitch) { throw Failure.invalid }
+                if let tick = note.originalTick, !(0..<1024 * MIDIComposition.ticksPerBar).contains(tick) { throw Failure.invalid }
                 guard (0...127).contains(note.pitch), (1...127).contains(note.velocity),
                       (0..<end).contains(note.startTick), note.durationTicks > 0,
                       note.durationTicks <= end - note.startTick else { throw Failure.invalid }
