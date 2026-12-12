@@ -31,6 +31,8 @@ struct MIDIEditorView: View {
         get { workspace.composition }
         nonmutating set { workspace.composition = newValue }
     }
+    @State private var clipboard: MIDIPhrase?
+    @State private var pastedSpan: (ids: Set<UUID>, time: Range<Int>)?
     @State private var selectedNotes: Set<UUID> = []
     @State private var selectedBars: ClosedRange<Int>?
     @State private var selectedRegionRange: Range<Int>?
@@ -102,6 +104,7 @@ struct MIDIEditorView: View {
 
     private func activate(_ index: Int) {
         preview.stop()
+        pastedSpan = nil
         composition.active = index
         focusedRegionID = nil
         selectedNotes.removeAll()
@@ -405,6 +408,12 @@ struct MIDIEditorView: View {
         }
         .frame(height: 60)
         .background(MIDIKeyInput { event in
+            if event.type == .keyDown, !(event.window?.firstResponder is NSTextView),
+               event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
+               let action = PhraseAction(rawValue: event.keyCode) {
+                if !event.isARepeat { editPhrase(action) }
+                return true
+            }
             guard event.keyCode == 40, event.type == .keyDown,
                   event.modifierFlags.intersection([.command, .option, .control]).isEmpty,
                   !(event.window?.firstResponder is NSTextView) else { return false }
@@ -970,6 +979,7 @@ struct MIDIEditorView: View {
             Text("PIANO ROLL")
                 .font(.caption.bold())
                 .tracking(1)
+            Menu("Edit") { phraseMenu }.fixedSize()
             Picker("Piano Roll Tool", selection: $editorTool) {
                 Image(systemName: "pencil").accessibilityLabel("Draw Notes").tag(EditorTool.draw)
                 Image(systemName: "rectangle.dashed").accessibilityLabel("Select Notes").tag(EditorTool.select)
@@ -1153,6 +1163,8 @@ struct MIDIEditorView: View {
 
     @ViewBuilder
     private var noteExportMenu: some View {
+        phraseMenu
+        Divider()
         let range = selectedRegionRange
         let section = range.flatMap { composition.excerpt(in: $0) }
         Button("Export Selected Range as MIDI…") {
@@ -1337,12 +1349,27 @@ struct MIDIEditorView: View {
                         updateNoteSelection(from: value.startLocation, to: value.location)
                         return
                     }
+                    pastedSpan = nil
                     workspace.editing(true)
                     beginDrag(at: value.startLocation)
                 }
-                guard let drag else { return }
+                guard var drag else { return }
                 let dx = Int((value.translation.width / xPosition(for: snapTicks)).rounded())
                 let dy = Int((value.translation.height / rowHeight).rounded())
+                if drag.copying {
+                    guard dx != 0 || dy != 0 else { return }
+                    let copies = drag.originals.values.map { original in
+                        var copy = original
+                        copy.id = UUID()
+                        return copy
+                    }
+                    let source = composition.current
+                    composition.notes.append(contentsOf: copies)
+                    drag = NoteDrag(originals: Dictionary(uniqueKeysWithValues: copies.map { ($0.id, $0) }),
+                                    resizing: false, copySource: source, sourceIDs: selectedNotes)
+                    self.drag = drag
+                    selectedNotes = Set(drag.originals.keys)
+                }
                 composition.dragNotes(drag.originals, ticks: dx * snapTicks, semitones: -dy,
                                       pitchRange: lowestPitch...highestPitch, resizing: drag.resizing)
                 if audition {
@@ -1359,6 +1386,11 @@ struct MIDIEditorView: View {
                 }
                 selectionBox = nil
                 lastDragPitches.removeAll()
+                if let drag, let source = drag.copySource,
+                   composition.notes.filter({ selectedNotes.contains($0.id) }).allSatisfy({ drag.originals[$0.id] == $0 }) {
+                    composition.current = source
+                    selectedNotes = drag.sourceIDs
+                }
                 if drag != nil { checkpoint() }
                 drag = nil
                 workspace.editing(false)
@@ -1414,7 +1446,8 @@ struct MIDIEditorView: View {
             let originals = composition.notes.filter { selectedNotes.contains($0.id) }
             let rect = noteRect(note)
             drag = NoteDrag(originals: Dictionary(uniqueKeysWithValues: originals.map { ($0.id, $0) }),
-                            resizing: point.x >= rect.maxX - min(8, rect.width / 3))
+                            resizing: point.x >= rect.maxX - min(8, rect.width / 3),
+                            copying: NSEvent.modifierFlags.contains(.option))
         } else {
             let pitch = max(lowestPitch, min(highestPitch,
                 highestPitch - Int(point.y / rowHeight)))
@@ -1441,6 +1474,60 @@ struct MIDIEditorView: View {
     private func noteName(_ pitch: Int) -> String {
         let names = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"]
         return "\(names[pitch % 12])\(pitch / 12 - 1)"
+    }
+
+    private enum PhraseAction: UInt16 {
+        case selectAll = 0, cut = 7, copy = 8, paste = 9, repeatNotes = 15
+    }
+
+    private var selectedPhrase: MIDIPhrase? {
+        let time = selectedRegionRange ?? selectedBarTicks ?? (regionSelected ? regionTicks : nil)
+        let span = pastedSpan?.ids == selectedNotes ? pastedSpan?.time : nil
+        return MIDIPhrase(composition.current, ids: selectedNotes, time: time, span: span)
+    }
+
+    @ViewBuilder
+    private var phraseMenu: some View {
+        let empty = selectedPhrase == nil
+        Group {
+            Button("Cut Notes    ⌘X") { editPhrase(.cut) }.disabled(empty)
+            Button("Copy Notes    ⌘C") { editPhrase(.copy) }.disabled(empty)
+            Button("Paste at Playhead    ⌘V") { editPhrase(.paste) }.disabled(clipboard == nil)
+            Button("Repeat Notes    ⌘R") { editPhrase(.repeatNotes) }.disabled(empty)
+            Divider()
+            Button("Select All Notes    ⌘A") { editPhrase(.selectAll) }.disabled(composition.notes.isEmpty)
+        }
+        .disabled(take != nil || rendering)
+    }
+
+    private func editPhrase(_ action: PhraseAction) {
+        guard take == nil, !rendering, drag == nil, !editingVelocity else { return }
+        switch action {
+        case .selectAll:
+            activate(composition.active)
+            selectedNotes = Set(composition.notes.map(\.id))
+        case .cut, .copy:
+            guard let phrase = selectedPhrase else { return }
+            clipboard = phrase
+            if action == .cut {
+                composition.cut(phrase)
+                activate(composition.active)
+            }
+        case .paste, .repeatNotes:
+            guard let phrase = action == .paste ? clipboard : selectedPhrase else { return }
+            let tick = action == .paste ? transport.tick(bpm: composition.bpm) : phrase.range.upperBound
+            guard let ids = composition.paste(phrase, at: tick) else {
+                errorMessage = "The notes would extend beyond the 1024-bar project limit."
+                return
+            }
+            selectedBars = nil
+            selectedRegionRange = nil
+            regionSelected = false
+            selectedNotes = ids
+            pastedSpan = (ids, tick..<(tick + phrase.range.count))
+            focusedRegionID = composition.current.regions.first { $0.ticks.contains(tick) }?.id
+            previewSelection()
+        }
     }
 
     private func deleteSelected() {
@@ -1568,6 +1655,9 @@ private enum EditorTool: Hashable {
 private struct NoteDrag {
     let originals: [UUID: MIDINote]
     let resizing: Bool
+    var copying = false
+    var copySource: MIDITrack?
+    var sourceIDs: Set<UUID> = []
 }
 
 struct MIDIExport: Transferable {

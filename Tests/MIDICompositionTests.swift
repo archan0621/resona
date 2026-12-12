@@ -696,3 +696,52 @@ extension MIDICompositionTests {
         }
     }
 }
+
+extension MIDICompositionTests {
+    @MainActor
+    func testPasteAcrossTracksPreservesTimingAndUndoesGrowth() throws {
+        let a = MIDINote(pitch: 67, startTick: 120, durationTicks: 83, velocity: 101)
+        let b = MIDINote(pitch: 72, startTick: 346, durationTicks: 221, velocity: 52)
+        var song = MIDIComposition(bars: 1, notes: [a, b, MIDINote(pitch: 65, startTick: 200)])
+        let phrase = try XCTUnwrap(MIDIPhrase(song.current, ids: [a.id, b.id], time: nil))
+        song.tracks.append(MIDITrack(program: 24))
+        song.active = 1
+        let workspace = MIDIWorkspace(song)
+        let manager = UndoManager()
+        manager.groupsByEvent = false
+        workspace.undoManager = manager
+        manager.beginUndoGrouping()
+        let ids = try XCTUnwrap(workspace.composition.paste(phrase, at: 1800))
+        manager.endUndoGrouping()
+        let pasted = workspace.composition
+        XCTAssertEqual(pasted.bars, 2)
+        XCTAssertEqual(pasted.notes.map(\.startTick), [1800, 2026])
+        XCTAssertEqual(pasted.notes.map(\.pitch), [67, 72])
+        XCTAssertEqual(pasted.notes.map(\.durationTicks), [83, 221])
+        XCTAssertEqual(pasted.notes.map(\.velocity), [101, 52])
+        XCTAssertEqual(pasted.current.program, 24)
+        XCTAssertEqual(pasted.tracks[0], song.tracks[0])
+        XCTAssertTrue(ids.isDisjoint(with: [a.id, b.id]))
+        manager.undo()
+        XCTAssertEqual(workspace.composition, song)
+        manager.redo()
+        XCTAssertEqual(workspace.composition, pasted)
+    }
+
+    func testTimeCutSplitsSustainedNotesAndRepeatPreservesRests() throws {
+        var song = MIDIComposition(notes: [MIDINote(pitch: 60, startTick: 0, durationTicks: 1200)])
+        let cut = try XCTUnwrap(MIDIPhrase(song.current, ids: [], time: 300..<900))
+        song.cut(cut)
+        XCTAssertEqual(song.notes.map(\.startTick), [0, 900])
+        XCTAssertEqual(song.notes.map(\.durationTicks), [300, 300])
+        XCTAssertEqual(cut.notes.first?.durationTicks, 600)
+        let phrase = try XCTUnwrap(MIDIPhrase(song.current, ids: [], time: 480..<1440))
+        let ids = try XCTUnwrap(song.paste(phrase, at: 1440))
+        let next = try XCTUnwrap(MIDIPhrase(song.current, ids: ids, time: nil, span: 1440..<2400))
+        XCTAssertNotNil(song.paste(next, at: next.range.upperBound))
+        XCTAssertEqual(song.notes.map(\.startTick), [0, 900, 1860, 2820])
+        let saved = try MIDIProject(song).data()
+        XCTAssertNil(song.paste(phrase, at: 1024 * 1920 - 959))
+        XCTAssertEqual(song, try MIDIProject.read(saved).composition)
+    }
+}
