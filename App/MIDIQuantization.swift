@@ -54,12 +54,15 @@ struct TimeQuantizer {
     var strength = 100
     var swing = 50
 
-    func nearest(_ tick: Int, within bounds: ClosedRange<Int>) -> Int {
-        guard step > 0, step <= MIDIComposition.ticksPerBar else { return tick }
+    func nearest(_ tick: Int, within bounds: ClosedRange<Int>, meter: MIDIMeter = .common) -> Int {
+        guard step > 0, step <= MIDIComposition.ticksPerBeat * 4 else { return tick }
+        // Restart swing at each downbeat. A partial pair ends on the next bar line.
+        let barStart = tick - tick % meter.barTicks
         let pair = 2 * step
-        let start = tick / pair * pair
+        let start = barStart + (tick - barStart) / pair * pair
+        let end = min(start + pair, barStart + meter.barTicks)
         let offbeat = Int((Double(pair * min(75, max(0, swing))) / 100).rounded())
-        let candidates = [start, start + offbeat, start + pair].filter(bounds.contains)
+        let candidates = [start, min(start + offbeat, end), end].filter(bounds.contains)
         guard let target = candidates.min(by: {
             let a = abs($0 - tick), b = abs($1 - tick)
             return a == b ? $0 > $1 : a < b
@@ -138,7 +141,7 @@ extension MIDIComposition {
                     guard lower <= upper else { continue }
                     let source = event.originalTick ?? event.startTick
                     guard (lower...upper).contains(source) else { continue }
-                    let target = grid?.nearest(source, within: lower...upper) ?? source
+                    let target = grid?.nearest(source, within: lower...upper, meter: meter) ?? source
                     guard target != event.startTick else { continue }
                     events[i].startTick = target
                     events[i].originalTick = target == source ? nil : source

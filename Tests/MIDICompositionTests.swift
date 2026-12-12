@@ -2639,6 +2639,37 @@ extension MIDICompositionTests {
         XCTAssertEqual(song.correct(.time(nil), selection: selection), 0)
     }
 
+    func testQuantizeRestartsSwingAndClosesPartialPairsAtBarLines() {
+        let meter = MIDIMeter(7, 8)
+        let span = 0...5040
+        let straight = TimeQuantizer(step: 480)
+        XCTAssertEqual(straight.nearest(1560, within: span, meter: meter), 1680)
+        XCTAssertEqual(straight.nearest(1680, within: span, meter: meter), 1680)
+        XCTAssertEqual(straight.nearest(1692, within: span, meter: meter), 1680)
+        XCTAssertEqual(straight.nearest(2150, within: span, meter: meter), 2160)
+        XCTAssertEqual(straight.nearest(1666, within: 1400...1679, meter: meter), 1440)
+        XCTAssertEqual(straight.nearest(1666, within: 1500...1679, meter: meter), 1666)
+        let swung = TimeQuantizer(step: 320, swing: 65)
+        XCTAssertEqual(swung.nearest(1600, within: span, meter: meter), 1680)
+        XCTAssertEqual(swung.nearest(2080, within: span, meter: meter), 2096)
+        XCTAssertEqual(swung.nearest(400, within: span), 416)
+        XCTAssertEqual(swung.nearest(2320, within: span), 2336)
+        XCTAssertEqual(straight.nearest(113, within: span, meter: MIDIMeter(1, 16)), 120)
+    }
+
+    func testMeterCorrectionRespectsSelectionAndRestoresOriginalTiming() {
+        let original = [MIDINote(pitch: 60, startTick: 1664, durationTicks: 30),
+                        MIDINote(pitch: 64, startTick: 1710, durationTicks: 100),
+                        MIDINote(pitch: 67, startTick: 1930, durationTicks: 100)]
+        var song = MIDIComposition(bars: 2, notes: original, meter: MIDIMeter(7, 8))
+        let selection = QuantizeSelection(time: 1680..<1940)
+        let partial = TimeQuantizer(step: 240, strength: 50, swing: 60)
+        XCTAssertEqual(song.correct(.time(partial), selection: selection), 2)
+        XCTAssertEqual(song.notes.map(\.startTick), [1664, 1695, 1805])
+        XCTAssertEqual(song.correct(.time(nil), selection: selection), 2)
+        XCTAssertEqual(song.notes, original)
+    }
+
     func testCorrectionsRespectLoopIterationAndSelectedLanes() throws {
         var song = MIDIComposition(bars: 3, notes: [MIDINote(pitch: 61, startTick: 38)])
         let id = song.current.regions[0].id
