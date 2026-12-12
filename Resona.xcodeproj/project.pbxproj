@@ -37,6 +37,9 @@
 		A10101010101010101010149 /* MIDIVelocityEdit.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010150 /* MIDIVelocityEdit.swift */; };
 		A10101010101010101010151 /* MIDIBrush.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010152 /* MIDIBrush.swift */; };
 		A10101010101010101010153 /* MIDINoteSplice.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010154 /* MIDINoteSplice.swift */; };
+		A10101010101010101010163 /* MIDIStrum.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010164 /* MIDIStrum.swift */; };
+		A10101010101010101010159 /* MIDIHumanize.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010160 /* MIDIHumanize.swift */; };
+		A10101010101010101010155 /* MIDIEraser.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010156 /* MIDIEraser.swift */; };
 		A10101010101010101010135 /* AudioHarmony.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010136 /* AudioHarmony.swift */; };
 		A10101010101010101010133 /* KeySignatureEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010134 /* KeySignatureEditor.swift */; };
 		A10101010101010101010131 /* MIDIKeySignature.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010132 /* MIDIKeySignature.swift */; };
@@ -65,6 +68,9 @@
 		527F809DA8DD9ED32D08C9A9 /* CoreAudio.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 1F8921109518F65F26B3B3F5 /* CoreAudio.framework */; };
 		55B55B203189892C548694FA /* MasteringTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 986820BF6F41924C50D2B71A /* MasteringTests.swift */; };
 		A10101010101010101010105 /* MIDICompositionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010106 /* MIDICompositionTests.swift */; };
+		A10101010101010101010165 /* MIDIStrumTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010166 /* MIDIStrumTests.swift */; };
+		A10101010101010101010161 /* MIDIHumanizeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010162 /* MIDIHumanizeTests.swift */; };
+		A10101010101010101010157 /* MIDIEraserTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010158 /* MIDIEraserTests.swift */; };
 		5C8D966E824ECCA838C1687F /* FactorySession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 97710617BDAC4C5085DFF6AE /* FactorySession.swift */; };
 		5F2A7FDE5060684F9D10C11A /* IOKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0FBDBB82BC02BAD760025D4D /* IOKit.framework */; };
 		663222EBC3B8891A2E595692 /* AuditionTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A436955F1A13D14507F8FB3 /* AuditionTransport.swift */; };
@@ -123,6 +129,9 @@
 		97710617BDAC4C5085DFF6AE /* FactorySession.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = FactorySession.swift; sourceTree = "<group>"; };
 		986820BF6F41924C50D2B71A /* MasteringTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MasteringTests.swift; sourceTree = "<group>"; };
 		A10101010101010101010106 /* MIDICompositionTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDICompositionTests.swift; sourceTree = "<group>"; };
+		A10101010101010101010166 /* MIDIStrumTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIStrumTests.swift; sourceTree = "<group>"; };
+		A10101010101010101010162 /* MIDIHumanizeTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIHumanizeTests.swift; sourceTree = "<group>"; };
+		A10101010101010101010158 /* MIDIEraserTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIEraserTests.swift; sourceTree = "<group>"; };
 		990179803307DAC28D7EC1C6 /* MasteringView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MasteringView.swift; sourceTree = "<group>"; };
 		A87A38D63974E4F0A1A4D8BB /* module.modulemap */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = "sourcecode.module-map"; path = module.modulemap; sourceTree = "<group>"; };
 		AC29AF414703F63D692693DC /* ContentView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
@@ -145,6 +154,9 @@
 		A10101010101010101010150 /* MIDIVelocityEdit.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIVelocityEdit.swift; sourceTree = "<group>"; };
 		A10101010101010101010152 /* MIDIBrush.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIBrush.swift; sourceTree = "<group>"; };
 		A10101010101010101010154 /* MIDINoteSplice.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDINoteSplice.swift; sourceTree = "<group>"; };
+		A10101010101010101010164 /* MIDIStrum.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIStrum.swift; sourceTree = "<group>"; };
+		A10101010101010101010160 /* MIDIHumanize.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIHumanize.swift; sourceTree = "<group>"; };
+		A10101010101010101010156 /* MIDIEraser.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIEraser.swift; sourceTree = "<group>"; };
 		A10101010101010101010136 /* AudioHarmony.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AudioHarmony.swift; sourceTree = "<group>"; };
 		A10101010101010101010134 /* KeySignatureEditor.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = KeySignatureEditor.swift; sourceTree = "<group>"; };
 		A10101010101010101010132 /* MIDIKeySignature.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIKeySignature.swift; sourceTree = "<group>"; };
@@ -228,6 +240,9 @@
 				A10101010101010101010150 /* MIDIVelocityEdit.swift */,
 				A10101010101010101010152 /* MIDIBrush.swift */,
 				A10101010101010101010154 /* MIDINoteSplice.swift */,
+				A10101010101010101010164 /* MIDIStrum.swift */,
+				A10101010101010101010160 /* MIDIHumanize.swift */,
+				A10101010101010101010156 /* MIDIEraser.swift */,
 				A10101010101010101010136 /* AudioHarmony.swift */,
 				A10101010101010101010134 /* KeySignatureEditor.swift */,
 				A10101010101010101010132 /* MIDIKeySignature.swift */,
@@ -268,6 +283,9 @@
 			children = (
 				48BBA8418BDF589AD9A6216E /* WavReaderTests.swift */,
 				A10101010101010101010106 /* MIDICompositionTests.swift */,
+				A10101010101010101010166 /* MIDIStrumTests.swift */,
+				A10101010101010101010162 /* MIDIHumanizeTests.swift */,
+				A10101010101010101010158 /* MIDIEraserTests.swift */,
 				3C7816B47CCCCBB707361194 /* ComparisonTests.swift */,
 				986820BF6F41924C50D2B71A /* MasteringTests.swift */,
 				C88A6D745F475574F3AF13B8 /* FactoryMasteringTests.swift */,
@@ -475,6 +493,9 @@
 				A10101010101010101010149 /* MIDIVelocityEdit.swift in Sources */,
 				A10101010101010101010151 /* MIDIBrush.swift in Sources */,
 				A10101010101010101010153 /* MIDINoteSplice.swift in Sources */,
+				A10101010101010101010163 /* MIDIStrum.swift in Sources */,
+				A10101010101010101010159 /* MIDIHumanize.swift in Sources */,
+				A10101010101010101010155 /* MIDIEraser.swift in Sources */,
 				A10101010101010101010135 /* AudioHarmony.swift in Sources */,
 				A10101010101010101010133 /* KeySignatureEditor.swift in Sources */,
 				A10101010101010101010131 /* MIDIKeySignature.swift in Sources */,
@@ -528,6 +549,9 @@
 			files = (
 				F115FB6FBF00A227C3B33F0C /* WavReaderTests.swift in Sources */,
 				A10101010101010101010105 /* MIDICompositionTests.swift in Sources */,
+				A10101010101010101010165 /* MIDIStrumTests.swift in Sources */,
+				A10101010101010101010161 /* MIDIHumanizeTests.swift in Sources */,
+				A10101010101010101010157 /* MIDIEraserTests.swift in Sources */,
 				46F2B4B953BA8A0EE80BE8D6 /* ComparisonTests.swift in Sources */,
 				55B55B203189892C548694FA /* MasteringTests.swift in Sources */,
 				B048A3A9A7695F8ADD231141 /* FactoryMasteringTests.swift in Sources */,
