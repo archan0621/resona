@@ -383,3 +383,47 @@ extension MIDIComposition {
         active = tracks.count - 1
     }
 }
+
+extension MIDIComposition {
+    /// Tick zero is the project tempo. Later points take effect until the next change.
+    @discardableResult
+    mutating func setTempo(_ value: Int?, at tick: Int) -> Bool {
+        updateTempo(value, at: tick, replacing: tick)
+    }
+
+    @discardableResult
+    mutating func moveTempo(from source: Int, to tick: Int, bpm value: Int) -> Bool {
+        guard source == 0 ? tick == 0 : (tick > 0 && tempoEvents.contains { $0.tick == source }) else { return false }
+        return updateTempo(value, at: tick, replacing: source)
+    }
+
+    private mutating func updateTempo(_ value: Int?, at tick: Int, replacing source: Int) -> Bool {
+        guard (0..<endTick).contains(tick), value.map({ (4...999).contains($0) }) ?? true else { return false }
+        var next = self
+        if tick == 0 {
+            guard let value else { return false }
+            if value == bpm { return true }
+            next.bpm = value
+        } else {
+            let index = tempoEvents.firstIndex { $0.tick == source }
+            guard index != nil || (source == tick && value != nil) else { return false }
+            let original = index.map { tempoEvents[$0] }
+            if let index { next.tempoEvents.remove(at: index) }
+            if let value {
+                let position = next.tempoEvents.firstIndex { $0.tick >= tick } ?? next.tempoEvents.count
+                guard position == next.tempoEvents.count || next.tempoEvents[position].tick != tick else { return false }
+                var point = MIDITempoPoint(tick: tick, bpm: value)
+                // Horizontal drags must preserve the file's exact microseconds per quarter.
+                if let original, original.bpm == value { point.microseconds = original.microseconds }
+                next.tempoEvents.insert(point, at: position)
+            }
+        }
+        if !next.stems.isEmpty {
+            let required = next.requiredBars(at: next.bpm)
+            guard required <= 1024 else { return false }
+            next.bars = max(next.bars, required)
+        }
+        self = next
+        return true
+    }
+}

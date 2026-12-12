@@ -302,3 +302,241 @@ struct PerformanceInspector: View {
         .controlSize(.small).font(.caption)
     }
 }
+
+struct TempoTrackView: View {
+    @Binding var song: MIDIComposition
+    let view: ArrangementViewport
+    let step: Int
+    let playhead: Int
+    let editing: (Bool) -> Void
+
+    private struct Drag {
+        let original: MIDIComposition
+        let point: MIDITempoPoint
+        let scale: ClosedRange<Int>
+        let viewport: ArrangementViewport
+        var tick: Int
+        var blocked = false
+    }
+
+    @State private var drag: Drag?
+    @State private var editingTick: Int?
+    @State private var entry = ""
+    @State private var rejected = false
+    private let tint = Color(red: 0.38, green: 0.79, blue: 1)
+    private let height = 78.0
+    private let inset = 10.0
+
+    private var cursor: Int { min(max(0, playhead), song.endTick - 1) }
+
+    private var points: [MIDITempoPoint] {
+        if song.tempoEvents.first?.tick == 0 { return song.tempoEvents }
+        return [MIDITempoPoint(tick: 0, bpm: song.bpm)] + song.tempoEvents
+    }
+
+    private func scale(for points: [MIDITempoPoint]) -> ClosedRange<Int> {
+        if let drag { return drag.scale }
+        let low = points.reduce(song.bpm) { min($0, $1.bpm) }
+        let high = points.reduce(song.bpm) { max($0, $1.bpm) }
+        let bottom = max(4, low / 10 * 10 - 30)
+        return bottom...min(999, (high + 9) / 10 * 10 + 30)
+    }
+
+    private func y(_ bpm: Int, in scale: ClosedRange<Int>) -> Double {
+        let fraction = Double(scale.upperBound - bpm) / Double(scale.upperBound - scale.lowerBound)
+        return min(height - inset, max(inset, inset + fraction * (height - 2 * inset)))
+    }
+
+    var body: some View {
+        let events = points
+        let range = scale(for: events)
+        let current = drag?.tick ?? cursor
+        let tempo = events.last { $0.tick <= current }?.bpm ?? song.bpm
+        HStack(spacing: 0) {
+            HStack(spacing: 7) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label("Tempo", systemImage: "metronome").fontWeight(.semibold)
+                    Text("\(tempo) BPM").monospacedDigit().foregroundStyle(tint)
+                }
+                Spacer()
+                Button { beginEntry(at: cursor) } label: { Image(systemName: "plus") }
+                    .help("Set tempo at the playhead").accessibilityLabel("Set Tempo at Playhead")
+                VStack(alignment: .trailing) {
+                    Text("\(range.upperBound)")
+                    Spacer()
+                    Text("\(range.lowerBound)")
+                }
+                .monospacedDigit().foregroundStyle(.secondary).frame(width: 25).padding(.vertical, 4)
+            }
+            .controlSize(.small).padding(.horizontal, 10).frame(width: 185, height: height)
+            .background(Color(white: 0.18))
+            lane(events, scale: range)
+        }
+        .font(.caption)
+        .frame(height: height)
+        .overlay(alignment: .bottom) { Divider() }
+        .onDisappear { finishDrag() }
+        .sheet(isPresented: Binding(get: { editingTick != nil }, set: { if !$0 { editingTick = nil } })) {
+            if let tick = editingTick { editor(at: tick) }
+        }
+        .alert("Tempo change exceeds the project limit", isPresented: $rejected) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("The audio would extend beyond 1024 bars.")
+        }
+    }
+
+    private func lane(_ events: [MIDITempoPoint], scale: ClosedRange<Int>) -> some View {
+        let visible = events.filter { (0...view.width).contains(view.xForTick($0.tick)) }
+        return ZStack(alignment: .topLeading) {
+            Canvas { context, size in
+                var grid = Path()
+                for i in view.visible {
+                    let x = view.x(Double(i))
+                    grid.move(to: CGPoint(x: x, y: 0))
+                    grid.addLine(to: CGPoint(x: x, y: height))
+                }
+                for line in [inset, height / 2, height - inset] {
+                    grid.move(to: CGPoint(x: 0, y: line))
+                    grid.addLine(to: CGPoint(x: size.width, y: line))
+                }
+                context.stroke(grid, with: .color(.white.opacity(0.10)), lineWidth: 1)
+                let first = events.last { view.xForTick($0.tick) <= 0 }?.bpm ?? song.bpm
+                var level = y(first, in: scale)
+                var curve = Path()
+                curve.move(to: CGPoint(x: 0, y: level))
+                for point in visible {
+                    let x = view.xForTick(point.tick)
+                    curve.addLine(to: CGPoint(x: x, y: level))
+                    level = y(point.bpm, in: scale)
+                    curve.addLine(to: CGPoint(x: x, y: level))
+                }
+                curve.addLine(to: CGPoint(x: size.width, y: level))
+                context.stroke(curve, with: .color(tint), lineWidth: 1.5)
+                for (i, point) in visible.enumerated() {
+                    let x = view.xForTick(point.tick)
+                    let next = i + 1 < visible.count ? view.xForTick(visible[i + 1].tick) : view.width
+                    let level = y(point.bpm, in: scale)
+                    if next - x > 35 {
+                        let label = Text("\(point.bpm)").font(.caption2.monospacedDigit()).foregroundColor(tint)
+                        context.draw(label, at: CGPoint(x: x + 8, y: level + (level < 20 ? 11 : -10)), anchor: .leading)
+                    }
+                }
+            }
+            ForEach(visible, id: \.tick) { point in
+                handle(point, scale: scale)
+            }
+            Rectangle().fill(.white).frame(width: 1, height: height)
+                .offset(x: view.xForTick(playhead)).allowsHitTesting(false)
+        }
+        .frame(width: view.width, height: height)
+        .background(tint.opacity(0.065))
+        .clipped()
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) { location in
+            if let point = hit(location, in: visible, scale: scale) {
+                beginEntry(at: point.tick)
+            } else {
+                let tick = view.snappedTick(at: location.x, step: step)
+                let fraction = (location.y - inset) / (height - 2 * inset)
+                let amount = Int((fraction * Double(scale.upperBound - scale.lowerBound)).rounded())
+                apply(min(999, max(4, scale.upperBound - amount)), at: tick)
+            }
+        }
+        .simultaneousGesture(DragGesture(minimumDistance: 2).onChanged { value in
+            if drag == nil, let point = hit(value.startLocation, in: visible, scale: scale) {
+                drag = Drag(original: song, point: point, scale: scale, viewport: view, tick: point.tick)
+                editing(true)
+            }
+            updateDrag(value.translation)
+        }.onEnded { _ in finishDrag() })
+        .help("Double-click to add a tempo point. Drag a point vertically for BPM or horizontally for time.")
+    }
+
+    private func handle(_ point: MIDITempoPoint, scale: ClosedRange<Int>) -> some View {
+        let active = point.tick == drag?.tick
+        return Circle()
+            .fill(active ? (drag?.blocked == true ? Color.red : .white) : tint)
+            .overlay(Circle().stroke(Color(white: 0.12), lineWidth: 1))
+            .frame(width: active ? 10 : 8, height: active ? 10 : 8)
+            .frame(width: 18, height: 18).contentShape(Rectangle())
+            .contextMenu {
+                Button("Edit Tempo…") { beginEntry(at: point.tick) }
+                Button("Delete Tempo Point") { apply(nil, at: point.tick) }.disabled(point.tick == 0)
+            }
+            .accessibilityLabel("Tempo at \(song.meter.position(point.tick))")
+            .accessibilityValue("\(point.bpm) BPM")
+            .accessibilityAction { beginEntry(at: point.tick) }
+            .help("\(point.bpm) BPM · \(song.meter.position(point.tick)) · Double-click to edit")
+            .position(x: view.xForTick(point.tick), y: y(point.bpm, in: scale))
+    }
+
+    private func hit(_ location: CGPoint, in points: [MIDITempoPoint],
+                     scale: ClosedRange<Int>) -> MIDITempoPoint? {
+        func distance(_ point: MIDITempoPoint) -> Double {
+            hypot(view.xForTick(point.tick) - location.x, y(point.bpm, in: scale) - location.y)
+        }
+        guard let point = points.min(by: { distance($0) < distance($1) }), distance(point) <= 10 else { return nil }
+        return point
+    }
+
+    private func updateDrag(_ delta: CGSize) {
+        guard var state = drag else { return }
+        let original = state.point
+        var tick = original.tick
+        if tick > 0, abs(delta.width) > 3 {
+            let x = state.viewport.xForTick(tick) + delta.width
+            tick = state.viewport.snappedTick(at: x, step: step)
+        }
+        let units = Double(state.scale.upperBound - state.scale.lowerBound) / (height - 2 * inset)
+        let bpm = min(999, max(4, original.bpm - Int((delta.height * units).rounded())))
+        var preview = state.original
+        state.blocked = !preview.moveTempo(from: original.tick, to: tick, bpm: bpm)
+        if !state.blocked {
+            state.tick = tick
+            if preview != song { song = preview }
+        }
+        drag = state
+    }
+
+    private func finishDrag() {
+        guard drag != nil else { return }
+        drag = nil
+        editing(false)
+    }
+
+    private func beginEntry(at tick: Int) {
+        entry = String(song.tempoMap.bpm(at: tick))
+        editingTick = tick
+    }
+
+    private func editor(at tick: Int) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Tempo at \(song.meter.position(tick))").font(.headline)
+            HStack {
+                TextField("Tempo", text: $entry).frame(width: 80).monospacedDigit()
+                Text("BPM  (4–999)").foregroundStyle(.secondary)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { editingTick = nil }.keyboardShortcut(.cancelAction)
+                Button("Apply") {
+                    guard let value = Int(entry) else { return }
+                    editingTick = nil
+                    apply(value, at: tick)
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(!(4...999).contains(Int(entry) ?? 0))
+            }
+        }
+        .padding(20).frame(width: 270)
+    }
+
+    private func apply(_ value: Int?, at tick: Int) {
+        var next = song
+        guard next.setTempo(value, at: tick) else { rejected = true; return }
+        editing(true)
+        song = next
+        editing(false)
+    }
+}

@@ -734,3 +734,92 @@ extension MIDITimeTransformTests {
         XCTAssertFalse(history.canUndo)
     }
 }
+
+extension MIDITimeTransformTests {
+    func testTempoPointsSetReplaceDeleteAndRejectInvalidEditsAtomically() {
+        var song = MIDIComposition(bpm: 120, bars: 2, meter: MIDIMeter(7, 8))
+        XCTAssertTrue(song.setTempo(90, at: 1680))
+        XCTAssertTrue(song.setTempo(140, at: 480))
+        XCTAssertTrue(song.setTempo(132, at: 480))
+        XCTAssertTrue(song.setTempo(100, at: 0))
+        XCTAssertEqual(song.bpm, 100)
+        XCTAssertEqual(song.tempoEvents.map(\.tick), [480, 1680])
+        XCTAssertEqual(song.tempoMap.bpm(at: 479), 100)
+        XCTAssertEqual(song.tempoMap.bpm(at: 480), 132)
+        XCTAssertEqual(song.tempoMap.bpm(at: 1680), 90)
+        let valid = song
+        XCTAssertFalse(song.setTempo(nil, at: 0))
+        XCTAssertFalse(song.setTempo(nil, at: 42))
+        XCTAssertFalse(song.setTempo(3, at: 0))
+        XCTAssertFalse(song.setTempo(1000, at: 480))
+        XCTAssertFalse(song.setTempo(124, at: -1))
+        XCTAssertFalse(song.setTempo(124, at: 3360))
+        XCTAssertFalse(song.moveTempo(from: 480, to: 1680, bpm: 98))
+        XCTAssertFalse(song.moveTempo(from: 0, to: 120, bpm: 110))
+        XCTAssertFalse(song.moveTempo(from: 480, to: 0, bpm: 110))
+        XCTAssertFalse(song.moveTempo(from: 42, to: 120, bpm: 110))
+        XCTAssertEqual(song, valid)
+        XCTAssertTrue(song.setTempo(nil, at: 480))
+        XCTAssertEqual(song.tempoMap.bpm(at: 1679), 100)
+        XCTAssertTrue(song.setTempo(999, at: 3359))
+        XCTAssertEqual(song.tempoMap.bpm(at: 3359), 999)
+    }
+
+    func testTempoDragPreservesExactImportedValuesAndOrdering() {
+        var song = MIDIComposition(bpm: 120, bars: 2)
+        let opening = MIDITempoPoint(tick: 0, microseconds: 500123)
+        let imported = MIDITempoPoint(tick: 480, microseconds: 600123)
+        song.tempoEvents = [opening, imported, MIDITempoPoint(tick: 960, bpm: 90)]
+        XCTAssertTrue(song.moveTempo(from: 480, to: 1440, bpm: imported.bpm))
+        XCTAssertEqual(song.tempoEvents.map(\.tick), [0, 960, 1440])
+        XCTAssertEqual(song.tempoEvents.last?.microseconds, imported.microseconds)
+        XCTAssertEqual(song.tempoEvents.first, opening)
+        XCTAssertTrue(song.setTempo(150, at: 1440))
+        XCTAssertEqual(song.tempoEvents.last?.microseconds, 400000)
+        XCTAssertTrue(song.setTempo(125, at: 0))
+        XCTAssertEqual(song.tempoEvents.map(\.tick), [960, 1440])
+        XCTAssertEqual(song.tempoMap.microseconds(at: 0), 480000)
+    }
+
+    func testTempoEditFitsAudioOrRejectsTheWholeEdit() {
+        var song = MIDIComposition(bpm: 120, bars: 1)
+        let region = AudioRegion(startTick: 0, firstFrame: 0, endFrame: 96000)
+        song.stems = [AudioStem(name: "Guide", bookmark: Data([1]), scoped: false, rate: 48000,
+                                frames: 96000, peaks: Data([0]), regions: [region])]
+        XCTAssertTrue(song.setTempo(240, at: 960))
+        XCTAssertEqual(song.bars, 2)
+        XCTAssertEqual(song.stems.first?.regions, [region])
+
+        var late = MIDIComposition(bpm: 120, bars: 1024)
+        late.stems = song.stems
+        let start = late.endTick - 1920
+        late.stems[0].regions[0].startTick = start
+        let original = late
+        XCTAssertFalse(late.setTempo(240, at: start + 960))
+        XCTAssertEqual(late, original)
+        XCTAssertFalse(late.setTempo(240, at: 0))
+        XCTAssertEqual(late, original)
+    }
+
+    @MainActor
+    func testTempoPointDragIsOneUndoStep() {
+        var song = MIDIComposition(bpm: 120, bars: 2)
+        XCTAssertTrue(song.setTempo(96, at: 480))
+        let workspace = MIDIWorkspace(song)
+        let manager = UndoManager()
+        manager.groupsByEvent = false
+        workspace.undoManager = manager
+        manager.beginUndoGrouping()
+        workspace.editing(true)
+        XCTAssertTrue(workspace.composition.moveTempo(from: 480, to: 960, bpm: 104))
+        XCTAssertTrue(workspace.composition.moveTempo(from: 960, to: 1440, bpm: 108))
+        workspace.editing(false)
+        manager.endUndoGrouping()
+        let result = workspace.composition
+        manager.undo()
+        XCTAssertEqual(workspace.composition, song)
+        XCTAssertFalse(manager.canUndo)
+        manager.redo()
+        XCTAssertEqual(workspace.composition, result)
+    }
+}
