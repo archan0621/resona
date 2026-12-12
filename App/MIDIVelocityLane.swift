@@ -2,33 +2,43 @@ import SwiftUI
 
 /// Zoom is measured in points per quarter note, while grid lines follow the meter.
 struct MIDIRollGrid {
-    let beatsPerBar: Int
+    private let meter: MIDIMeter
+    private let pointsPerTick: Double
     let beatCount: Int
-    let beatWidth: Double
-    var width: Double { Double(beatCount) * beatWidth }
+    let width: Double
+    var beatsPerBar: Int { meter.numerator }
+    var beatWidth: Double { Double(meter.beatTicks) * pointsPerTick }
 
     init(song: MIDIComposition, beatWidth: Double) {
-        beatsPerBar = song.meter.numerator
-        beatCount = song.bars * beatsPerBar
-        let ratio = Double(song.meter.beatTicks) / Double(MIDIComposition.ticksPerBeat)
-        let scaled = beatWidth * ratio
-        self.beatWidth = scaled > 0 && (scaled * Double(beatCount)).isFinite ? scaled : 0
+        meter = song.meter
+        let end = song.endTick
+        beatCount = meter.beat(at: end)
+        let scale = beatWidth / Double(MIDIComposition.ticksPerBeat)
+        pointsPerTick = scale > 0 && (scale * Double(end)).isFinite ? scale : 0
+        width = Double(end) * pointsPerTick
     }
+
+    func x(at beat: Int) -> Double { Double(meter.tick(atBeat: beat)) * pointsPerTick }
+    func bar(at beat: Int) -> Int { meter.bar(at: meter.tick(atBeat: beat)) }
+    func isBar(_ beat: Int) -> Bool { meter.tick(atBar: bar(at: beat)) == meter.tick(atBeat: beat) }
+    func barWidth(at beat: Int) -> Double { Double(meter.range(ofBar: bar(at: beat)).count) * pointsPerTick }
 
     /// Keep the partial beat on the left for ruler labels, and the closing bar line.
     func visibleBeats(scrollX: Double, width: Double) -> Range<Int> {
-        guard beatWidth > 0, width > 0, width.isFinite, scrollX.isFinite,
+        guard pointsPerTick > 0, width > 0, width.isFinite, scrollX.isFinite,
               scrollX <= self.width, scrollX + width >= 0 else { return 0..<0 }
-        let first = scrollX == self.width ? beatCount : Int(max(0, scrollX) / beatWidth)
-        let last = scrollX + width >= self.width ? beatCount : Int((scrollX + width) / beatWidth)
-        return first..<(last + 1)
+        func index(_ x: Double) -> Int {
+            if x >= self.width { return beatCount }
+            return meter.beat(at: Int(floor(max(0, x) / pointsPerTick + 1e-8)))
+        }
+        return index(scrollX)..<(index(scrollX + width) + 1)
     }
 
     fileprivate func drawLines(in context: inout GraphicsContext, size: CGSize, scrollX: Double) {
         for beat in visibleBeats(scrollX: scrollX, width: size.width) {
-            let x = Double(beat) * beatWidth - scrollX
+            let x = self.x(at: beat) - scrollX
             context.fill(Path(CGRect(x: x, y: 0, width: 1, height: size.height)),
-                         with: .color(.white.opacity(beat.isMultiple(of: beatsPerBar) ? 0.28 : 0.1)))
+                         with: .color(.white.opacity(isBar(beat) ? 0.28 : 0.1)))
         }
     }
 }

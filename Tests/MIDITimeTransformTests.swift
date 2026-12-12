@@ -1062,3 +1062,77 @@ extension MIDITimeTransformTests {
         XCTAssertEqual(song, original)
     }
 }
+
+extension MIDITimeTransformTests {
+    private var changingMeter: MIDIMeter {
+        MIDIMeter(4, 4, changes: [
+            MIDIMeterChange(tick: 2370, meter: MIDIMeter(7, 8)),
+            MIDIMeterChange(tick: 4050, meter: MIDIMeter(3, 4))
+        ])
+    }
+
+    func testSignatureChangeClosesShortBeatAndRestartsRollGrid() {
+        let meter = changingMeter
+        let song = MIDIComposition(bars: 4, meter: meter)
+        let grid = MIDIRollGrid(song: song, beatWidth: 48)
+        let boundaries = [0, 480, 960, 1440, 1920, 2370, 2610, 2850, 3090, 3330, 3570, 3810, 4050, 4530, 5010, 5490]
+        XCTAssertEqual(grid.beatCount, 15)
+        XCTAssertEqual(grid.width, 549, accuracy: 1e-8)
+        XCTAssertEqual(grid.visibleBeats(scrollX: 230, width: 55), 4..<8)
+        XCTAssertEqual(grid.visibleBeats(scrollX: 548, width: 20), 14..<16)
+        XCTAssertEqual(grid.barWidth(at: 4), 45, accuracy: 1e-8)
+        XCTAssertEqual(grid.barWidth(at: 5), 168, accuracy: 1e-8)
+        XCTAssertEqual(meter.beat(at: -1), -1)
+        XCTAssertEqual(meter.beat(at: -481), -2)
+        XCTAssertEqual(meter.tick(atBeat: -2), -960)
+        for (index, tick) in boundaries.enumerated() {
+            XCTAssertEqual(meter.tick(atBeat: index), tick)
+            XCTAssertEqual(meter.beat(at: tick), index)
+            XCTAssertEqual(meter.beat(at: tick - 1), index - 1)
+            XCTAssertEqual(grid.bar(at: index), meter.bar(at: tick))
+            XCTAssertEqual(grid.isBar(index), [0, 4, 5, 12, 15].contains(index))
+            XCTAssertEqual(grid.x(at: index), Double(tick) / 10, accuracy: 1e-8)
+        }
+    }
+
+    func testChangingMeterViewportKeepsLinearTicksThroughScrollZoomAndFit() {
+        let view = ArrangementViewport(bars: 4, width: 549, meter: changingMeter)
+        XCTAssertEqual(view.visible, 0..<4)
+        for (bar, tick) in [0, 1920, 2370, 4050, 5490].enumerated() {
+            XCTAssertEqual(view.x(Double(bar)), Double(tick) / 10, accuracy: 1e-8)
+            XCTAssertEqual(view.tick(at: view.xForTick(tick)), Double(tick), accuracy: 1e-7)
+        }
+        XCTAssertEqual(view.bar(at: 236.9), 1)
+        XCTAssertEqual(view.bar(at: 237), 2)
+        XCTAssertEqual(view.tickWidth(240), 24, accuracy: 1e-8)
+        let focused = view.zoomed(to: 0.85, at: 237)
+        XCTAssertEqual(focused.tick(at: 237), 2370, accuracy: 1e-7)
+        let fit = view.fitting(2370..<4050)
+        XCTAssertEqual(fit.visible, 2..<3)
+        XCTAssertEqual(fit.x(2), 0, accuracy: 1e-7)
+        XCTAssertEqual(fit.x(3), 549, accuracy: 1e-7)
+        let end = fit.following(tick: 5489)
+        XCTAssertEqual(end.tick(at: end.width), 5490, accuracy: 1e-7)
+        XCTAssertEqual(end.bar(at: end.width), 3)
+        XCTAssertEqual(end.beatTick(at: end.width), 5010)
+    }
+
+    func testChangingMeterSnapUsesGridAtEachEndpointAndDragDestination() {
+        let view = ArrangementViewport(bars: 4, width: 549, meter: changingMeter)
+        XCTAssertEqual(changingMeter.cell(at: 2369, step: 480), 1920..<2370)
+        XCTAssertEqual(changingMeter.cell(at: 4049, step: 320), 3970..<4050)
+        XCTAssertEqual(view.step(at: 1950, snap: .bar, division: 320), 450)
+        XCTAssertEqual(view.step(at: 2370, snap: .beat, division: 320), 240)
+        XCTAssertEqual(view.snappedTick(at: 270, snap: .bar, division: 320), 2370)
+        XCTAssertEqual(view.snappedTick(at: 270, snap: .beat, division: 320), 2610)
+        XCTAssertEqual(view.snappedTick(at: 270, snap: .division, division: 320), 2690)
+        XCTAssertEqual(view.selection(from: 270, to: 232, snap: .beat, division: 320), 1920..<2850)
+        XCTAssertEqual(view.selection(from: 399, to: 408, snap: .division, division: 320), 3970..<4370)
+        XCTAssertEqual(view.tickDelta(45, from: 1920, snap: .bar, division: 320), 450)
+        XCTAssertEqual(view.tickDelta(-45, from: 2370, snap: .bar, division: 320), -450)
+        XCTAssertEqual(view.tickDelta(8, from: 3970, snap: .division, division: 320), 80)
+        let compact = ArrangementViewport(bars: 4, width: 285, meter: changingMeter)
+        XCTAssertEqual(compact.step(at: 0, snap: .smart, division: 120), 480)
+        XCTAssertEqual(compact.step(at: 2370, snap: .smart, division: 120), 1680)
+    }
+}

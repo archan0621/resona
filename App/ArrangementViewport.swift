@@ -1,22 +1,39 @@
 import SwiftUI
 
 extension MIDIMeter {
+    // A partial beat ending at a signature change consumes one beat index.
+    func beat(at tick: Int) -> Int {
+        if tick < 0 { return (tick + 1) / beatTicks - 1 }
+        guard let i = lastIndex(where: { changes[$0].tick <= tick }) else { return tick / beatTicks }
+        return changeBeats[i] + (tick - changes[i].tick) / changes[i].meter.beatTicks
+    }
+
+    func tick(atBeat beat: Int) -> Int {
+        guard let i = lastIndex(where: { changeBeats[$0] <= beat }) else { return beat * beatTicks }
+        return changes[i].tick + (beat - changeBeats[i]) * changes[i].meter.beatTicks
+    }
+
     /// Each downbeat starts a division, even if the preceding bar ends with a shorter one.
     func cell(at tick: Int, step: Int) -> Range<Int> {
         precondition(tick >= 0 && step > 0)
-        let offset = tick % barTicks
-        let start = tick - offset % step
-        return start..<(start + min(step, barTicks - start % barTicks))
+        let range = self.range(ofBar: bar(at: tick))
+        let start = tick - (tick - range.lowerBound) % step
+        return start..<(start + min(step, range.upperBound - start))
     }
 }
 
-/// Project positions are measured in bars. Only drawing and gestures use points.
+/// Scrolling uses average-bar units so the scrollbar always spans 0...bars.
+/// Drawing uses actual bar boundaries on a linear tick axis.
 struct ArrangementViewport: Equatable {
     let bars: Int
     let width: Double
     let zoom: Double
     let start: Double
     let meter: MIDIMeter
+    let span: Double
+    let endTick: Int
+    private let ticksPerUnit: Double
+    private let zoomRatio: Double
 
     init(bars: Int, width: Double, zoom: Double = 0, start: Double = 0, meter: MIDIMeter = .common) {
         self.meter = meter
@@ -24,24 +41,41 @@ struct ArrangementViewport: Equatable {
         self.width = max(1, width)
         self.zoom = min(1, max(0, zoom))
         let count = Double(self.bars)
-        let span = count / pow(count * Double(meter.numerator), self.zoom)
+        let total = meter.tick(atBar: self.bars)
+        endTick = total
+        ticksPerUnit = Double(total) / count
+        let shortest = meter.changes.reduce(meter.beatTicks) { min($0, $1.meter.beatTicks) }
+        zoomRatio = max(1, Double(total) / Double(shortest))
+        span = count / pow(zoomRatio, self.zoom)
         self.start = min(count - span, max(0, start))
     }
 
-    var span: Double { Double(bars) / pow(Double(bars * meter.numerator), zoom) }
     var barWidth: Double { width / span }
     var end: Double { start + span }
     var visible: Range<Int> {
         // Suppress phantom bars at exact boundaries after logarithmic zoom conversion.
-        Int(floor(start + 1e-9))..<min(bars, Int(ceil(end - 1e-9)))
+        let first = bar(at: 0)
+        let limit = Int(ceil(tick(at: width) - 1e-7))
+        return first..<min(bars, max(first + 1, meter.bars(covering: limit)))
     }
     var labelInterval: Int { 1 << max(0, Int(ceil(log2(34 / barWidth)))) }
 
-    func x(_ bar: Double) -> Double { (bar - start) * barWidth }
+    func unit(atTick tick: Int) -> Double { Double(tick) / ticksPerUnit }
+    func x(_ bar: Double) -> Double {
+        let whole = max(0, Int(floor(bar)))
+        let fraction = bar - Double(whole)
+        if fraction == 0 { return xForTick(meter.tick(atBar: whole)) }
+        let range = meter.range(ofBar: whole)
+        return xForTick(range.lowerBound) + fraction * tickWidth(range.count)
+    }
     func position(_ x: Double) -> Double { start + x / barWidth }
-    func bar(at x: Double) -> Int { max(0, min(bars - 1, Int(floor(position(x))))) }
+    func tick(at x: Double) -> Double { position(x) * ticksPerUnit }
+    private func boundedTick(at x: Double) -> Int {
+        Int(min(Double(endTick - 1), max(0, floor(tick(at: x) + 1e-7))))
+    }
+    func bar(at x: Double) -> Int { meter.bar(at: boundedTick(at: x)) }
     func beatTick(at x: Double) -> Int {
-        snappedTick(at: x, step: meter.beatTicks)
+        snappedTick(at: x, snap: .beat, division: 1)
     }
 
     func zoomed(to value: Double, at x: Double) -> Self {
@@ -51,22 +85,23 @@ struct ArrangementViewport: Equatable {
     }
 
     func fitting(_ ticks: Range<Int>) -> Self {
-        guard bars * meter.numerator > 1 else { return self }
-        let unit = Double(meter.barTicks)
-        let requested = Double(ticks.count) / unit
-        let span = max(1 / Double(meter.numerator), requested)
-        let level = log(Double(bars) / span) / log(Double(bars * meter.numerator))
-        let origin = Double(ticks.lowerBound) / unit - (span - requested) / 2
+        guard zoomRatio > 1 else { return self }
+        let requested = unit(atTick: ticks.count)
+        let span = max(Double(bars) / zoomRatio, requested)
+        let level = log(Double(bars) / span) / log(zoomRatio)
+        let origin = unit(atTick: ticks.lowerBound) - (span - requested) / 2
         return Self(bars: bars, width: width, zoom: level, start: origin, meter: meter)
     }
 
-    func scrolled(to bar: Double) -> Self {
-        Self(bars: bars, width: width, zoom: zoom, start: bar, meter: meter)
+    func scrolled(to unit: Double) -> Self {
+        Self(bars: bars, width: width, zoom: zoom, start: unit, meter: meter)
     }
 
-    func following(_ bar: Double) -> Self {
-        (start..<end).contains(bar) ? self : scrolled(to: bar - span * 0.1)
+    func following(_ unit: Double) -> Self {
+        (start..<end).contains(unit) ? self : scrolled(to: unit - span * 0.1)
     }
+
+    func following(tick: Int) -> Self { following(unit(atTick: tick)) }
 }
 
 struct ArrangementScrollBar: View {
@@ -159,11 +194,11 @@ enum ArrangementSnap: String, CaseIterable {
 
 extension ArrangementViewport {
     func xForTick(_ tick: Int) -> Double {
-        x(Double(tick) / Double(meter.barTicks))
+        (unit(atTick: tick) - start) * barWidth
     }
 
     func tickWidth(_ duration: Int) -> Double {
-        Double(duration) / Double(meter.barTicks) * barWidth
+        unit(atTick: duration) * barWidth
     }
 
     func tickDelta(_ distance: Double, step: Int) -> Int {
@@ -181,9 +216,40 @@ extension ArrangementViewport {
     }
 
     private func cell(at x: Double, step: Int) -> Range<Int> {
-        let unit = meter.barTicks
-        let tick = min(bars * unit - 1, max(0, Int(floor(position(x) * Double(unit) + 1e-8))))
-        return meter.cell(at: tick, step: step)
+        meter.cell(at: boundedTick(at: x), step: step)
+    }
+
+    func step(at tick: Int, snap: ArrangementSnap, division: Int) -> Int {
+        let time = max(0, min(endTick - 1, tick))
+        let active = meter.at(time)
+        let bar = meter.range(ofBar: meter.bar(at: time))
+        return min(bar.count, snap.step(barWidth: tickWidth(active.barTicks), division: division, meter: active))
+    }
+
+    private func cell(at tick: Int, snap: ArrangementSnap, division: Int) -> Range<Int> {
+        meter.cell(at: tick, step: step(at: tick, snap: snap, division: division))
+    }
+
+    func snappedTick(at x: Double, snap: ArrangementSnap, division: Int) -> Int {
+        cell(at: boundedTick(at: x), snap: snap, division: division).lowerBound
+    }
+
+    func selection(from a: Double, to b: Double, snap: ArrangementSnap, division: Int) -> Range<Int> {
+        let first = cell(at: boundedTick(at: min(a, b)), snap: snap, division: division)
+        let last = cell(at: boundedTick(at: max(a, b)), snap: snap, division: division)
+        return first.lowerBound..<last.upperBound
+    }
+
+    /// Preserve the original offset within the cell while snapping to the destination grid.
+    func tickDelta(_ distance: Double, from tick: Int, snap: ArrangementSnap, division: Int) -> Int {
+        let origin = tick >= endTick ? endTick : cell(at: max(0, tick), snap: snap, division: division).lowerBound
+        let target = Double(origin) + distance / tickWidth(1)
+        if target <= 0 { return -origin }
+        if target >= Double(endTick) { return endTick - origin }
+        let destination = cell(at: Int(target), snap: snap, division: division)
+        let half = Double(destination.lowerBound) + Double(destination.count) / 2
+        let up = target > half || (target == half && distance > 0)
+        return (up ? destination.upperBound : destination.lowerBound) - origin
     }
 }
 
