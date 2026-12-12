@@ -37,30 +37,153 @@ final class AuditionMixTests: XCTestCase {
         XCTAssertEqual(mix.engine.manualRenderingSampleTime, 1_536)
     }
 
+    @MainActor
+    func testAuditionLoopWrapsWithoutPollingAndSwitchesAtMatchedLevel() async throws {
+        let rate = 44_100.0
+        let original = try wav(sample: 0.125, rate: rate)
+        // Twice the level with inverted polarity exposes even a one-sample crossfade.
+        let mastered = try wav(sample: 0.125, rate: rate, gain: -2)
+        var files: [AuditionTrack: URL] = [.original: original]
+        for preset in FactoryPreset.allCases { files[.preset(preset)] = mastered }
+        let mix = try await AuditionMix(files: files)
+        let transport = AuditionTransport(mix: mix)
+        defer { transport.reset() }
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2))
+        try mix.engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 512)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 512))
+        let lower = 1037, upper = 12110
+        let loop = Double(lower) / rate ..< Double(upper) / rate
+        try transport.setLoop(loop)
+        XCTAssertEqual(transport.loopRange, loop)
+        XCTAssertEqual(transport.position, loop.lowerBound)
+        XCTAssertEqual(transport.duration, 24000 / rate)
+        try transport.seek(Double(upper - 53) / rate)
+        try transport.toggle()
+
+        var cursor = upper - 53
+        func render(sign: Float) throws {
+            XCTAssertEqual(try mix.engine.renderOffline(512, to: buffer), .success)
+            let channels = try XCTUnwrap(buffer.floatChannelData)
+            for i in 0..<512 {
+                let target = sign * sample(0.125, frame: cursor)
+                for ch in 0..<2 where abs(channels[ch][i] - target) > 0.000001 {
+                    return XCTFail("Channel \(ch), source frame \(cursor): \(channels[ch][i]) vs \(target)")
+                }
+                cursor += 1
+                if cursor == upper { cursor = lower }
+            }
+        }
+        for preset in FactoryPreset.allCases {
+            try render(sign: 1)
+            transport.select(.preset(preset), level: 0.5)
+            for _ in 0..<5 { try render(sign: -1) }
+            transport.select(.original, level: 1)
+        }
+        // No transport updates occurred over three complete cycles.
+        transport.update()
+        XCTAssertTrue(transport.isPlaying)
+        XCTAssertEqual(transport.position, Double(cursor) / rate, accuracy: 1e-10)
+        transport.pause()
+        try transport.toggle()
+        try render(sign: 1)
+        try transport.seek(Double(upper - 2) / rate)
+        cursor = upper - 2
+        try render(sign: 1)
+        XCTAssertThrowsError(try transport.setLoop(0..<0.05))
+        XCTAssertTrue(transport.isPlaying)
+        XCTAssertEqual(transport.loopRange, loop)
+        try transport.setLoop(nil)
+        XCTAssertNil(transport.loopRange)
+        XCTAssertEqual(transport.position, Double(cursor) / rate, accuracy: 1e-10)
+        try render(sign: 1)
+        transport.reset()
+        XCTAssertFalse(transport.isPlaying)
+        XCTAssertEqual(transport.duration, 0)
+        XCTAssertEqual(transport.position, 0)
+    }
+
+    @MainActor
+    func testStreamingAuditionLoopKeepsMonoPlayersAlignedPastInitialQueue() async throws {
+        let source = try wav(sample: -0.5, rate: 44100, channels: 1, frames: 72000)
+        let master = try wav(sample: -0.5, rate: 44100, channels: 1, frames: 72000, gain: -2)
+        let mix = try await AuditionMix(files: [.original: source, .preset(.dense): master])
+        defer { mix.stop() }
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1))
+        try mix.engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 1024)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1024))
+        try mix.scheduleLoop(131..<68108, from: 68000)
+        try mix.engine.start()
+        mix.play(at: nil)
+        var cursor = 68000
+        for block in 0..<350 {
+            let original = block.isMultiple(of: 2)
+            mix.select(original ? .original : .preset(.dense), level: original ? 1 : 0.5)
+            XCTAssertEqual(try mix.engine.renderOffline(1024, to: buffer), .success)
+            let channel = try XCTUnwrap(buffer.floatChannelData)[0]
+            for i in 0..<1024 {
+                let target = sample(-0.5, frame: cursor) * (original ? 1 : -1)
+                guard abs(channel[i] - target) < 0.000001 else {
+                    return XCTFail("Block \(block), source frame \(cursor): \(channel[i]) vs \(target)")
+                }
+                cursor += 1
+                if cursor == 68108 { cursor = 131 }
+            }
+        }
+    }
+
+    @MainActor
+    func testShortAuditionLoopsEntireFileThenPlaysToEndWhenCleared() async throws {
+        let url = try wav(sample: 0.125, frames: 173)
+        let mix = try await AuditionMix(files: [.original: url])
+        let transport = AuditionTransport(mix: mix)
+        defer { transport.reset() }
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2))
+        try mix.engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 512)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 512))
+        XCTAssertThrowsError(try transport.setLoop(0..<(172.0 / 48000)))
+        try transport.setLoop(0..<transport.duration)
+        try transport.toggle()
+        XCTAssertEqual(try mix.engine.renderOffline(512, to: buffer), .success)
+        let channel = try XCTUnwrap(buffer.floatChannelData)[0]
+        for index in 0..<512 {
+            XCTAssertEqual(channel[index], sample(0.125, frame: index % 173), accuracy: 0.000001)
+        }
+        transport.pause()
+        XCTAssertEqual(transport.position, 166.0 / 48000, accuracy: 1e-10)
+        try transport.setLoop(nil)
+        try transport.toggle()
+        XCTAssertEqual(try mix.engine.renderOffline(512, to: buffer), .success)
+        transport.update()
+        XCTAssertFalse(transport.isPlaying)
+        XCTAssertEqual(transport.position, transport.duration)
+        try transport.toggle()
+        XCTAssertEqual(transport.position, 0)
+    }
+
     private func sample(_ base: Float, frame: Int) -> Float {
         base + Float(frame) / 65_536
     }
 
-    private func wav(sample base: Float) throws -> URL {
+    private func wav(sample base: Float, rate: Double = 48000, channels: AVAudioChannelCount = 2,
+                     frames: AVAudioFrameCount = 24000, gain: Float = 1) throws -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString)
             .appendingPathExtension("wav")
         addTeardownBlock { try? FileManager.default.removeItem(at: url) }
 
-        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
-        let frames: AVAudioFrameCount = 24_000
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: rate, channels: channels))
         let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
         let samples = try XCTUnwrap(buffer.floatChannelData)
         buffer.frameLength = frames
         for frame in 0..<Int(frames) {
-            samples[0][frame] = sample(base, frame: frame)
-            samples[1][frame] = sample(base, frame: frame)
+            let value = gain * sample(base, frame: frame)
+            for channel in 0..<Int(channels) { samples[channel][frame] = value }
         }
 
         let file = try AVAudioFile(forWriting: url, settings: [
             AVFormatIDKey: kAudioFormatLinearPCM,
-            AVSampleRateKey: 48_000,
-            AVNumberOfChannelsKey: 2,
+            AVSampleRateKey: rate,
+            AVNumberOfChannelsKey: Int(channels),
             AVLinearPCMBitDepthKey: 32,
             AVLinearPCMIsFloatKey: true
         ])

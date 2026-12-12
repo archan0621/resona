@@ -14,11 +14,18 @@ final class AuditionTransport: ObservableObject {
     @Published private(set) var position: TimeInterval = 0
     @Published private(set) var isPlaying = false
     @Published private(set) var duration: TimeInterval = 0
+    @Published private(set) var loopRange: Range<TimeInterval>?
 
     private var mix: AuditionMix?
     private var sourceAccess: AudioFileAccess?
     private var selected: AuditionTrack = .original
     private var playbackStart: AVAudioFramePosition?
+    private var loopFrames: Range<AVAudioFramePosition>?
+
+    init(mix: AuditionMix? = nil) {
+        self.mix = mix
+        if let mix { duration = Double(mix.frameCount) / mix.sampleRate }
+    }
 
     func prepare(source: URL, previews: [FactoryPreset: FactoryPreview]) async throws {
         let access = AudioFileAccess(url: source)
@@ -50,16 +57,16 @@ final class AuditionTransport: ObservableObject {
 
     private func play() throws {
         guard !isPlaying, let mix else { return }
-        let offset = position >= duration ? 0 : position
-        let frame = min(mix.frameCount - 1, AVAudioFramePosition((offset * mix.sampleRate).rounded()))
-        mix.schedule(from: frame)
+        let frame = playbackFrame(at: position, in: mix)
         do {
+            if let loopFrames { try mix.scheduleLoop(loopFrames, from: frame) }
+            else { mix.schedule(from: frame) }
             if !mix.engine.isRunning { try mix.engine.start() }
         } catch {
             mix.stop()
             throw error
         }
-        mix.play(at: mix.synchronizedStartTime())
+        mix.play(at: mix.engine.isInManualRenderingMode ? nil : mix.synchronizedStartTime())
         playbackStart = frame
         position = Double(frame) / mix.sampleRate
         isPlaying = true
@@ -72,11 +79,42 @@ final class AuditionTransport: ObservableObject {
     }
 
     func seek(_ time: TimeInterval) throws {
-        guard mix != nil else { return }
+        guard let mix, time.isFinite else { return }
         let resume = isPlaying
         pause()
-        position = min(duration, max(0, time))
+        let frame = frameIndex(time, in: mix)
+        position = Double(loopFrames == nil ? frame : playbackFrame(at: time, in: mix)) / mix.sampleRate
         if resume && position < duration { try play() }
+    }
+
+    func setLoop(_ range: Range<TimeInterval>?) throws {
+        guard let mix else { return }
+        var frames: Range<AVAudioFramePosition>?
+        if let range {
+            guard range.lowerBound.isFinite, range.upperBound.isFinite else { throw AuditionError.loopRange }
+            let lower = frameIndex(range.lowerBound, in: mix)
+            let upper = frameIndex(range.upperBound, in: mix)
+            let minimum = min(mix.frameCount, AVAudioFramePosition((mix.sampleRate / 4).rounded()))
+            guard upper > lower, upper - lower >= minimum else { throw AuditionError.loopRange }
+            frames = lower..<upper
+        }
+        guard frames != loopFrames else { return }
+        let resume = isPlaying
+        pause()
+        loopFrames = frames
+        loopRange = frames.map { Double($0.lowerBound) / mix.sampleRate ..< Double($0.upperBound) / mix.sampleRate }
+        if frames != nil { position = Double(playbackFrame(at: position, in: mix)) / mix.sampleRate }
+        if resume { try play() }
+    }
+
+    private func frameIndex(_ time: TimeInterval, in mix: AuditionMix) -> AVAudioFramePosition {
+        min(mix.frameCount, AVAudioFramePosition((min(duration, max(0, time)) * mix.sampleRate).rounded()))
+    }
+
+    private func playbackFrame(at time: TimeInterval, in mix: AuditionMix) -> AVAudioFramePosition {
+        let frame = frameIndex(time, in: mix)
+        if let loopFrames { return loopFrames.contains(frame) ? frame : loopFrames.lowerBound }
+        return frame == mix.frameCount ? 0 : frame
     }
 
     func update() {
@@ -100,12 +138,19 @@ final class AuditionTransport: ObservableObject {
         mix = nil
         sourceAccess = nil
         selected = .original
+        loopFrames = nil
+        loopRange = nil
         position = 0
         duration = 0
     }
 
     private func currentPosition() -> TimeInterval {
         guard let playbackStart, let mix, let renderedFrames = mix.renderedFrames else { return position }
+        if let loopFrames {
+            let offset = playbackStart - loopFrames.lowerBound + renderedFrames
+            let frame = loopFrames.lowerBound + offset % (loopFrames.upperBound - loopFrames.lowerBound)
+            return Double(frame) / mix.sampleRate
+        }
         let frame = playbackStart + renderedFrames
         return min(duration, Double(frame) / mix.sampleRate)
     }
@@ -130,6 +175,8 @@ final class AuditionMix {
     }
 
     private var inputs: [AuditionTrack: Input] = [:]
+    private var streams: [AuditionLoopStream] = []
+    private var manualStart: AVAudioFramePosition?
     private let selectorNode: AVAudioUnit
     private let selector: AuditionSelectorUnit
 
@@ -183,6 +230,53 @@ final class AuditionMix {
         }
     }
 
+    func scheduleLoop(_ range: Range<AVAudioFramePosition>, from frame: AVAudioFramePosition) throws {
+        guard range.lowerBound >= 0, range.upperBound <= frameCount, range.contains(frame),
+              let format = inputs[.original]?.file.processingFormat else { throw AuditionError.loopRange }
+        // Bound decoded PCM across the whole preset bank. The short-loop path
+        // also handles several wraps in one render block without a callback.
+        let bytesPerFrame = Int(format.channelCount) * MemoryLayout<Float>.size
+        let capacity = min(65_536, (8 * 1024 * 1024) / (bytesPerFrame * inputs.count))
+        if range.count <= capacity {
+            let start = AVAudioTime(sampleTime: 0, atRate: sampleRate)
+            for input in inputs.values {
+                let buffer = try loopBuffer(input.file, range: range, from: frame)
+                input.player.scheduleBuffer(buffer, at: start, options: .loops, completionHandler: nil)
+            }
+        } else {
+            for input in inputs.values {
+                let stream = AuditionLoopStream(file: input.file, player: input.player, range: range)
+                streams.append(stream)
+                stream.schedule(from: frame)
+            }
+        }
+    }
+
+    // Rotate one period so a seek or resume starts at exactly the requested sample.
+    private func loopBuffer(_ file: AVAudioFile, range: Range<AVAudioFramePosition>,
+                            from frame: AVAudioFramePosition) throws -> AVAudioPCMBuffer {
+        let count = AVAudioFrameCount(range.count)
+        let tail = AVAudioFrameCount(range.upperBound - frame)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: count),
+              let channels = buffer.floatChannelData else { throw AuditionError.format }
+        file.framePosition = frame
+        try file.read(into: buffer, frameCount: tail)
+        guard buffer.frameLength == tail else { throw AuditionError.format }
+        if tail < count {
+            let prefix = count - tail
+            guard let head = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: prefix),
+                  let samples = head.floatChannelData else { throw AuditionError.format }
+            file.framePosition = range.lowerBound
+            try file.read(into: head, frameCount: prefix)
+            guard head.frameLength == prefix else { throw AuditionError.format }
+            buffer.frameLength = count
+            for channel in 0..<Int(file.processingFormat.channelCount) {
+                channels[channel].advanced(by: Int(tail)).update(from: samples[channel], count: Int(prefix))
+            }
+        }
+        return buffer
+    }
+
     func synchronizedStartTime() -> AVAudioTime {
         let now = mach_absolute_time()
         let lead = AVAudioTime.hostTime(forSeconds: 0.075)
@@ -197,18 +291,64 @@ final class AuditionMix {
     }
 
     var renderedFrames: AVAudioFramePosition? {
+        if let manualStart {
+            let elapsed = max(0, engine.manualRenderingSampleTime - manualStart)
+            return AVAudioFramePosition((Double(elapsed) * sampleRate / engine.manualRenderingFormat.sampleRate).rounded())
+        }
         guard let player = inputs[.original]?.player, let clock = player.lastRenderTime,
               let time = player.playerTime(forNodeTime: clock), time.isSampleTimeValid else { return nil }
         return max(0, time.sampleTime)
     }
 
     func play(at time: AVAudioTime?) {
+        manualStart = engine.isInManualRenderingMode ? engine.manualRenderingSampleTime : nil
         for input in inputs.values { input.player.play(at: time) }
     }
 
     func stop() {
         if engine.isRunning { engine.pause() }
+        manualStart = nil
+        for stream in streams { stream.cancel() }
+        streams.removeAll()
         for input in inputs.values { input.player.stop() }
+    }
+}
+
+/// Each player reads its file in order, with three full periods queued ahead.
+/// Cancellation drains the scheduling queue before the player is reused.
+private final class AuditionLoopStream: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "Resona.AuditionLoop", qos: .userInitiated)
+    private let file: AVAudioFile
+    private let player: AVAudioPlayerNode
+    private let range: Range<AVAudioFramePosition>
+    private var cancelled = false
+
+    init(file: AVAudioFile, player: AVAudioPlayerNode, range: Range<AVAudioFramePosition>) {
+        self.file = file
+        self.player = player
+        self.range = range
+    }
+
+    func schedule(from frame: AVAudioFramePosition) {
+        queue.sync {
+            if frame != range.lowerBound {
+                player.scheduleSegment(file, startingFrame: frame, frameCount: AVAudioFrameCount(range.upperBound - frame),
+                                       at: nil, completionHandler: nil)
+            }
+            for _ in 0..<3 { enqueue() }
+        }
+    }
+
+    private func enqueue() {
+        guard !cancelled else { return }
+        player.scheduleSegment(file, startingFrame: range.lowerBound, frameCount: AVAudioFrameCount(range.count),
+                               at: nil, completionCallbackType: .dataConsumed) { [weak self] _ in
+            self?.queue.async { [weak self] in self?.enqueue() }
+        }
+    }
+
+    func cancel() {
+        queue.sync { cancelled = true }
     }
 }
 
@@ -343,13 +483,14 @@ private final class AuditionSelectorUnit: AUAudioUnit, @unchecked Sendable {
 }
 
 private enum AuditionError: LocalizedError {
-    case missingTrack, format, selectorUnavailable
+    case missingTrack, format, selectorUnavailable, loopRange
 
     var errorDescription: String? {
         switch self {
         case .missingTrack: "Couldn’t prepare all preset WAVs for playback."
         case .format: "The preset WAVs don’t share the source’s frame count, sample rate, and channels."
         case .selectorUnavailable: "Couldn’t initialize the preset playback selector."
+        case .loopRange: "Select at least 0.25 seconds or the entire file if it is shorter."
         }
     }
 }
