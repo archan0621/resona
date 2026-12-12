@@ -62,7 +62,7 @@ struct MIDITrack: Codable, Equatable, Identifiable, Sendable {
         let end = notes.map { $0.startTick + $0.durationTicks }.max() ?? 0
         return max(1, (end + MIDIComposition.ticksPerBar - 1) / MIDIComposition.ticksPerBar)
     }
-    var length: Int { max(minimumBars, regions.last?.end ?? 1) }
+    var length: Int { max(minimumBars, regions.last?.range.upperBound ?? 1) }
 }
 
 struct MIDIComposition: Codable, Equatable, Sendable {
@@ -776,7 +776,7 @@ extension MIDIComposition {
     mutating func duplicateTrack(_ index: Int) {
         var copy = tracks[index]
         copy.id = UUID()
-        copy.regionLayout = copy.regionLayout?.map { MIDIRegion(start: $0.start, bars: $0.bars) }
+        copy.regionLayout = copy.regionLayout?.map { MIDIRegion(startTick: $0.startTick, durationTicks: $0.durationTicks) }
         copy.notes = copy.notes.map { note in
             var duplicate = note
             duplicate.id = UUID()

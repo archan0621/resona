@@ -121,3 +121,43 @@ struct ArrangementInput: NSViewRepresentable {
         if let monitor = coordinator.monitor { NSEvent.removeMonitor(monitor) }
     }
 }
+
+enum ArrangementSnap: String, CaseIterable {
+    case smart = "Smart"
+    case bar = "Bar"
+    case beat = "Beat"
+    case division = "Division"
+    case tick = "Tick"
+
+    func step(barWidth: Double, division: Int) -> Int {
+        switch self {
+        case .bar: return MIDIComposition.ticksPerBar
+        case .beat: return MIDIComposition.ticksPerBeat
+        case .division: return division
+        case .tick: return 1
+        case .smart:
+            let unit = MIDIComposition.ticksPerBar
+            return [30, 60, 120, 240, 480].first { barWidth * Double($0) / Double(unit) >= 18 } ?? unit
+        }
+    }
+}
+
+extension ArrangementViewport {
+    func xForTick(_ tick: Int) -> Double {
+        x(Double(tick) / Double(MIDIComposition.ticksPerBar))
+    }
+
+    func tickWidth(_ duration: Int) -> Double {
+        Double(duration) / Double(MIDIComposition.ticksPerBar) * barWidth
+    }
+
+    func tickDelta(_ distance: Double, step: Int) -> Int {
+        Int((distance / tickWidth(step)).rounded()) * step
+    }
+
+    func snappedTick(at x: Double, step: Int) -> Int {
+        let unit = MIDIComposition.ticksPerBar
+        let tick = Int(floor(position(x) * Double(unit) / Double(step))) * step
+        return min(bars * unit - step, max(0, tick))
+    }
+}

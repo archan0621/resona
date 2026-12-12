@@ -62,6 +62,7 @@ struct MIDIEditorView: View {
     @State private var isFocused = false
     @State private var beatWidth = 36.0
     @State private var rowHeight = 16.0
+    @State private var arrangementSnap = ArrangementSnap.smart
     @State private var snapTicks = MIDIComposition.gridTicks
     @StateObject private var project = MIDIProjectSession()
     @StateObject private var transport = MIDITransport()
@@ -691,6 +692,15 @@ struct MIDIEditorView: View {
             }
             .padding(.horizontal, 10)
             .frame(width: 185)
+            Picker("Snap", selection: $arrangementSnap) {
+                ForEach(ArrangementSnap.allCases, id: \.self) { mode in
+                    Text(mode.rawValue).tag(mode)
+                }
+            }
+            .accessibilityLabel("Region Snap")
+            .help("Smart follows zoom · Division uses the piano roll grid")
+            .frame(width: 118)
+            .padding(.trailing, 8)
             ArrangementScrollBar(viewport: view) { start in
                 followsPlayhead = false
                 navigate(view.scrolled(to: start))
@@ -768,7 +778,8 @@ struct MIDIEditorView: View {
             selectedNotes.removeAll()
         }.onEnded { value in
             if track == nil && abs(value.translation.width) < 3 {
-                seek(to: view.beatTick(at: value.location.x))
+                let step = arrangementSnap.step(barWidth: view.barWidth, division: snapTicks)
+                seek(to: view.snappedTick(at: value.location.x, step: min(step, MIDIComposition.ticksPerBeat)))
             }
         }
     }
@@ -879,12 +890,12 @@ struct MIDIEditorView: View {
                 }
                 if let placement, placement.destination == index {
                     let valid = composition.canTransfer(placement.source, from: composition.active,
-                                                        to: index, at: placement.start, copy: placement.copy)
+                                                        to: index, atTick: placement.startTick, copy: placement.copy)
                     RoundedRectangle(cornerRadius: 5)
                         .fill((valid ? Color.green : .red).opacity(0.45))
-                        .overlay { Text(placement.copy ? "Copy" : "Move").font(.caption.bold()) }
-                        .frame(width: Double(placement.source.bars) * view.barWidth, height: laneHeight - 16)
-                        .offset(x: view.x(Double(placement.start)), y: 8)
+                        .overlay { Text((placement.copy ? "Copy  " : "Move  ") + beatPosition(placement.startTick)).font(.caption.bold()).lineLimit(1) }
+                        .frame(width: view.tickWidth(placement.source.durationTicks), height: laneHeight - 16)
+                        .offset(x: view.xForTick(placement.startTick), y: 8)
                         .allowsHitTesting(false)
                 }
             }
@@ -914,7 +925,7 @@ struct MIDIEditorView: View {
                 let id = composition.current.splitRegion(at: range.lowerBound)
                 focusRegion(id, track: index)
             }
-            .disabled(!composition.current.regions.contains { $0.start < range.lowerBound && $0.end > range.lowerBound })
+            .disabled(!composition.current.regions.contains { $0.startTick < ticks.lowerBound && $0.endTick > ticks.lowerBound })
             let excerpt = composition.excerpt(in: ticks)
             Button("Export Selected Bars as MIDI…") {
                 if let excerpt { exportMIDI(excerpt, filename: "Resona MIDI Range") }
@@ -926,7 +937,8 @@ struct MIDIEditorView: View {
     private func regionControl(_ region: MIDIRegion, track: Int, view: ArrangementViewport) -> some View {
         let barWidth = view.barWidth
         let active = composition.active == track && focusedRegion?.id == region.id
-        let width = Double(region.bars) * barWidth
+        let step = arrangementSnap.step(barWidth: barWidth, division: snapTicks)
+        let width = view.tickWidth(region.durationTicks)
         return ZStack(alignment: .trailing) {
             Color.clear
                 .contentShape(Rectangle())
@@ -934,88 +946,105 @@ struct MIDIEditorView: View {
                     .onChanged { value in
                         guard barWidth > 0 else { return }
                         if !active || !regionSelected { focusRegion(region.id, track: track) }
-                        let delta = Int((value.translation.width / barWidth).rounded())
+                        let delta = view.tickDelta(value.translation.width, step: step)
                         let rows = Int((value.translation.height / laneHeight).rounded())
                         let destination = min(composition.tracks.count - 1, max(0, track + rows))
                         placement = delta == 0 && destination == track ? nil : RegionPlacement(
-                            source: region, destination: destination, start: region.start + delta,
+                            source: region, destination: destination, startTick: region.startTick + delta,
                             copy: (NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags).contains(.option))
                     }
                     .onEnded { _ in
                         defer { placement = nil }
                         guard let placement else { return }
                         if let id = composition.transfer(region, from: track, to: placement.destination,
-                                                         at: placement.start, copy: placement.copy) {
+                                                         atTick: placement.startTick, copy: placement.copy) {
                             focusRegion(id, track: placement.destination)
                         }
                     })
-                .accessibilityLabel("Region at bar \(region.start + 1), \(region.bars) bars")
+                .accessibilityLabel("Region at \(beatPosition(region.startTick)), \(beatLength(region.durationTicks))")
                 .help("Drag to move · Option-drag to copy · Right-click for region actions")
             if active {
-                Capsule()
-                    .fill(accent.opacity(regionSelected ? 1 : 0.65))
-                    .frame(width: min(3, width / 4), height: 22)
-                    .frame(width: min(14, width / 3), height: laneHeight - 16)
-                    .contentShape(Rectangle())
-                    .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                        .onChanged { value in
-                            guard barWidth > 0 else { return }
-                            workspace.editing(true)
-                            let start = resizingRegionFrom ?? region.bars
-                            resizingRegionFrom = start
-                            resizeRegion(region, bars: start + Int((value.translation.width / barWidth).rounded()))
-                        }
-                        .onEnded { _ in resizingRegionFrom = nil; workspace.editing(false); checkpoint() })
-                    .accessibilityLabel("MIDI Region Length")
-                    .accessibilityValue("\(region.bars) bars")
-                    .accessibilityAdjustableAction { direction in
-                        resizeRegion(region, bars: region.bars + (direction == .increment ? 1 : -1))
-                    }
-                    .help("Drag to resize the MIDI region by bars")
+                HStack(spacing: 0) {
+                    regionEdge(region, view: view, step: step, leading: true)
+                    Spacer(minLength: 0)
+                    regionEdge(region, view: view, step: step, leading: false)
+                }
             }
         }
         .frame(width: width, height: laneHeight - 16)
         .contextMenu { regionActions(region, track: track) }
-        .offset(x: view.x(Double(region.start)), y: 8)
+        .offset(x: view.xForTick(region.startTick), y: 8)
+    }
+
+    private func regionEdge(_ region: MIDIRegion, view: ArrangementViewport, step: Int, leading: Bool) -> some View {
+        let width = view.tickWidth(region.durationTicks)
+        let original = leading ? region.startTick : region.durationTicks
+        return Capsule()
+            .fill(accent.opacity(regionSelected ? 1 : 0.65))
+            .frame(width: min(3, width / 4), height: 22)
+            .frame(width: min(14, width / 3), height: laneHeight - 16)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { value in
+                    workspace.editing(true)
+                    let start = resizingRegionFrom ?? original
+                    resizingRegionFrom = start
+                    let delta = view.tickDelta(value.translation.width, step: step)
+                    resizeRegion(region, value: start + delta, leading: leading, step: step)
+                }
+                .onEnded { _ in resizingRegionFrom = nil; workspace.editing(false); checkpoint() })
+            .accessibilityLabel(leading ? "MIDI Region Start" : "MIDI Region Length")
+            .accessibilityValue(leading ? beatPosition(original) : beatLength(original))
+            .accessibilityAdjustableAction { direction in
+                resizeRegion(region, value: original + (direction == .increment ? step : -step),
+                             leading: leading, step: step)
+            }
+            .help(leading ? "Drag to adjust the start without moving notes" : "Drag to adjust the end")
     }
 
     @ViewBuilder
     private func regionActions(_ region: MIDIRegion, track: Int) -> some View {
         let part = composition.tracks[track]
-        let destination = region.end..<(region.end + region.bars)
+        let destination = region.endTick..<(region.endTick + region.durationTicks)
         Button("Duplicate Region") {
-            let id = composition.tracks[track].placeRegion(region.id, at: region.end, copy: true,
+            let id = composition.tracks[track].placeRegion(region.id, atTick: region.endTick, copy: true,
                                                            limit: composition.bars)
             focusRegion(id, track: track)
         }
-        .disabled(!part.canPlace(destination, limit: composition.bars))
+        .disabled(!part.canPlaceTicks(destination, limit: composition.bars))
         if composition.tracks.count > 1 {
             Menu("Copy to Track") {
                 ForEach(composition.tracks.indices, id: \.self) { destination in
                     if destination != track {
                         Button("\(destination + 1)  \(composition.tracks[destination].title)") {
                             if let id = composition.transfer(region, from: track, to: destination,
-                                                             at: region.start, copy: true) {
+                                                             atTick: region.startTick, copy: true) {
                                 focusRegion(id, track: destination)
                             }
                         }
                         .disabled(!composition.canTransfer(region, from: track, to: destination,
-                                                           at: region.start, copy: true))
+                                                           atTick: region.startTick, copy: true))
                     }
                 }
             }
         }
-        Button("Split in Half") {
-            let id = composition.tracks[track].splitRegion(at: region.start + region.bars / 2)
+        let playhead = transport.tick(bpm: composition.bpm)
+        Button("Split at Playhead") {
+            let id = composition.tracks[track].splitRegion(atTick: playhead)
             focusRegion(id, track: track)
         }
-        .disabled(region.bars < 2)
+        .disabled(playhead <= region.startTick || playhead >= region.endTick)
+        Button("Split in Half") {
+            let id = composition.tracks[track].splitRegion(atTick: region.startTick + region.durationTicks / 2)
+            focusRegion(id, track: track)
+        }
+        .disabled(region.durationTicks < 2)
         Button("Export Region as MIDI…") {
             var song = composition
             song.active = track
             let ids = Set(part.notes.filter { region.ticks.contains($0.startTick) }.map(\.id))
             if let excerpt = song.excerpt(in: region.ticks, including: ids) {
-                exportMIDI(excerpt, filename: "Resona MIDI Region")
+                exportMIDI(excerpt, filename: "Resona MIDI Region", endTick: region.durationTicks)
             }
         }
         .disabled(rendering || !part.notes.contains { region.ticks.contains($0.startTick) })
@@ -1027,9 +1056,15 @@ struct MIDIEditorView: View {
         }
     }
 
-    private func resizeRegion(_ region: MIDIRegion, bars: Int) {
+    private func resizeRegion(_ region: MIDIRegion, value: Int, leading: Bool, step: Int) {
         focusRegion(region.id, track: composition.active)
-        composition.current.resizeRegion(region.id, bars: bars, limit: composition.bars)
+        if leading {
+            let latest = region.endTick - min(step, region.durationTicks)
+            composition.current.resizeRegionStart(region.id, to: min(latest, value))
+        } else {
+            composition.current.resizeRegion(region.id, durationTicks: max(min(step, region.durationTicks), value),
+                                             limit: composition.bars)
+        }
     }
 
     private func drawArrangementGrid(in context: inout GraphicsContext, size: CGSize,
@@ -1070,8 +1105,8 @@ struct MIDIEditorView: View {
                      with: .color(.white.opacity(0.08)))
         let selected = active && regionSelected ? focusedRegion?.id : nil
         for block in part.regions where view.visible.overlaps(block.range) {
-            let width = Double(block.bars) * view.barWidth
-            let rect = CGRect(x: view.x(Double(block.start)) + 1, y: 8,
+            let width = view.tickWidth(block.durationTicks)
+            let rect = CGRect(x: view.xForTick(block.startTick) + 1, y: 8,
                               width: max(1, width - 2), height: laneHeight - 16)
             let path = Path(roundedRect: rect, cornerRadius: 5)
             let focused = block.id == selected
@@ -1430,13 +1465,17 @@ struct MIDIEditorView: View {
             return first == last ? "Bar \(first) selected" : "Bars \(first)–\(last) selected"
         }
         if !selectedNotes.isEmpty { return "\(selectedNotes.count) selected" }
-        if regionSelected { return "MIDI Region · \(focusedRegion?.bars ?? 0) bars" }
+        if regionSelected, let region = focusedRegion {
+            return "MIDI Region · \(beatPosition(region.startTick)) · \(beatLength(region.durationTicks))"
+        }
         return "\(composition.notes.count) notes"
     }
 
     private func beatPosition(_ tick: Int) -> String {
         let beat = tick / MIDIComposition.ticksPerBeat
-        return "\(beat / 4 + 1).\(beat % 4 + 1)"
+        let remainder = tick % MIDIComposition.ticksPerBeat
+        let suffix = remainder == 0 ? "" : " +\(remainder)t"
+        return "\(beat / 4 + 1).\(beat % 4 + 1)" + suffix
     }
 
     private func beatLength(_ ticks: Int) -> String {
@@ -1927,6 +1966,6 @@ struct MIDIExport: Transferable {
 private struct RegionPlacement {
     let source: MIDIRegion
     let destination: Int
-    let start: Int
+    let startTick: Int
     let copy: Bool
 }

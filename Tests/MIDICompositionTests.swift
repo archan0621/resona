@@ -828,3 +828,74 @@ extension MIDICompositionTests {
         XCTAssertEqual(view.fitting(0..<(77 * 1920)), view)
     }
 }
+
+extension MIDICompositionTests {
+    func testLegacyRegionsDecodeAndTickRegionsSurviveProjectAndTrackDuplication() throws {
+        let id = UUID()
+        let legacy = Data("{\"id\":\"\(id)\",\"start\":2,\"bars\":3}".utf8)
+        let region = try JSONDecoder().decode(MIDIRegion.self, from: legacy)
+        XCTAssertEqual(region.ticks, 3840..<9600)
+        let invalid = Data("{\"id\":\"\(id)\",\"startTick\":1,\"durationTicks\":\(Int.max)}".utf8)
+        XCTAssertThrowsError(try JSONDecoder().decode(MIDIRegion.self, from: invalid))
+        var song = MIDIComposition(bars: 8, notes: [MIDINote(pitch: 64, startTick: 4000)])
+        song.current.regionLayout = [region]
+        song.current.resizeRegionStart(id, to: 3993)
+        song.current.resizeRegion(id, durationTicks: 630, limit: 8)
+        song.duplicateTrack(0)
+        XCTAssertNotEqual(song.current.regions.first?.id, id)
+        XCTAssertEqual(song.current.regions.first?.ticks, 3993..<4623)
+        XCTAssertEqual(try MIDIProject.read(MIDIProject(song).data()).composition, song)
+    }
+
+    func testTickSplitTransferResizeAndExactMIDIExport() throws {
+        var song = MIDIComposition(bars: 3, notes: [
+            MIDINote(pitch: 59, startTick: 123, durationTicks: 720, velocity: 71)
+        ])
+        let right = try XCTUnwrap(song.current.splitRegion(atTick: 480))
+        XCTAssertEqual(song.current.regions.map(\.ticks), [0..<480, 480..<1920])
+        XCTAssertEqual(song.notes.map(\.durationTicks), [357, 363])
+        song.current.resizeRegion(right, durationTicks: 20, limit: 3)
+        XCTAssertEqual(song.current.regions.last?.ticks, 480..<843)
+        song.current.resizeRegion(right, durationTicks: 600, limit: 3)
+        XCTAssertNil(song.current.placeRegion(right, atTick: 479, copy: false, limit: 3))
+        XCTAssertEqual(song.current.placeRegion(right, atTick: 600, copy: false, limit: 3), right)
+        song.current.resizeRegionStart(right, to: 800)
+        XCTAssertEqual(song.current.regions.last?.ticks, 600..<1200)
+        song.current.resizeRegionStart(right, to: 200)
+        XCTAssertEqual(song.current.regions.last?.ticks, 480..<1200)
+        XCTAssertEqual(song.notes.map(\.startTick), [123, 600])
+        let source = try XCTUnwrap(song.current.regions.last)
+        song.tracks.append(MIDITrack(program: 40))
+        XCTAssertNotNil(song.transfer(source, from: 0, to: 1, atTick: 1973, copy: true))
+        let copy = try XCTUnwrap(song.current.regions.first)
+        XCTAssertEqual(copy.ticks, 1973..<2693)
+        XCTAssertEqual(song.notes.first?.startTick, 2093)
+        XCTAssertNotEqual(song.notes.first?.id, song.tracks[0].notes.last?.id)
+        let section = try XCTUnwrap(song.excerpt(in: copy.ticks))
+        let data = section.midiData(endTick: copy.durationTicks)
+        let seq = AVAudioSequencer(audioEngine: AVAudioEngine())
+        try seq.load(from: data, options: [])
+        XCTAssertEqual(seq.tracks[0].lengthInBeats, 1.5, accuracy: 0.001)
+        let imported = try MIDIComposition.readMIDI(data)
+        XCTAssertEqual(imported.notes.first?.startTick, 120)
+        XCTAssertEqual(imported.notes.first?.durationTicks, 363)
+        XCTAssertEqual(imported.notes.first?.velocity, 71)
+        XCTAssertEqual(try MIDIProject.read(MIDIProject(song).data()).composition, song)
+    }
+
+    func testSubBarGapAndRelativeSnapping() throws {
+        var song = MIDIComposition(bars: 1)
+        song.current.regionLayout = [MIDIRegion(startTick: 0, durationTicks: 480),
+                                     MIDIRegion(startTick: 960, durationTicks: 960)]
+        song.notes = [MIDINote(pitch: 62, startTick: 600, durationTicks: 120)]
+        XCTAssertEqual(song.current.regions.map(\.ticks), [0..<480, 480..<960, 960..<1920])
+        _ = try MIDIProject(song).data()
+        let view = ArrangementViewport(bars: 1, width: 384)
+        let step = ArrangementSnap.smart.step(barWidth: view.barWidth, division: 160)
+        XCTAssertEqual(step, 120)
+        XCTAssertEqual(view.tickDelta(25, step: step), 120)
+        XCTAssertEqual(view.tickDelta(-25, step: step), -120)
+        XCTAssertEqual(ArrangementSnap.division.step(barWidth: 35, division: 160), 160)
+        XCTAssertEqual(view.snappedTick(at: 90, step: 160), 320)
+    }
+}

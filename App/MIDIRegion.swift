@@ -1,14 +1,46 @@
 import Foundation
 
 struct MIDIRegion: Codable, Equatable, Identifiable, Sendable {
-    var id = UUID()
-    var start: Int
-    var bars: Int
+    var id: UUID
+    var startTick: Int
+    var durationTicks: Int
 
-    var end: Int { start + bars }
-    var range: Range<Int> { start..<end }
-    var ticks: Range<Int> {
-        (start * MIDIComposition.ticksPerBar)..<(end * MIDIComposition.ticksPerBar)
+    var endTick: Int { startTick + durationTicks }
+    var ticks: Range<Int> { startTick..<endTick }
+    // Enclosing bars are for overview culling and project length only.
+    var range: Range<Int> {
+        let unit = MIDIComposition.ticksPerBar
+        return (startTick / unit)..<((endTick + unit - 1) / unit)
+    }
+
+    init(id: UUID = UUID(), startTick: Int, durationTicks: Int) {
+        self.id = id
+        self.startTick = startTick
+        self.durationTicks = durationTicks
+    }
+
+    init(id: UUID = UUID(), start: Int, bars: Int) {
+        let unit = MIDIComposition.ticksPerBar
+        self.init(id: id, startTick: (0...1024).contains(start) ? start * unit : -1,
+                  durationTicks: (1...1024).contains(bars) ? bars * unit : 0)
+    }
+
+    init(from decoder: Decoder) throws {
+        enum Keys: CodingKey { case id, start, bars, startTick, durationTicks }
+        let values = try decoder.container(keyedBy: Keys.self)
+        let id = try values.decode(UUID.self, forKey: .id)
+        if values.contains(.startTick) || values.contains(.durationTicks) {
+            try self.init(id: id, startTick: values.decode(Int.self, forKey: .startTick),
+                          durationTicks: values.decode(Int.self, forKey: .durationTicks))
+        } else {
+            try self.init(id: id, start: values.decode(Int.self, forKey: .start),
+                          bars: values.decode(Int.self, forKey: .bars))
+        }
+        let limit = 1024 * MIDIComposition.ticksPerBar
+        guard (0..<limit).contains(startTick), durationTicks > 0, durationTicks <= limit - startTick else {
+            throw DecodingError.dataCorruptedError(forKey: .durationTicks, in: values,
+                                                   debugDescription: "Invalid MIDI region bounds")
+        }
     }
 }
 
@@ -22,22 +54,22 @@ extension MIDITrack {
     mutating func reconcileRegions() {
         guard var layout = regionLayout else { return }
         let unit = MIDIComposition.ticksPerBar
-        var ends: [Int: Int] = [:]
-        for note in notes {
-            let start = note.startTick / unit
-            let end = (note.startTick + note.durationTicks + unit - 1) / unit
-            ends[start] = max(ends[start] ?? 0, end)
-        }
         var next = 0
-        for start in ends.keys.sorted() {
-            while next < layout.count && layout[next].start <= start { next += 1 }
-            let end = ends[start] ?? start + 1
-            let limit = next < layout.count ? min(end, layout[next].start) : end
-            if next > 0, layout[next - 1].range.contains(start) {
+        for note in notes.sorted(by: { $0.startTick < $1.startTick }) {
+            let tick = note.startTick
+            while next < layout.count && layout[next].startTick <= tick { next += 1 }
+            let end = tick + note.durationTicks
+            let ceiling = next < layout.count ? layout[next].startTick : Int.max
+            if next > 0, layout[next - 1].ticks.contains(tick) {
                 let index = next - 1
-                layout[index].bars = max(layout[index].bars, limit - layout[index].start)
+                let newEnd = min(end, ceiling)
+                layout[index].durationTicks = max(layout[index].durationTicks, newEnd - layout[index].startTick)
             } else {
-                layout.insert(MIDIRegion(start: start, bars: limit - start), at: next)
+                // Fill only the free part of a bar when a new note lands in a gap.
+                let previous = next > 0 ? layout[next - 1].endTick : 0
+                let start = max(previous, tick / unit * unit)
+                let limit = min(ceiling, ((end + unit - 1) / unit) * unit)
+                layout.insert(MIDIRegion(startTick: start, durationTicks: limit - start), at: next)
                 next += 1
             }
         }
@@ -45,30 +77,40 @@ extension MIDITrack {
     }
 
     func canPlace(_ target: Range<Int>, excluding source: UUID? = nil, limit: Int) -> Bool {
-        !target.isEmpty && target.lowerBound >= 0 && target.upperBound <= limit &&
-            !regions.contains { $0.id != source && $0.range.overlaps(target) }
+        let unit = MIDIComposition.ticksPerBar
+        return canPlaceTicks((target.lowerBound * unit)..<(target.upperBound * unit),
+                             excluding: source, limit: limit)
+    }
+
+    func canPlaceTicks(_ target: Range<Int>, excluding source: UUID? = nil, limit: Int) -> Bool {
+        !target.isEmpty && target.lowerBound >= 0 && target.upperBound <= limit * MIDIComposition.ticksPerBar &&
+            !regions.contains { $0.id != source && $0.ticks.overlaps(target) }
     }
 
     @discardableResult
     mutating func createRegion(_ range: Range<Int>, limit: Int) -> UUID? {
         guard canPlace(range, limit: limit) else { return nil }
         let region = MIDIRegion(start: range.lowerBound, bars: range.count)
-        regionLayout = (regions + [region]).sorted { $0.start < $1.start }
+        regionLayout = (regions + [region]).sorted { $0.startTick < $1.startTick }
         return region.id
     }
 
     @discardableResult
     mutating func placeRegion(_ id: UUID, at start: Int, copy: Bool, limit: Int) -> UUID? {
+        placeRegion(id, atTick: start * MIDIComposition.ticksPerBar, copy: copy, limit: limit)
+    }
+
+    @discardableResult
+    mutating func placeRegion(_ id: UUID, atTick start: Int, copy: Bool, limit: Int) -> UUID? {
         var layout = regions
         guard let index = layout.firstIndex(where: { $0.id == id }) else { return nil }
         let original = layout[index]
-        guard canPlace(start..<(start + original.bars), excluding: copy ? nil : id, limit: limit) else {
-            return nil
-        }
+        guard canPlaceTicks(start..<(start + original.durationTicks), excluding: copy ? nil : id, limit: limit)
+        else { return nil }
         var target = original
-        target.start = start
+        target.startTick = start
         if copy { target.id = UUID() } else { layout.remove(at: index) }
-        let delta = (start - original.start) * MIDIComposition.ticksPerBar
+        let delta = start - original.startTick
         var shifted = notes.filter { original.ticks.contains($0.startTick) }
         for i in shifted.indices {
             shifted[i].startTick += delta
@@ -76,23 +118,36 @@ extension MIDITrack {
         }
         guard shifted.allSatisfy({ $0.startTick + $0.durationTicks <= limit * MIDIComposition.ticksPerBar })
         else { return nil }
-        if !copy { notes.removeAll { original.ticks.contains($0.startTick) } }
-        notes.append(contentsOf: shifted)
-        notes.sort { $0.startTick < $1.startTick }
-        regionLayout = (layout + [target]).sorted { $0.start < $1.start }
+        let kept = copy ? notes : notes.filter { !original.ticks.contains($0.startTick) }
+        regionLayout = (layout + [target]).sorted { $0.startTick < $1.startTick }
+        notes = (kept + shifted).sorted { $0.startTick < $1.startTick }
         return target.id
     }
 
     mutating func resizeRegion(_ id: UUID, bars: Int, limit: Int) {
+        resizeRegion(id, durationTicks: bars * MIDIComposition.ticksPerBar, limit: limit)
+    }
+
+    mutating func resizeRegion(_ id: UUID, durationTicks: Int, limit: Int) {
         var layout = regions
         guard let index = layout.firstIndex(where: { $0.id == id }) else { return }
         let region = layout[index]
-        let next = index + 1 < layout.count ? layout[index + 1].start : limit
+        let next = index + 1 < layout.count ? layout[index + 1].startTick : limit * MIDIComposition.ticksPerBar
         let last = notes.filter { region.ticks.contains($0.startTick) }
             .map { $0.startTick + $0.durationTicks }.max() ?? 0
-        let unit = MIDIComposition.ticksPerBar
-        let required = (last + unit - 1) / unit - region.start
-        layout[index].bars = min(next - region.start, max(1, required, bars))
+        layout[index].durationTicks = min(next - region.startTick, max(1, last - region.startTick, durationTicks))
+        regionLayout = layout
+    }
+
+    mutating func resizeRegionStart(_ id: UUID, to tick: Int) {
+        var layout = regions
+        guard let index = layout.firstIndex(where: { $0.id == id }) else { return }
+        let region = layout[index]
+        let previous = index > 0 ? layout[index - 1].endTick : 0
+        let first = notes.lazy.map(\.startTick).filter { region.ticks.contains($0) }.min() ?? region.endTick - 1
+        let start = max(previous, min(first, tick))
+        layout[index].startTick = start
+        layout[index].durationTicks = region.endTick - start
         regionLayout = layout
     }
 
@@ -107,17 +162,21 @@ extension MIDITrack {
 
     @discardableResult
     mutating func splitRegion(at bar: Int) -> UUID? {
+        splitRegion(atTick: bar * MIDIComposition.ticksPerBar)
+    }
+
+    @discardableResult
+    mutating func splitRegion(atTick split: Int) -> UUID? {
         var layout = regions
-        guard let index = layout.firstIndex(where: { $0.start < bar && bar < $0.end }) else { return nil }
-        let right = MIDIRegion(start: bar, bars: layout[index].end - bar)
-        layout[index].bars = bar - layout[index].start
+        guard let index = layout.firstIndex(where: { $0.startTick < split && split < $0.endTick }) else { return nil }
+        let right = MIDIRegion(startTick: split, durationTicks: layout[index].endTick - split)
+        layout[index].durationTicks = split - layout[index].startTick
         layout.insert(right, at: index + 1)
-        let split = bar * MIDIComposition.ticksPerBar
         var updated = notes
         for i in notes.indices {
             let note = notes[i]
             let end = note.startTick + note.durationTicks
-            if note.startTick < split && split < end {
+            if layout[index].ticks.contains(note.startTick) && split < end {
                 updated[i].durationTicks = split - note.startTick
                 updated.append(MIDINote(pitch: note.pitch, startTick: split,
                                       durationTicks: end - split, velocity: note.velocity))
@@ -131,38 +190,44 @@ extension MIDITrack {
 
 extension MIDIComposition {
     func canTransfer(_ region: MIDIRegion, from source: Int, to destination: Int,
-                     at start: Int, copy: Bool) -> Bool {
+                     atTick start: Int, copy: Bool) -> Bool {
         guard tracks.indices.contains(source), tracks.indices.contains(destination),
-              tracks[source].regions.contains(region), start >= 0, start <= bars - region.bars else {
+              tracks[source].regions.contains(region), start >= 0, start <= bars * Self.ticksPerBar - region.durationTicks else {
             return false
         }
-        let delta = (start - region.start) * Self.ticksPerBar
+        let delta = start - region.startTick
         guard !tracks[source].notes.contains(where: {
             region.ticks.contains($0.startTick) && $0.startTick + $0.durationTicks + delta > bars * Self.ticksPerBar
         }) else { return false }
         let target = tracks[destination]
         if source != destination && target.isPlaceholder { return true }
-        return target.canPlace(start..<(start + region.bars),
+        return target.canPlaceTicks(start..<(start + region.durationTicks),
                                excluding: source == destination && !copy ? region.id : nil, limit: bars)
     }
 
     @discardableResult
     mutating func transfer(_ region: MIDIRegion, from source: Int, to destination: Int,
                            at start: Int, copy: Bool) -> UUID? {
-        guard canTransfer(region, from: source, to: destination, at: start, copy: copy) else { return nil }
+        transfer(region, from: source, to: destination, atTick: start * Self.ticksPerBar, copy: copy)
+    }
+
+    @discardableResult
+    mutating func transfer(_ region: MIDIRegion, from source: Int, to destination: Int,
+                           atTick start: Int, copy: Bool) -> UUID? {
+        guard canTransfer(region, from: source, to: destination, atTick: start, copy: copy) else { return nil }
         if source == destination {
-            return tracks[source].placeRegion(region.id, at: start, copy: copy, limit: bars)
+            return tracks[source].placeRegion(region.id, atTick: start, copy: copy, limit: bars)
         }
         var target = tracks[destination]
         var layout = target.isPlaceholder ? [] : target.regions
-        let block = MIDIRegion(id: copy ? UUID() : region.id, start: start, bars: region.bars)
+        let block = MIDIRegion(id: copy ? UUID() : region.id, startTick: start, durationTicks: region.durationTicks)
         layout.append(block)
-        target.regionLayout = layout.sorted { $0.start < $1.start }
+        target.regionLayout = layout.sorted { $0.startTick < $1.startTick }
         let shifted = tracks[source].notes.compactMap { note -> MIDINote? in
             guard region.ticks.contains(note.startTick) else { return nil }
             var result = note
             if copy { result.id = UUID() }
-            result.startTick += (start - region.start) * Self.ticksPerBar
+            result.startTick += start - region.startTick
             return result
         }
         target.notes = (target.notes + shifted).sorted { $0.startTick < $1.startTick }

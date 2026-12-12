@@ -54,10 +54,10 @@ struct MIDIProject: Codable, Equatable {
                 var previousEnd = 0
                 var ids = Set<UUID>()
                 for region in layout {
-                    guard ids.insert(region.id).inserted, region.start >= previousEnd,
-                          region.start < song.bars, region.bars > 0,
-                          region.bars <= song.bars - region.start else { throw Failure.invalid }
-                    previousEnd = region.end
+                    guard ids.insert(region.id).inserted, region.startTick >= previousEnd,
+                          region.startTick < end, region.durationTicks > 0,
+                          region.durationTicks <= end - region.startTick else { throw Failure.invalid }
+                    previousEnd = region.endTick
                 }
                 var reconciled = track
                 reconciled.reconcileRegions()
