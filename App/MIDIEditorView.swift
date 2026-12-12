@@ -44,6 +44,12 @@ struct MIDIEditorView: View {
     @State private var selectedNotes: Set<UUID> = []
     @State private var selectedTime: Range<Int>?
     @State private var audioSelection: UUID?
+    @State private var showsChords = false
+    @State private var chordSelection: UUID?
+    @State private var chordFrame = CGRect.zero
+    @State private var droppingChords = false
+    @State private var chordProposal = [ChordBlock]()
+    @State private var confirmChords = false
     @State private var selectedRegions: Set<RegionKey> = []
     @State private var regionClipboard: MIDIRegionGroup?
     @State private var copiedFromTrack: UUID?
@@ -118,6 +124,7 @@ struct MIDIEditorView: View {
     private var minimumBars: Int { composition.requiredBars(at: composition.bpm) }
 
     private func activate(_ index: Int) {
+        chordSelection = nil
         audioSelection = nil
         preview.stop()
         pastedSpan = nil
@@ -175,6 +182,7 @@ struct MIDIEditorView: View {
         arrangementZoom = 0
         arrangementStart = 0
         zoomRecall = nil
+        showsChords = !song.chords.isEmpty
         workspace.replaceProject(song)
         activate(song.active)
         isFocused = false
@@ -361,11 +369,18 @@ struct MIDIEditorView: View {
         .onAppear {
             workspace.undoManager = undoManager
             restoreDraft()
+            showsChords = !composition.chords.isEmpty
             activate(composition.active)
         }
         .onChange(of: workspace.restoration) { _, _ in
             stopPlayback()
             activate(composition.active)
+        }
+        .alert("Replace overlapping chords?", isPresented: $confirmChords) {
+            Button("Cancel", role: .cancel) { chordProposal = [] }
+            Button("Replace") { applyAnalysis(chordProposal) }
+        } message: {
+            Text("Only the detected spans will change. MIDI notes will stay intact.")
         }
         .alert("Rename Track", isPresented: $renamingTrack) {
             TextField("Track Name", text: $trackTitle)
@@ -391,12 +406,13 @@ struct MIDIEditorView: View {
             }
             if let cycle, cycle.upperBound > bars * MIDIComposition.ticksPerBar { self.cycle = nil }
         }
-        .onChange(of: selectedNotes) { _, notes in if !notes.isEmpty { audioSelection = nil } }
-        .onChange(of: selectedTime) { _, time in if time != nil { audioSelection = nil } }
-        .onChange(of: selectedRegions) { _, ids in if !ids.isEmpty { audioSelection = nil } }
+        .onChange(of: selectedNotes) { _, notes in if !notes.isEmpty { audioSelection = nil; chordSelection = nil } }
+        .onChange(of: selectedTime) { _, time in if time != nil { audioSelection = nil; chordSelection = nil } }
+        .onChange(of: selectedRegions) { _, ids in if !ids.isEmpty { audioSelection = nil; chordSelection = nil } }
         .onExitCommand {
             if eqTarget != nil { eqTarget = nil; return }
             audioSelection = nil
+            chordSelection = nil
             selectedNotes.removeAll()
             selectedTime = nil
             selectedRegions.removeAll()
@@ -650,6 +666,9 @@ struct MIDIEditorView: View {
         if !inputNotes.velocities.isEmpty, !composition.current.drums {
             return ("MIDI IN", inputNotes.label)
         }
+        if let id = chordSelection, !transport.isPlaying, let block = composition.chords.first(where: { $0.id == id }) {
+            return ("CHORD", block.chord.name)
+        }
         if transport.isPlaying {
             let chord = transport.remainingBeats == 0 ? composition.current.chord(at: transport.tick(bpm: composition.bpm)) : nil
             return ("CHORD", chord?.name ?? "—")
@@ -737,6 +756,10 @@ struct MIDIEditorView: View {
         guard event.type == .keyDown, !(event.window?.firstResponder is NSTextView),
               placement == nil, resizingRegionFrom == nil, drag == nil else { return false }
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        if modifiers.isEmpty, chordSelection != nil, event.keyCode == 51 || event.keyCode == 117 {
+            if !event.isARepeat && take == nil { deleteSelected() }
+            return true
+        }
         if modifiers.isEmpty, let audioSelection, event.keyCode == 51 || event.keyCode == 117 {
             if !event.isARepeat { performAudio(audioSelection, .delete) }
             return true
@@ -770,6 +793,10 @@ struct MIDIEditorView: View {
                                            zoom: arrangementZoom, start: arrangementStart)
             VStack(spacing: 0) {
                 arrangementRuler(view)
+                if showsChords {
+                    chordLane(view)
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { chordFrame = $0 }
+                }
                 ScrollViewReader { rows in
                     ScrollView(.vertical) {
                         LazyVStack(spacing: 0) {
@@ -840,7 +867,72 @@ struct MIDIEditorView: View {
         }
     }
 
+    private func chordLane(_ view: ArrangementViewport) -> some View {
+        ChordTrackView(song: $workspace.composition, view: view,
+                       step: arrangementSnap.step(barWidth: view.barWidth, division: snapTicks),
+                       playhead: transport.tick(bpm: composition.bpm),
+                       suggested: MIDIChord.matches(inputNotes.velocities.keys).first ?? selectionChords.first,
+                       selection: chordSelection, dropTarget: droppingChords, select: selectChord,
+                       analyze: {
+            let keys = Set(composition.current.regions.map { RegionKey(track: composition.current.id, region: $0.id) })
+            analyzeChords(keys)
+        }, createTrack: createChordInstrument, export: exportChords)
+    }
+
+    private func selectChord(_ block: ChordBlock?) {
+        selectAudio(nil)
+        chordSelection = block?.id
+        guard let block, audition, !transport.isPlaying else { return }
+        let instrument = composition.current.drums ? MIDITrack() : composition.current
+        do { try preview.play(block.notes(), on: instrument, mix: composition.monitorMix) }
+        catch { errorMessage = error.localizedDescription }
+    }
+
+    private func analyzeChords(_ keys: Set<RegionKey>) {
+        guard let group = MIDIRegionGroup(composition, selection: keys) else { return }
+        let events = composition.analyzedChords(group)
+        guard !events.isEmpty else {
+            errorMessage = "No supported chords found. Select a region with overlapping pitched notes."
+            return
+        }
+        if composition.chords.contains(where: { old in events.contains { $0.ticks.overlaps(old.ticks) } }) {
+            chordProposal = events
+            confirmChords = true
+        } else {
+            applyAnalysis(events)
+        }
+    }
+
+    private func applyAnalysis(_ events: [ChordBlock]) {
+        chordProposal = []
+        guard composition.writeChords(events) else { return }
+        errorMessage = nil
+        showsChords = true
+        selectChord(events.first)
+    }
+
+    private func createChordInstrument() {
+        guard !composition.chords.isEmpty else { return }
+        var next = composition
+        var track = next.chordInstrument(next.chords)
+        track.solo = next.soloing
+        next.tracks.append(track)
+        next.active = next.tracks.count - 1
+        composition = next
+        focusRegion(track.regions.first?.id, track: next.active)
+    }
+
+    private func exportChords(_ blocks: [ChordBlock]) {
+        guard let first = blocks.first, let last = blocks.last, !rendering else { return }
+        let length = last.endTick - first.startTick
+        let unit = MIDIComposition.ticksPerBar
+        var song = MIDIComposition(bpm: composition.bpm, bars: (length + unit - 1) / unit)
+        song.current = composition.chordInstrument(blocks, offset: first.startTick)
+        exportMIDI(song, filename: "Chord Progression", endTick: length)
+    }
+
     private func selectAudio(_ id: UUID?) {
+        chordSelection = nil
         selectedNotes.removeAll()
         selectedTime = nil
         selectedRegions.removeAll()
@@ -925,13 +1017,22 @@ struct MIDIEditorView: View {
 
     private func arrangementRuler(_ view: ArrangementViewport) -> some View {
         HStack(spacing: 0) {
-            HStack {
+            HStack(spacing: 4) {
                 Button {
                     composition.tracks.append(MIDITrack())
                     activate(composition.tracks.count - 1)
                 } label: { Image(systemName: "plus") }
                 .accessibilityLabel("Add Instrument Track")
-                Text("Tracks").font(.caption.bold())
+                Button {
+                    showsChords.toggle()
+                    if !showsChords { chordSelection = nil }
+                } label: { Image(systemName: "music.note.list") }
+                .keyboardShortcut("g", modifiers: [])
+                .tint(showsChords ? .purple : nil)
+                .accessibilityLabel("Chord Track")
+                .accessibilityValue(showsChords ? "On" : "Off")
+                .help("Show Chord Track (G when the keyboard is closed)")
+                Text("Tracks").font(.caption.bold()).lineLimit(1)
                 Spacer()
                 Button { zoomSelection(view) } label: {
                     Image(systemName: "magnifyingglass").foregroundStyle(zoomRecall == nil ? Color.secondary : accent)
@@ -1181,6 +1282,8 @@ struct MIDIEditorView: View {
                     draggingRegions = regionGroup
                 }
                 guard let group = draggingRegions else { return }
+                droppingChords = showsChords && chordFrame.contains(value.location)
+                if droppingChords { placement = nil; return }
                 let delta = view.tickDelta(value.translation.width, step: step)
                 let rows = Int((value.translation.height / laneHeight).rounded())
                 let copy = flags.contains(.option)
@@ -1194,10 +1297,15 @@ struct MIDIEditorView: View {
             .onEnded { value in
                 defer {
                     togglingRegion = false
+                    droppingChords = false
                     draggingRegions = nil
                     placement = nil
                 }
                 guard !togglingRegion else { return }
+                if showsChords && chordFrame.contains(value.location) {
+                    analyzeChords(selectedRegions)
+                    return
+                }
                 if let placement {
                     guard placement.valid else { return }
                     placeRegions(placement.group, delta: placement.delta, rows: placement.rows, copy: placement.copy)
@@ -1321,6 +1429,7 @@ struct MIDIEditorView: View {
                 .disabled(!group.canPlace(in: composition, delta: group.ticks.count, rows: 0, copy: true))
             Button("Copy Selected Regions") { editPhrase(.copy) }
             Button("Cut Selected Regions") { editPhrase(.cut) }
+            Button("Analyze Chords from Selected Regions") { analyzeChords(selectedRegions) }
             Button("Export Selected Regions as MIDI…") {
                 if let excerpt = group.excerpt(in: composition) {
                     exportMIDI(excerpt, filename: "Resona MIDI Regions", endTick: group.ticks.count)
@@ -1382,6 +1491,9 @@ struct MIDIEditorView: View {
             focusRegion(id, track: track)
         }
         .disabled(region.durationTicks < 2)
+        Button("Analyze Chords to Chord Track") {
+            analyzeChords([RegionKey(track: part.id, region: region.id)])
+        }.disabled(part.drums || !part.notes.contains { region.ticks.contains($0.startTick) })
         Button("Export Region as MIDI…") {
             let key = RegionKey(track: part.id, region: region.id)
             if let excerpt = MIDIRegionGroup(composition, selection: [key])?.excerpt(in: composition) {
@@ -2244,6 +2356,11 @@ struct MIDIEditorView: View {
     }
 
     private func deleteSelected() {
+        if let chordSelection {
+            composition.chords.removeAll { $0.id == chordSelection }
+            self.chordSelection = nil
+            return
+        }
         if let audioSelection {
             performAudio(audioSelection, .delete)
             return
@@ -2285,6 +2402,7 @@ struct MIDIEditorView: View {
     private func seek(to tick: Int) {
         guard take == nil else { return }
         let resume = transport.isPlaying
+        chordSelection = nil
         cycle = nil
         selectedTime = nil
         selectedRegions.removeAll()

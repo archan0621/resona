@@ -1,0 +1,231 @@
+import SwiftUI
+
+private struct ChordDraft: Identifiable {
+    let id = UUID()
+    let original: ChordBlock?
+    let tick: Int
+    let length: Int
+    let text: String
+}
+
+struct ChordTrackView: View {
+    @Binding var song: MIDIComposition
+    let view: ArrangementViewport
+    let step: Int
+    let playhead: Int
+    let suggested: MIDIChord?
+    let selection: UUID?
+    let dropTarget: Bool
+    let select: (ChordBlock?) -> Void
+    let analyze: () -> Void
+    let createTrack: () -> Void
+    let export: ([ChordBlock]) -> Void
+    @State private var draft: ChordDraft?
+    @State private var dragging: ChordBlock?
+    @State private var copying = false
+    @State private var resizing = false
+    @State private var candidate: ChordBlock?
+    private let tint = Color(red: 0.69, green: 0.56, blue: 1)
+    private let bar = MIDIComposition.ticksPerBar
+    private var limit: Int { view.bars * bar }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            HStack(spacing: 7) {
+                Image(systemName: "music.note.list").foregroundStyle(tint)
+                Text("Chord").fontWeight(.semibold)
+                Spacer()
+                Button { add(at: playhead) } label: { Image(systemName: "plus") }
+                    .accessibilityLabel("Add Chord").help("Enter chords at the playhead")
+                Menu {
+                    Button("Analyze Current MIDI Track", action: analyze).disabled(song.current.drums || song.notes.isEmpty)
+                    Button("Create MIDI Track from Chords", action: createTrack).disabled(song.chords.isEmpty)
+                    Button("Export Chords as MIDI…") { export(song.chords) }.disabled(song.chords.isEmpty)
+                } label: { Image(systemName: "ellipsis.circle") }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .accessibilityLabel("Chord Track Options")
+            }
+            .controlSize(.small).padding(.horizontal, 10).frame(width: 185, height: 34)
+            .background(Color(white: 0.18))
+            ZStack(alignment: .leading) {
+                Canvas { context, size in
+                    for i in view.visible {
+                        context.fill(Path(CGRect(x: view.x(Double(i)), y: 0, width: 1, height: size.height)),
+                                     with: .color(.white.opacity(0.15)))
+                    }
+                }
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2) { point in add(at: view.snappedTick(at: point.x, step: step)) }
+                .onTapGesture { select(nil) }
+                if song.chords.isEmpty {
+                    Text("Double-click to enter chords or drag a MIDI region here")
+                        .foregroundStyle(.secondary).padding(.leading, 10).allowsHitTesting(false)
+                }
+                ForEach(song.chords) { block in
+                    if view.xForTick(block.endTick) > 0 && view.xForTick(block.startTick) < view.width {
+                        cell(block)
+                            .opacity(dragging?.id == block.id && !copying ? 0.28 : 1)
+                            .gesture(gesture(block))
+                            .onTapGesture(count: 2) { edit(block) }
+                            .onTapGesture { select(block) }
+                            .contextMenu {
+                                Button("Edit Chord…") { edit(block) }
+                                Button("Repeat Chord") {
+                                    var next = block
+                                    next.id = UUID()
+                                    next.startTick = block.endTick
+                                    if song.writeChords([next]) { select(next) }
+                                }.disabled(block.endTick + block.durationTicks > 1024 * bar ||
+                                    song.chords.contains { $0.startTick >= block.endTick && $0.startTick < block.endTick + block.durationTicks })
+                                Button("Export Chord as MIDI…") { export([block]) }
+                                Divider()
+                                Button("Delete Chord", role: .destructive) {
+                                    song.chords.removeAll { $0.id == block.id }
+                                    select(nil)
+                                }
+                            }
+                            .offset(x: max(0, view.xForTick(block.startTick)))
+                    }
+                }
+                if let candidate {
+                    cell(candidate, ghost: true)
+                        .offset(x: max(0, view.xForTick(candidate.startTick))).allowsHitTesting(false)
+                }
+                Rectangle().fill(.white).frame(width: 1).offset(x: view.xForTick(playhead)).allowsHitTesting(false)
+            }
+            .frame(width: view.width, height: 34)
+            .clipped()
+            .background(tint.opacity(dropTarget ? 0.45 : 0.09))
+            .overlay { if dropTarget { Rectangle().stroke(tint, lineWidth: 2).allowsHitTesting(false) } }
+        }
+        .frame(height: 34)
+        .font(.caption)
+        .overlay(alignment: .bottom) { Divider() }
+        .sheet(item: $draft) { entry in
+            ChordEntryView(draft: entry, existing: song.chords) { blocks in
+                if song.writeChords(blocks, replacing: entry.original?.id) { select(blocks.first) }
+                draft = nil
+            }
+        }
+    }
+
+    private func add(at tick: Int) {
+        let chord = suggested ?? song.current.chord(at: tick)
+        draft = ChordDraft(original: nil, tick: tick, length: bar, text: chord?.name ?? "C")
+    }
+
+    private func edit(_ block: ChordBlock) {
+        draft = ChordDraft(original: block, tick: block.startTick, length: block.durationTicks, text: block.chord.name)
+    }
+
+    private func cell(_ block: ChordBlock, ghost: Bool = false) -> some View {
+        let width = max(1, min(view.width, view.xForTick(block.endTick)) - max(0, view.xForTick(block.startTick)))
+        let selected = selection == block.id
+        let playing = block.ticks.contains(playhead)
+        let color = ghost && !valid(block) ? Color.red : tint
+        return ZStack(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 4).fill(color.opacity(ghost || selected ? 0.7 : playing ? 0.5 : 0.29))
+            if width > 12 {
+                Text(block.chord.name).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                    .minimumScaleFactor(0.7).padding(.horizontal, 5)
+            }
+        }
+        .overlay(alignment: .trailing) {
+            if width > 22 && selected {
+                Capsule().fill(.white.opacity(0.8)).frame(width: 2, height: 14).padding(.trailing, 4)
+            }
+        }
+        .overlay(RoundedRectangle(cornerRadius: 4).stroke(selected ? .white : color.opacity(0.72)))
+        .frame(width: max(1, width - 1), height: 26)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Chord " + block.chord.name)
+        .accessibilityValue("Bar \(block.startTick / bar + 1) · \(block.durationTicks) ticks")
+        .help("\(block.chord.name) · Double-click to edit · Drag to move · Drag right edge to resize · ⌥ drag to copy")
+    }
+
+    private func valid(_ block: ChordBlock) -> Bool {
+        !song.chords.contains { $0.id != block.id && $0.ticks.overlaps(block.ticks) }
+    }
+
+    private func gesture(_ block: ChordBlock) -> some Gesture {
+        DragGesture(minimumDistance: 3).onChanged { value in
+            if dragging == nil {
+                dragging = block
+                let right = view.xForTick(block.endTick) - max(0, view.xForTick(block.startTick))
+                resizing = value.startLocation.x > right - min(10, right / 3)
+                copying = !resizing && NSEvent.modifierFlags.contains(.option)
+            }
+            var next = block
+            let delta = view.tickDelta(value.translation.width, step: step)
+            if resizing {
+                next.durationTicks = min(limit - block.startTick, max(min(step, block.durationTicks), block.durationTicks + delta))
+            } else {
+                if copying { next.id = candidate?.id ?? UUID() }
+                next.startTick = min(limit - block.durationTicks, max(0, block.startTick + delta))
+            }
+            candidate = next
+        }.onEnded { _ in
+            defer { dragging = nil; candidate = nil }
+            guard let next = candidate, valid(next) else { return }
+            if song.writeChords([next], replacing: copying ? nil : block.id) { select(next) }
+        }
+    }
+}
+
+private struct ChordEntryView: View {
+    let draft: ChordDraft
+    let existing: [ChordBlock]
+    let save: ([ChordBlock]) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var text: String
+    @State private var length: Int
+    @FocusState private var focused: Bool
+
+    init(draft: ChordDraft, existing: [ChordBlock], save: @escaping ([ChordBlock]) -> Void) {
+        self.draft = draft
+        self.existing = existing
+        self.save = save
+        _text = State(initialValue: draft.text)
+        _length = State(initialValue: draft.length)
+    }
+
+    private var progression: [ChordBlock]? {
+        ChordBlock.progression(text, startingAt: draft.tick, length: length)
+    }
+
+    var body: some View {
+        let blocks = progression
+        let overlap = existing.contains { block in
+            block.id != draft.original?.id && (blocks?.contains { $0.ticks.overlaps(block.ticks) } ?? false)
+        }
+        VStack(alignment: .leading, spacing: 14) {
+            Text(draft.original == nil ? "Add Chords" : "Edit Chord").font(.headline)
+            TextField("Cmaj7  Am7  Dm7  G7", text: $text)
+                .focused($focused).font(.title3).accessibilityLabel("Chord Symbols")
+            HStack {
+                Text("Bar \(draft.tick / 1920 + 1) · Beat \(draft.tick % 1920 / 480 + 1)")
+                Spacer()
+                Picker("Each", selection: $length) {
+                    ForEach(Array(Set([3840, 1920, 960, 480, 240, 120, draft.length])).sorted(by: >), id: \.self) { ticks in
+                        Text(ticks == 1920 ? "1 Bar" : ticks == 3840 ? "2 Bars" :
+                            String(format: "%g beats", Double(ticks) / 480)).tag(ticks)
+                    }
+                }.frame(width: 148)
+            }
+            if let blocks {
+                Text(blocks.map(\.chord.name).joined(separator: "   →   ")).lineLimit(2).foregroundStyle(.cyan)
+                if overlap { Text("Overlapping chord sections will be replaced.").foregroundStyle(.orange) }
+            } else {
+                Text("Check the chord names and project length. Try Cmaj7 Am7 Dm7 G7.").foregroundStyle(.orange)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(overlap ? "Replace" : "Apply") { if let progression { save(progression) } }
+                    .keyboardShortcut(.defaultAction).disabled(blocks == nil)
+            }
+        }
+        .padding(22).frame(width: 428).onAppear { focused = true }
+    }
+}
