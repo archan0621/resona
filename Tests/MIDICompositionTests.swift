@@ -559,3 +559,21 @@ extension MIDICompositionTests {
         XCTAssertTrue(preview.pitches.isEmpty)
     }
 }
+
+extension MIDICompositionTests {
+    func testVelocityStrokeInterpolatesAcrossNotesAndRespectsSelection() throws {
+        var track = MIDITrack(notes: [0, 240, 240, 480, 720].enumerated().map {
+            MIDINote(pitch: 60 + $0.offset, startTick: $0.element)
+        })
+        let low = VelocityPoint(tick: 0, velocity: -40)
+        let high = VelocityPoint(tick: 480, velocity: 200)
+        track.drawVelocity(from: high, to: low, tolerance: 0, selection: nil)
+        XCTAssertEqual(track.notes.map(\.velocity), [1, 64, 64, 127, 96])
+        let point = VelocityPoint(tick: 242, velocity: 100)
+        track.drawVelocity(from: point, to: point, tolerance: 4, selection: [track.notes[2].id])
+        XCTAssertEqual(track.notes.map(\.velocity), [1, 64, 100, 127, 96])
+        let song = MIDIComposition(notes: track.notes)
+        let restored = try MIDIComposition.readMIDI(song.midiData())
+        XCTAssertEqual(restored.notes.sorted { $0.pitch < $1.pitch }.map(\.velocity), [1, 64, 100, 127, 96])
+    }
+}

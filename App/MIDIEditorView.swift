@@ -54,6 +54,9 @@ struct MIDIEditorView: View {
     @StateObject private var transport = MIDITransport()
     @StateObject private var preview = MIDINotePreview()
     @AppStorage("resona.midi.audition") private var audition = true
+    @AppStorage("resona.midi.velocityLane") private var showsVelocity = false
+    @State private var scrollX = 0.0
+    @State private var editingVelocity = false
     @State private var lastDragPitches: Set<Int> = []
 
     private let surface = Color(red: 0.07, green: 0.09, blue: 0.13)
@@ -280,7 +283,7 @@ struct MIDIEditorView: View {
             catch { errorMessage = error.localizedDescription }
         }
         .onChange(of: composition) { previous, value in
-            if drag == nil && resizingRegionFrom == nil { checkpoint() }
+            if drag == nil && resizingRegionFrom == nil && !editingVelocity { checkpoint() }
             transport.synchronize(from: previous, to: value)
         }
         .onChange(of: composition.bars) { _, bars in
@@ -320,6 +323,15 @@ struct MIDIEditorView: View {
             VStack(spacing: 0) {
                 editorBar
                 pianoRoll
+                if showsVelocity {
+                    MIDIVelocityLane(part: $workspace.composition.current, selected: selectedNotes,
+                                     beatWidth: beatWidth, scrollX: scrollX, beats: composition.bars * 4,
+                                     playhead: transport.position / composition.duration * gridWidth) { started in
+                        editingVelocity = started
+                        workspace.editing(started)
+                        if !started { checkpoint() }
+                    }
+                }
                 statusBar
             }
         }
@@ -891,6 +903,16 @@ struct MIDIEditorView: View {
             .accessibilityLabel("Audition Notes")
             .accessibilityValue(audition ? "On" : "Off")
             .help("Hear notes when adding, selecting or moving them")
+            Button {
+                showsVelocity.toggle()
+            } label: {
+                Image(systemName: "chart.bar.fill")
+                    .foregroundStyle(showsVelocity ? accent : .secondary)
+            }
+            .accessibilityLabel("Velocity Lane")
+            .accessibilityValue(showsVelocity ? "On" : "Off")
+            .keyboardShortcut("v", modifiers: [.command, .option])
+            .help("Show note velocity (⌥⌘V)")
             Spacer(minLength: 0)
             Button("Quantize", action: quantizeSelected)
                 .disabled(selectedNotes.isEmpty || rendering)
@@ -937,6 +959,9 @@ struct MIDIEditorView: View {
                 ScrollView(.horizontal) {
                     Canvas { context, _ in drawGrid(in: &context) }
                         .frame(width: gridWidth, height: gridHeight)
+                        .onGeometryChange(for: CGFloat.self) { geometry in
+                            -geometry.frame(in: .named("pianoRollTime")).minX
+                        } action: { offset in scrollX = offset }
                         .contentShape(Rectangle())
                         .gesture(noteGesture)
                         .contextMenu {
@@ -963,6 +988,7 @@ struct MIDIEditorView: View {
                             }
                         }
                 }
+                .coordinateSpace(name: "pianoRollTime")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1102,13 +1128,14 @@ struct MIDIEditorView: View {
             var rectangle = noteRect(note).insetBy(dx: 0, dy: 2)
             rectangle.size.width = max(2, rectangle.width - 1)
             let intensity = 0.45 + Double(note.velocity) / 127 * 0.5
+            let base = showsVelocity ? MIDIVelocityLane.color(note.velocity) : accent.opacity(intensity)
             context.fill(Path(roundedRect: rectangle, cornerRadius: 3),
-                         with: .color(selectedNotes.contains(note.id) ? .orange : accent.opacity(intensity)))
+                         with: .color(selectedNotes.contains(note.id) && !showsVelocity ? .orange : base))
             context.stroke(Path(roundedRect: rectangle, cornerRadius: 3),
                            with: .color(.white.opacity(selectedNotes.contains(note.id) ? 0.9 : 0.35)), lineWidth: 1)
             if rectangle.width > 12 {
                 context.stroke(Path(CGRect(x: rectangle.minX + 5, y: rectangle.midY,
-                                           width: min(12, rectangle.width - 8), height: 0.5)),
+                                           width: (rectangle.width - 8) * Double(note.velocity) / 127, height: 0.5)),
                                with: .color(.white.opacity(0.7)))
             }
         }
