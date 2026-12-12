@@ -118,6 +118,41 @@ final class MIDICompositionTests: XCTestCase {
         return data
     }
 
+    func testMarkerOffsetsAndExclusiveEndAcrossTimeRegionAndRollExports() throws {
+        let a = MIDINote(pitch: 60, startTick: 480, durationTicks: 420)
+        let b = MIDINote(pitch: 67, startTick: 840, durationTicks: 241)
+        let left = MIDIRegion(startTick: 360, durationTicks: 540)
+        let right = MIDIRegion(startTick: 780, durationTicks: 301)
+        var song = MIDIComposition(bars: 1, notes: [a])
+        song.current.regionLayout = [left]
+        song.tracks.append(MIDITrack(notes: [b]))
+        song.tracks[1].regionLayout = [right]
+        song.markers = [.init(tick: 300, name: "Before"), .init(tick: 720, name: "후렴"),
+                        .init(tick: 1080, name: "B"), .init(tick: 1081, name: "After")]
+        let group = try XCTUnwrap(MIDIRegionGroup(song, selection: [
+            .init(track: song.tracks[0].id, region: left.id), .init(track: song.tracks[1].id, region: right.id)
+        ]))
+        let notes = try XCTUnwrap(RollNotes(song, ids: [a.id, b.id]))
+        XCTAssertEqual(group.ticks, 360..<1081)
+        XCTAssertEqual(notes.ticks, 480..<1081)
+
+        func check(_ selection: MIDIComposition?, start: Int, firstDelta: [UInt8]) throws {
+            let excerpt = try XCTUnwrap(selection)
+            let expected = [MIDIMarker(tick: 720 - start, name: "후렴"), MIDIMarker(tick: 1080 - start, name: "B")]
+            XCTAssertEqual(excerpt.markers, expected)
+            let data = excerpt.midiData(endTick: 1081 - start)
+            // Both labels must occur once on the conductor, 360 ticks apart, then end-of-track.
+            var events = Data(firstDelta + [0xff, 6, 6])
+            events.append(contentsOf: "후렴".utf8)
+            events.append(contentsOf: [0x82, 0x68, 0xff, 6, 1, 66, 0, 0xff, 0x2f, 0])
+            XCTAssertNotNil(data.range(of: events))
+            XCTAssertEqual(try MIDIComposition.readMIDI(data).markers, expected)
+        }
+        try check(song.excerpt(in: 413..<1081), start: 413, firstDelta: [0x82, 0x33])
+        try check(group.excerpt(in: song), start: 360, firstDelta: [0x82, 0x68])
+        try check(notes.excerpt(in: song), start: 480, firstDelta: [0x81, 0x70])
+    }
+
     func testMarkerImportPrefersConductorAndKeepsDistributedUTF8Labels() throws {
         var conductor: [UInt8] = [0, 255, 6, 1, 65, 0, 255, 6, 6]
         conductor += "도입".utf8
