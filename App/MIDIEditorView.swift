@@ -876,7 +876,10 @@ struct MIDIEditorView: View {
                        analyze: {
             let keys = Set(composition.current.regions.map { RegionKey(track: composition.current.id, region: $0.id) })
             analyzeChords(keys)
-        }, createTrack: createChordInstrument, export: exportChords)
+        }, createTrack: createChordInstrument, accompany: { pattern in
+            composition.addAccompaniment(pattern)
+            focusRegion(composition.current.regions.first?.id, track: composition.active)
+        }, export: exportChords)
     }
 
     private func selectChord(_ block: ChordBlock?) {
@@ -1111,6 +1114,10 @@ struct MIDIEditorView: View {
 
     @ViewBuilder
     private func trackCommands(_ index: Int) -> some View {
+        if composition.tracks[index].accompaniment != nil {
+            Button("Convert to Independent MIDI") { composition.tracks[index].accompaniment = nil }
+            Divider()
+        }
         Button("Select All Regions on Track") { selectTrackRegions(index) }
         Button("Rename Track…") {
             activate(index)
@@ -1174,6 +1181,11 @@ struct MIDIEditorView: View {
                 VStack(spacing: 5) {
                     HStack {
                         Button("\(index + 1)") { selectTrackRegions(index) }.buttonStyle(.plain)
+                        if let pattern = part.accompaniment {
+                            Image(systemName: "link").foregroundStyle(.purple)
+                                .accessibilityLabel("Following chords · " + pattern.rawValue)
+                                .help("Follows the chord track · Editing notes or regions unlinks this track")
+                        }
                         instrumentMenu(index, header: true)
                     }
                     HStack(spacing: 5) {
@@ -1670,6 +1682,25 @@ struct MIDIEditorView: View {
             Stepper("Bars  \(composition.bars)", value: $workspace.composition.bars, in: minimumBars...1024)
             LabeledContent("Time signature", value: "4/4")
             instrumentMenu(composition.active)
+            if let pattern = composition.current.accompaniment {
+                VStack(alignment: .leading, spacing: 7) {
+                    Label("Following Chords", systemImage: "link").foregroundStyle(.purple).bold()
+                    Picker("Pattern", selection: Binding(get: { pattern }, set: { next in
+                        guard next != pattern else { return }
+                        var track = composition.current
+                        if track.name == pattern.rawValue { track.name = next.rawValue }
+                        track.follow(composition.chords, using: next)
+                        composition.current = track
+                        selectedNotes = []
+                    })) {
+                        ForEach(Accompaniment.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }.labelsHidden().accessibilityLabel("Accompaniment Pattern")
+                    Text("Editing notes or regions unlinks this track.").foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Unlink and Keep MIDI") { composition.current.accompaniment = nil }
+                }
+                .controlSize(.small).font(.caption)
+            }
             Slider(value: $workspace.composition.current.pan, in: -1...1) { Text("Pan") } onEditingChanged: { workspace.editing($0) }
             Button("Center Pan") { composition.current.pan = 0 }.controlSize(.small)
             if regionSelected, let region = focusedRegion {

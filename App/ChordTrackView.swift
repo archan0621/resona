@@ -19,6 +19,7 @@ struct ChordTrackView: View {
     let select: (ChordBlock?) -> Void
     let analyze: () -> Void
     let createTrack: () -> Void
+    let accompany: (Accompaniment) -> Void
     let export: ([ChordBlock]) -> Void
     @State private var draft: ChordDraft?
     @State private var dragging: ChordBlock?
@@ -39,6 +40,11 @@ struct ChordTrackView: View {
                     .accessibilityLabel("Add Chord").help("Enter chords at the playhead")
                 Menu {
                     Button("Analyze Current MIDI Track", action: analyze).disabled(song.current.drums || song.notes.isEmpty)
+                    Menu("Add Chord Follower") {
+                        ForEach(Accompaniment.allCases, id: \.self) { pattern in
+                            Button(pattern.rawValue) { accompany(pattern) }
+                        }
+                    }.disabled(song.chords.isEmpty)
                     Button("Create MIDI Track from Chords", action: createTrack).disabled(song.chords.isEmpty)
                     Button("Export Chords as MIDI…") { export(song.chords) }.disabled(song.chords.isEmpty)
                 } label: { Image(systemName: "ellipsis.circle") }
