@@ -111,11 +111,15 @@ struct AudioStemRow: View {
                     if stem.regions[index] != start { stem.regions[index] = start }
                     return
                 }
-                let anchor = edit == .right ? start.startTick + start.duration(grid) : start.startTick
+                let ticks = start.startTick..<(start.startTick + start.duration(grid))
+                let anchor = edit == .right ? ticks.upperBound : ticks.lowerBound
                 let delta = view.tickDelta(value.translation.width, from: anchor, snap: snap, division: division)
-                let step = view.step(at: anchor + delta, snap: snap, division: division)
+                let leading = edit == .left
+                let fixed = leading ? ticks.upperBound - 1 : ticks.lowerBound
+                let step = view.step(at: fixed, snap: snap, division: division)
+                let minimum = view.meter.trimMinimum(in: ticks, leading: leading, step: step)
                 stem.regions[index] = start.edited(edit, by: delta, grid: grid, frames: stem.frames,
-                                                   bars: view.bars, minimum: step, meter: view.meter)
+                                                   bars: view.bars, minimum: minimum, meter: view.meter)
             }
             .onEnded { _ in
                 guard let original = dragStart else { return }

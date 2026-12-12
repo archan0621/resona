@@ -168,7 +168,8 @@ struct ChordTrackView: View {
             let delta = view.tickDelta(value.translation.width, from: anchor, snap: snap, division: division)
             if resizing {
                 let step = view.step(at: block.startTick, snap: snap, division: division)
-                next.durationTicks = min(limit - block.startTick, max(min(step, block.durationTicks), block.durationTicks + delta))
+                let minimum = view.meter.trimMinimum(in: block.ticks, leading: false, step: step)
+                next.durationTicks = min(limit - block.startTick, max(minimum, block.durationTicks + delta))
             } else {
                 if copying { next.id = candidate?.id ?? UUID() }
                 next.startTick = min(limit - block.durationTicks, max(0, block.startTick + delta))
