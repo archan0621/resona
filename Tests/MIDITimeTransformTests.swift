@@ -398,3 +398,67 @@ extension MIDITimeTransformTests {
         XCTAssertFalse(song.tracks[0].regions[0].isMuted)
     }
 }
+
+extension MIDITimeTransformTests {
+    func testRegionSoloFollowIsTransientAndOverridesTrackSolos() {
+        let regions = [MIDIRegion(start: 0, bars: 1), MIDIRegion(start: 1, bars: 1)]
+        var song = MIDIComposition(bars: 2, notes: [
+            MIDINote(pitch: 60, startTick: 0), MIDINote(pitch: 64, startTick: 1920)
+        ])
+        song.current.regionLayout = regions
+        song.current.controls = [.init(tick: 120, kind: .bend, value: 900)]
+        song.tracks.append(MIDITrack(notes: [MIDINote(pitch: 72, startTick: 0)], solo: true))
+        song.stems = [AudioStem(name: "Guide", bookmark: Data([0]), scoped: false, rate: 48000,
+                                frames: 48000, peaks: Data([0]), regions: [], solo: true)]
+        let first = RegionKey(track: song.current.id, region: regions[0].id)
+        let second = RegionKey(track: song.current.id, region: regions[1].id)
+        let implicit = RegionKey(track: song.tracks[1].id, region: song.tracks[1].id)
+        let original = song
+        var solo = MIDIRegionSolo()
+        XCTAssertEqual(solo.monitoring(song, selection: [first]), song)
+        solo.toggle(lock: false, selection: [first])
+        XCTAssertEqual(solo.mode, .follow)
+        let firstMix = solo.monitoring(song, selection: [first])
+        XCTAssertFalse(firstMix.soloing)
+        XCTAssertTrue(firstMix.stems[0].muted)
+        XCTAssertTrue(firstMix.tracks[1].muted)
+        XCTAssertEqual(firstMix.current.playbackNotes.map(\.pitch), [60])
+        XCTAssertEqual(firstMix.current.playbackControls, song.current.controls)
+        let otherMix = solo.monitoring(song, selection: [second, implicit])
+        XCTAssertEqual(otherMix.current.playbackNotes.map(\.pitch), [64])
+        XCTAssertTrue(otherMix.current.playbackControls.isEmpty)
+        XCTAssertFalse(otherMix.tracks[1].muted)
+        XCTAssertNil(otherMix.tracks[1].regionLayout)
+        XCTAssertTrue(solo.monitoring(song, selection: []).tracks.allSatisfy(\.muted))
+        solo.toggle(lock: false, selection: [second])
+        XCTAssertEqual(solo.mode, .off)
+        XCTAssertEqual(solo.monitoring(song, selection: [implicit]), original)
+        XCTAssertEqual(song, original)
+    }
+
+    func testRegionSoloLockHonorsMutesAndIgnoresStaleKeys() {
+        var song = MIDIComposition(notes: [MIDINote(pitch: 60, startTick: 0), MIDINote(pitch: 63, startTick: 0)])
+        song.notes[0].isMuted = true
+        song.tracks.append(MIDITrack(notes: [MIDINote(pitch: 72, startTick: 0)], muted: true))
+        let keys = Set(song.tracks.map { RegionKey(track: $0.id, region: $0.id) })
+        var solo = MIDIRegionSolo()
+        solo.toggle(lock: false, selection: [])
+        solo.toggle(lock: true, selection: keys)
+        XCTAssertEqual(solo.mode, .locked)
+        let mix = solo.monitoring(song, selection: [])
+        XCTAssertEqual(mix.current.playbackNotes.map(\.pitch), [63])
+        XCTAssertTrue(mix.tracks[1].muted)
+        song.setRegionsMuted(keys, muted: true)
+        XCTAssertTrue(solo.monitoring(song, selection: []).audibleTracks.isEmpty)
+        song.tracks[0].removeRegion(song.tracks[0].id)
+        song.tracks.removeLast()
+        XCTAssertTrue(solo.targets(in: song, selection: keys).isEmpty)
+        XCTAssertTrue(solo.monitoring(song, selection: keys).tracks.allSatisfy(\.muted))
+        solo.toggle(lock: false, selection: [])
+        XCTAssertEqual(solo, MIDIRegionSolo())
+        solo.toggle(lock: true, selection: [])
+        XCTAssertTrue(solo.monitoring(song, selection: keys).tracks.allSatisfy(\.muted))
+        solo.reset()
+        XCTAssertEqual(solo.monitoring(song, selection: keys), song)
+    }
+}

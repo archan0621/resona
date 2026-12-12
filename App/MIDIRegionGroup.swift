@@ -231,3 +231,83 @@ extension MIDIComposition {
         return selection
     }
 }
+
+/// Transient playback isolation. Always project from the document, never from
+/// a previous monitor mix, so leaving solo restores every track and region.
+struct MIDIRegionSolo: Equatable {
+    enum Mode: Equatable { case off, follow, locked }
+
+    private(set) var mode: Mode = .off
+    private var snapshot = Set<RegionKey>()
+
+    mutating func toggle(lock: Bool, selection: Set<RegionKey>) {
+        if lock && mode != .locked {
+            mode = .locked
+            snapshot = selection
+        } else if mode == .off {
+            mode = .follow
+        } else {
+            reset()
+        }
+    }
+
+    mutating func reset() {
+        mode = .off
+        snapshot.removeAll()
+    }
+
+    func targets(in song: MIDIComposition, selection: Set<RegionKey>) -> Set<RegionKey> {
+        guard mode != .off else { return [] }
+        let requested = mode == .locked ? snapshot : selection
+        guard !requested.isEmpty else { return [] }
+        let tracks = Set(requested.map(\.track))
+        var valid = Set<RegionKey>()
+        for part in song.tracks where tracks.contains(part.id) {
+            if let layout = part.regionLayout {
+                for block in layout {
+                    let key = RegionKey(track: part.id, region: block.id)
+                    if requested.contains(key) { valid.insert(key) }
+                }
+            } else {
+                // An implicit region shares the track ID. Its length would
+                // require a full note scan but does not affect membership.
+                let key = RegionKey(track: part.id, region: part.id)
+                if requested.contains(key) { valid.insert(key) }
+            }
+        }
+        return valid
+    }
+
+    func monitoring(_ song: MIDIComposition, selection: Set<RegionKey>) -> MIDIComposition {
+        guard mode != .off else { return song }
+        let keys = targets(in: song, selection: selection)
+        let selectedTracks = Set(keys.map(\.track))
+        var mix = song
+        for index in mix.stems.indices {
+            mix.stems[index].muted = true
+            mix.stems[index].solo = false
+        }
+        for (index, source) in song.tracks.enumerated() {
+            var part = source
+            part.solo = false
+            if !selectedTracks.contains(part.id) {
+                part.muted = true
+            } else if !part.muted, var layout = part.regionLayout {
+                var changed = false
+                for i in layout.indices where !layout[i].isMuted {
+                    if !keys.contains(RegionKey(track: part.id, region: layout[i].id)) {
+                        layout[i].isMuted = true
+                        changed = true
+                    }
+                }
+                if changed {
+                    part.regionLayout = layout
+                    part.accompaniment = source.accompaniment
+                    part.performance = source.performance
+                }
+            }
+            mix.tracks[index] = part
+        }
+        return mix
+    }
+}
