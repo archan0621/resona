@@ -53,6 +53,10 @@ final class AuditionTransport: ObservableObject {
         selected = track
     }
 
+    func setMono(_ enabled: Bool) { mix?.setMono(enabled) }
+
+    func readMeters() -> AuditionReading? { mix?.readMeters() }
+
     func toggle() throws {
         if isPlaying {
             pause()
@@ -191,6 +195,11 @@ final class AuditionMix {
     private var manualStart: AVAudioFramePosition?
     private let selectorNode: AVAudioUnit
     private let selector: AuditionSelectorUnit
+    private let meters: AuditionMeters
+    private let stereo: Bool
+
+    func setMono(_ enabled: Bool) { selector.setMono(enabled && stereo) }
+    func readMeters() -> AuditionReading? { meters.read(stereo: stereo) }
 
     init(files: [AuditionTrack: URL]) async throws {
         guard let source = files[.original] else { throw AuditionError.missingTrack }
@@ -205,7 +214,10 @@ final class AuditionMix {
         guard let selector = unit.auAudioUnit as? AuditionSelectorUnit else { throw AuditionError.selectorUnavailable }
         self.selector = selector
         selectorNode = unit
-        try selector.configure(format: format, trackCount: files.count)
+        let ring = AuditionRing(rate: sampleRate)
+        meters = AuditionMeters(ring: ring, rate: sampleRate)
+        stereo = format.channelCount == 2
+        try selector.configure(format: format, trackCount: files.count, ring: ring)
         engine.attach(unit)
         engine.connect(unit, to: engine.mainMixerNode, format: format)
 
@@ -328,6 +340,7 @@ final class AuditionMix {
 
     func stop() {
         if engine.isRunning { engine.pause() }
+        selector.ring?.clear()
         manualStart = nil
         for stream in streams { stream.cancel() }
         streams.removeAll()
@@ -386,6 +399,7 @@ private final class AuditionSelectorUnit: AUAudioUnit, @unchecked Sendable {
     private struct Selection {
         var bus = 0
         var level: Float = 1
+        var mono = false
     }
 
     private let selection = OSAllocatedUnfairLock(initialState: Selection())
@@ -407,7 +421,10 @@ private final class AuditionSelectorUnit: AUAudioUnit, @unchecked Sendable {
                                             busses: [try AUAudioUnitBus(format: format)])
     }
 
-    func configure(format: AVAudioFormat, trackCount: Int) throws {
+    private(set) var ring: AuditionRing?
+
+    func configure(format: AVAudioFormat, trackCount: Int, ring: AuditionRing) throws {
+        self.ring = ring
         guard format.commonFormat == .pcmFormatFloat32, !format.isInterleaved else { throw AuditionError.format }
         let buses = try (0..<trackCount).map { _ in try AUAudioUnitBus(format: format) }
         inputBusArray.replaceBusses(buses)
@@ -415,7 +432,11 @@ private final class AuditionSelectorUnit: AUAudioUnit, @unchecked Sendable {
     }
 
     func select(bus: Int, level: Float) {
-        selection.withLock { $0 = Selection(bus: bus, level: level) }
+        selection.withLock { $0.bus = bus; $0.level = level }
+    }
+
+    func setMono(_ enabled: Bool) {
+        selection.withLock { $0.mono = enabled }
     }
 
     override func allocateRenderResources() throws {
@@ -434,6 +455,7 @@ private final class AuditionSelectorUnit: AUAudioUnit, @unchecked Sendable {
         }
         try super.allocateRenderResources()
         let selection = selection
+        let ring = ring
         let silence = AudioUnitRenderActionFlags.unitRenderAction_OutputIsSilence.rawValue
         let inputData = scratch.mutableAudioBufferList
         let scratchChannels = scratch.floatChannelData!
@@ -483,6 +505,15 @@ private final class AuditionSelectorUnit: AUAudioUnit, @unchecked Sendable {
                         var gain = active.level
                         vDSP_vsmul(samples, 1, &gain, destination, 1, vDSP_Length(count))
                     }
+                }
+                let left = out[0].mData!.assumingMemoryBound(to: Float.self)
+                let right = out[out.count - 1].mData!.assumingMemoryBound(to: Float.self)
+                ring?.push(left, right, frames: count, bus: bus, gain: active.level)
+                if active.mono && out.count == 2 && !isSilent {
+                    var half: Float = 0.5
+                    vDSP_vadd(left, 1, right, 1, left, 1, vDSP_Length(count))
+                    vDSP_vsmul(left, 1, &half, left, 1, vDSP_Length(count))
+                    right.update(from: left, count: count)
                 }
                 if isSilent { flags.pointee |= silence } else { flags.pointee &= ~silence }
             }

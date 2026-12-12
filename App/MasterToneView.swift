@@ -179,7 +179,7 @@ struct MasterToneView: View {
                 guard let (band, start) = drag else { return }
                 var next = settings
                 let y = start.y + event.translation.height
-                let db = (plot.rect.midY - y) * 12 / plot.rect.height
+                let db = Double((plot.rect.midY - y) * 12 / plot.rect.height)
                 next[keyPath: band.gain] = (max(-6, min(6, db)) * 10).rounded() / 10
                 let limits = bounds(band)
                 if limits.lowerBound < limits.upperBound {
