@@ -185,12 +185,15 @@ struct MIDIStepInput {
 }
 
 extension MIDIComposition {
+    // The longest step is a dotted whole note, independent of bar length.
+    private static var maximumStepLength: Int { ticksPerBeat * 6 }
+
     /// Commit the entire voicing or leave the song unchanged. An empty step is a rest.
     mutating func insertStep(_ velocities: [Int: Int], at tick: Int, length: Int,
                              duration: Int? = nil) -> Set<UUID>? {
-        let unit = Self.ticksPerBar
+        let unit = meter.barTicks
         let sounding = duration ?? length
-        guard (1...(unit * 3 / 2)).contains(length), (1...length).contains(sounding),
+        guard (1...Self.maximumStepLength).contains(length), (1...length).contains(sounding),
               (0...(unit * 1024 - length)).contains(tick),
               velocities.allSatisfy({ (0...127).contains($0.key) && (1...127).contains($0.value) }) else { return nil }
         let next = tick + length
@@ -217,8 +220,8 @@ extension MIDIComposition {
     /// A selected gated step can bridge its release gap. Without selection,
     /// only attacks ending exactly at the cursor qualify.
     mutating func tieStep(at tick: Int, length: Int, previousIDs: Set<UUID> = []) -> Set<UUID>? {
-        let unit = Self.ticksPerBar
-        guard (1...(unit * 3 / 2)).contains(length), (1...(unit * 1024 - length)).contains(tick) else { return nil }
+        let unit = meter.barTicks
+        guard (1...Self.maximumStepLength).contains(length), (1...(unit * 1024 - length)).contains(tick) else { return nil }
         let end = tick + length
         var track = current
         track.prepareStep(in: (tick - 1)..<end)

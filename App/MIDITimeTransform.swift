@@ -63,7 +63,7 @@ struct MIDITimeTransform: Equatable {
                 }
                 let tick = origin + offset
                 guard block.ticks.contains(note.startTick), note.startTick + note.durationTicks <= block.sourceEnd,
-                      block.startTick <= tick, tick + duration <= min(block.sourceEnd, song.bars * MIDIComposition.ticksPerBar)
+                      block.startTick <= tick, tick + duration <= min(block.sourceEnd, song.endTick)
                 else { return .failure(.boundary(part.title)) }
                 notes[i].startTick = tick
                 notes[i].durationTicks = duration
@@ -166,9 +166,10 @@ struct MIDITimeTransformView: View {
                 let scale = size.width / Double(span)
                 let half = size.height / 2
                 let row = (half - 8) / Double(high - low + 1)
-                let beat = MIDIComposition.ticksPerBeat
+                let beat = song.meter.beatTicks
                 let spacing = beat * max(1, (span + 16 * beat - 1) / (16 * beat))
-                for tick in stride(from: 0, through: span, by: spacing) {
+                let first = (spacing - start % spacing) % spacing
+                for tick in stride(from: first, through: span, by: spacing) {
                     context.fill(Path(CGRect(x: Double(tick) * scale, y: 0, width: 1, height: size.height)),
                                  with: .color(.gray.opacity(0.24)))
                 }

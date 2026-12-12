@@ -38,7 +38,7 @@ struct MIDIPhrase {
 
 extension MIDIComposition {
     mutating func paste(_ phrase: MIDIPhrase, at tick: Int) -> Set<UUID>? {
-        let unit = Self.ticksPerBar
+        let unit = meter.barTicks
         guard tick >= 0, tick <= 1024 * unit - phrase.range.count else { return nil }
         let copies = phrase.copies(at: tick)
         bars = max(bars, (tick + phrase.range.count + unit - 1) / unit)

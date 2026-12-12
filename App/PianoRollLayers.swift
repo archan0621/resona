@@ -61,8 +61,8 @@ struct RollNotes {
     }
 
     func excerpt(in song: MIDIComposition) -> MIDIComposition? {
-        let unit = MIDIComposition.ticksPerBar
-        var result = MIDIComposition(bpm: song.bpm, bars: (ticks.count + unit - 1) / unit)
+        let unit = song.meter.barTicks
+        var result = MIDIComposition(bpm: song.bpm, bars: (ticks.count + unit - 1) / unit, meter: song.meter)
         result.keyChanges = song.keys(in: ticks)
         result.tracks = song.tracks.compactMap { source in
             guard let selected = lanes[source.id] else { return nil }
@@ -86,7 +86,7 @@ struct RollNotes {
     }
 
     func paste(into song: inout MIDIComposition, at start: Int) -> Set<UUID>? {
-        let unit = MIDIComposition.ticksPerBar
+        let unit = song.meter.barTicks
         guard start >= 0, start <= 1024 * unit - ticks.count,
               Set(lanes.keys).isSubset(of: Set(song.tracks.map(\.id))) else { return nil }
         var ids = Set<UUID>()

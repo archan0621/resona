@@ -89,7 +89,7 @@ extension MIDITrack {
         var layout = regions
         guard let index = layout.firstIndex(where: { $0.id == id }) else { return }
         let region = layout[index]
-        let next = index + 1 < layout.count ? layout[index + 1].startTick : limit * MIDIComposition.ticksPerBar
+        let next = index + 1 < layout.count ? layout[index + 1].startTick : limit * meter.barTicks
         let end = max(region.sourceEnd, min(next, requested ?? region.sourceEnd))
         moveControlResets(at: region.endTick, to: end)
         layout[index].loopPeriod = end > region.sourceEnd ? region.sourceLength : nil
@@ -125,9 +125,10 @@ extension MIDIComposition {
     mutating func toggleLoops(_ selection: Set<RegionKey>) {
         guard let group = MIDIRegionGroup(self, selection: selection) else { return }
         let disable = group.lanes.flatMap(\.regions).allSatisfy { $0.loopPeriod != nil }
+        let target = disable ? nil : endTick
         for lane in group.lanes {
             for region in lane.regions {
-                tracks[lane.index].setLoop(region.id, until: disable ? nil : bars * Self.ticksPerBar, limit: bars)
+                tracks[lane.index].setLoop(region.id, until: target, limit: bars)
             }
         }
     }

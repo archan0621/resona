@@ -79,7 +79,7 @@ extension MIDIComposition {
                 blocks[note.id] = layout.first { $0.ticks.contains(note.startTick) }
             }
         }
-        let limit = bars * Self.ticksPerBar
+        let limit = endTick
         var low = -limit
         var high = limit
         for note in originals.values {

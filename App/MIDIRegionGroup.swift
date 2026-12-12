@@ -49,7 +49,7 @@ struct MIDIRegionGroup {
     }
 
     func canPlace(in song: MIDIComposition, delta: Int, rows: Int, copy: Bool) -> Bool {
-        let limit = song.bars * MIDIComposition.ticksPerBar
+        let limit = song.endTick
         guard delta >= -ticks.lowerBound, delta <= limit - ticks.upperBound,
               rows >= -firstTrack, let last = lanes.last, rows < song.tracks.count - last.index else { return false }
         for lane in lanes {
@@ -68,7 +68,8 @@ struct MIDIRegionGroup {
     }
 
     func excerpt(in song: MIDIComposition) -> MIDIComposition? {
-        var result = MIDIComposition(bpm: song.bpm, bars: (ticks.count + MIDIComposition.ticksPerBar - 1) / MIDIComposition.ticksPerBar)
+        let unit = song.meter.barTicks
+        var result = MIDIComposition(bpm: song.bpm, bars: (ticks.count + unit - 1) / unit, meter: song.meter)
         result.keyChanges = song.keys(in: ticks)
         result.tracks = lanes.compactMap { lane in
             guard lane.hasMIDIContent else { return nil }
@@ -117,8 +118,7 @@ extension MIDIComposition {
             }
             guard layout != original else { continue }
             // A mute is a playback property. Keep any generated part linked.
-            let implicit = MIDIRegion(id: track.id, start: 0, bars: max(track.minimumBars, track.regionBars ?? 1))
-            track.regionLayout = layout == [implicit] ? nil : layout
+            track.regionLayout = layout == [track.implicitRegion] ? nil : layout
             track.accompaniment = tracks[index].accompaniment
             track.performance = tracks[index].performance
             tracks[index] = track

@@ -462,3 +462,80 @@ extension MIDITimeTransformTests {
         XCTAssertEqual(solo.monitoring(song, selection: keys), song)
     }
 }
+
+extension MIDITimeTransformTests {
+    func testThreeFourRegionGeometryLoopsAndExcerpt() throws {
+        let meter = MIDIMeter(3, 4)
+        let note = MIDINote(pitch: 60, startTick: 120, durationTicks: 240)
+        var song = MIDIComposition(bars: 3, notes: [note], meter: meter)
+        let id = song.current.id
+        let key = RegionKey(track: id, region: id)
+        XCTAssertEqual(song.current.regions.first?.ticks, 0..<1440)
+        song.setRegionsMuted([key], muted: true)
+        song.setRegionsMuted([key], muted: false)
+        XCTAssertNil(song.current.regionLayout)
+        song.toggleLoops([key])
+        XCTAssertEqual(song.current.regions.first?.loopPeriod, 1440)
+        XCTAssertEqual(song.current.playbackNotes.map(\.startTick), [120, 1560, 3000])
+        let block = try XCTUnwrap(song.current.regions.first)
+        XCTAssertEqual(block.range(in: meter), 0..<3)
+        let group = try XCTUnwrap(MIDIRegionGroup(song, selection: [key]))
+        XCTAssertFalse(group.canPlace(in: song, delta: 1, rows: 0, copy: false))
+        let excerpt = try XCTUnwrap(group.excerpt(in: song))
+        XCTAssertEqual(excerpt.meter, meter)
+        XCTAssertEqual(excerpt.endTick, 4320)
+        XCTAssertEqual(excerpt.notes.map(\.startTick), [120, 1560, 3000])
+        song.toggleLoops([key])
+        XCTAssertNotNil(song.current.placeRegion(id, at: 2, copy: true, limit: 3))
+        XCTAssertEqual(song.current.regions.last?.ticks, 2880..<4320)
+        XCTAssertEqual(song.current.regions.last?.range(in: meter), 2..<3)
+    }
+
+    func testThreeFourProjectEdgesForStretchTrimAndPaste() throws {
+        let meter = MIDIMeter(3, 4)
+        let note = MIDINote(pitch: 60, startTick: 960, durationTicks: 240)
+        var song = MIDIComposition(bars: 1, notes: [note], meter: meter)
+        let exact = try MIDITimeTransform(percent: 200).preview(song, ids: [note.id]).get()
+        XCTAssertEqual(exact.notes.first?.durationTicks, 480)
+        XCTAssertEqual(MIDITimeTransform(percent: 201).preview(song, ids: [note.id]),
+                       .failure(.boundary(song.current.title)))
+        song.resizeNotes([note.id: note], anchor: note.id, edge: .end, mode: .relative, ticks: 900)
+        XCTAssertEqual(song.notes.first?.durationTicks, 480)
+        let phrase = try XCTUnwrap(MIDIPhrase(song.current, ids: [note.id], time: nil))
+        let pasted = try XCTUnwrap(song.paste(phrase, at: 1440))
+        XCTAssertEqual(song.bars, 2)
+        let group = try XCTUnwrap(RollNotes(song, ids: pasted.union([note.id])))
+        let excerpt = try XCTUnwrap(group.excerpt(in: song))
+        XCTAssertEqual(excerpt.meter, meter)
+        XCTAssertEqual(excerpt.notes.map(\.startTick), [0, 480])
+        XCTAssertNil(group.paste(into: &song, at: 1024 * 1440 - group.ticks.count + 1))
+        XCTAssertNotNil(group.paste(into: &song, at: 1024 * 1440 - group.ticks.count))
+        XCTAssertEqual(song.bars, 1024)
+    }
+
+    func testLastRegionInLongestMeterRoundTripsWithinSafetyLimit() throws {
+        let meter = MIDIMeter(16, 2)
+        let region = MIDIRegion(start: 1023, bars: 1, meter: meter)
+        XCTAssertEqual(region.endTick, 1024 * MIDIMeter.maxBarTicks)
+        XCTAssertEqual(region.range(in: meter), 1023..<1024)
+        let data = try JSONEncoder().encode(region)
+        XCTAssertEqual(try JSONDecoder().decode(MIDIRegion.self, from: data), region)
+        var invalid = region
+        invalid.durationTicks += 1
+        let overflow = try JSONEncoder().encode(invalid)
+        XCTAssertThrowsError(try JSONDecoder().decode(MIDIRegion.self, from: overflow))
+    }
+
+    func testDottedWholeStepAcrossShortBarsAndFlashbackLimit() {
+        var song = MIDIComposition(bars: 1, meter: MIDIMeter(3, 4))
+        XCTAssertNotNil(song.insertStep([60: 96], at: 0, length: 2880))
+        XCTAssertEqual(song.bars, 3)
+        XCTAssertNotNil(song.tieStep(at: 2880, length: 1440))
+        XCTAssertEqual(song.bars, 4)
+        XCTAssertEqual(song.notes.first?.durationTicks, 4320)
+        let last = 1024 * 1440
+        XCTAssertNil(song.insertFlashback([[MIDINote(pitch: 67, startTick: last - 120, durationTicks: 121)]]))
+        XCTAssertNotNil(song.insertFlashback([[MIDINote(pitch: 67, startTick: last - 120, durationTicks: 120)]]))
+        XCTAssertEqual(song.bars, 1024)
+    }
+}

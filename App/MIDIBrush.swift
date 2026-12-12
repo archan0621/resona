@@ -46,7 +46,7 @@ struct MIDIBrush {
     init?(_ song: MIDIComposition, scope: RollScope, tick: Int, pitch: Int,
           timing: TimeQuantizer, scale: ScaleQuantizer?, pattern: MIDIBrushPattern?) {
         let part = song.current
-        let limit = song.bars * MIDIComposition.ticksPerBar
+        let limit = song.endTick
         guard (0..<limit).contains(tick), timing.step > 0 else { return nil }
         track = part.id
         if case .regions(let keys) = scope {

@@ -15,8 +15,10 @@ struct MIDIRegion: Codable, Equatable, Identifiable, Sendable {
     var endTick: Int { startTick + durationTicks }
     var ticks: Range<Int> { startTick..<endTick }
     // Enclosing bars are for overview culling and project length only.
-    var range: Range<Int> {
-        let unit = MIDIComposition.ticksPerBar
+    var range: Range<Int> { range(in: .common) }
+
+    func range(in meter: MIDIMeter) -> Range<Int> {
+        let unit = meter.barTicks
         return (startTick / unit)..<((endTick + unit - 1) / unit)
     }
 
@@ -26,8 +28,8 @@ struct MIDIRegion: Codable, Equatable, Identifiable, Sendable {
         self.durationTicks = durationTicks
     }
 
-    init(id: UUID = UUID(), start: Int, bars: Int) {
-        let unit = MIDIComposition.ticksPerBar
+    init(id: UUID = UUID(), start: Int, bars: Int, meter: MIDIMeter = .common) {
+        let unit = meter.barTicks
         self.init(id: id, startTick: (0...1024).contains(start) ? start * unit : -1,
                   durationTicks: (1...1024).contains(bars) ? bars * unit : 0)
     }
@@ -36,7 +38,8 @@ struct MIDIRegion: Codable, Equatable, Identifiable, Sendable {
         enum Keys: CodingKey { case id, start, bars, startTick, durationTicks, loopPeriod, muted }
         let values = try decoder.container(keyedBy: Keys.self)
         let id = try values.decode(UUID.self, forKey: .id)
-        if values.contains(.startTick) || values.contains(.durationTicks) {
+        let tickBased = values.contains(.startTick) || values.contains(.durationTicks)
+        if tickBased {
             try self.init(id: id, startTick: values.decode(Int.self, forKey: .startTick),
                           durationTicks: values.decode(Int.self, forKey: .durationTicks))
         } else {
@@ -49,7 +52,7 @@ struct MIDIRegion: Codable, Equatable, Identifiable, Sendable {
             throw DecodingError.dataCorruptedError(forKey: .loopPeriod, in: values,
                                                    debugDescription: "Invalid MIDI loop period")
         }
-        let limit = 1024 * MIDIComposition.ticksPerBar
+        let limit = 1024 * (tickBased ? MIDIMeter.maxBarTicks : MIDIMeter.common.barTicks)
         guard (0..<limit).contains(startTick), durationTicks > 0, durationTicks <= limit - startTick else {
             throw DecodingError.dataCorruptedError(forKey: .durationTicks, in: values,
                                                    debugDescription: "Invalid MIDI region bounds")
@@ -60,7 +63,11 @@ struct MIDIRegion: Codable, Equatable, Identifiable, Sendable {
 extension MIDITrack {
     // Note times stay absolute so the sequencer, piano roll and file writer share one timeline.
     var regions: [MIDIRegion] {
-        regionLayout ?? [MIDIRegion(id: id, start: 0, bars: max(minimumBars, regionBars ?? 1))]
+        regionLayout ?? [implicitRegion]
+    }
+
+    var implicitRegion: MIDIRegion {
+        MIDIRegion(id: id, start: 0, bars: max(minimumBars, regionBars ?? 1), meter: meter)
     }
 
     // Reconcile edits in gaps once when notes change, not for each playback frame.
@@ -73,7 +80,7 @@ extension MIDITrack {
             makeLoopEditable(loop.id)
             return
         }
-        let unit = MIDIComposition.ticksPerBar
+        let unit = meter.barTicks
         var next = 0
         for note in notes.sorted(by: { $0.startTick < $1.startTick }) {
             let tick = note.startTick
@@ -97,13 +104,13 @@ extension MIDITrack {
     }
 
     func canPlaceTicks(_ target: Range<Int>, excluding source: UUID? = nil, limit: Int) -> Bool {
-        !target.isEmpty && target.lowerBound >= 0 && target.upperBound <= limit * MIDIComposition.ticksPerBar &&
+        !target.isEmpty && target.lowerBound >= 0 && target.upperBound <= limit * meter.barTicks &&
             !regions.contains { $0.id != source && $0.ticks.overlaps(target) }
     }
 
     @discardableResult
     mutating func createRegion(_ range: Range<Int>, limit: Int) -> UUID? {
-        let unit = MIDIComposition.ticksPerBar
+        let unit = meter.barTicks
         return createRegion(ticks: (range.lowerBound * unit)..<(range.upperBound * unit), limit: limit)
     }
 
@@ -134,7 +141,7 @@ extension MIDITrack {
 
     @discardableResult
     mutating func placeRegion(_ id: UUID, at start: Int, copy: Bool, limit: Int) -> UUID? {
-        placeRegion(id, atTick: start * MIDIComposition.ticksPerBar, copy: copy, limit: limit)
+        placeRegion(id, atTick: start * meter.barTicks, copy: copy, limit: limit)
     }
 
     @discardableResult
@@ -153,7 +160,7 @@ extension MIDITrack {
             shifted[i].startTick += delta
             if copy { shifted[i].id = UUID() }
         }
-        guard shifted.allSatisfy({ $0.startTick + $0.durationTicks <= limit * MIDIComposition.ticksPerBar })
+        guard shifted.allSatisfy({ $0.startTick + $0.durationTicks <= limit * meter.barTicks })
         else { return nil }
         let expression = MIDIRegionControls(original, playback: expandedControls)
         if !copy { removeControls(in: [original]) }
@@ -165,14 +172,14 @@ extension MIDITrack {
     }
 
     mutating func resizeRegion(_ id: UUID, bars: Int, limit: Int) {
-        resizeRegion(id, durationTicks: bars * MIDIComposition.ticksPerBar, limit: limit)
+        resizeRegion(id, durationTicks: bars * meter.barTicks, limit: limit)
     }
 
     mutating func resizeRegion(_ id: UUID, durationTicks: Int, limit: Int) {
         var layout = regions
         guard let index = layout.firstIndex(where: { $0.id == id }) else { return }
         let region = layout[index]
-        let next = index + 1 < layout.count ? layout[index + 1].startTick : limit * MIDIComposition.ticksPerBar
+        let next = index + 1 < layout.count ? layout[index + 1].startTick : limit * meter.barTicks
         if region.loopPeriod != nil {
             setLoop(id, until: region.startTick + durationTicks, limit: limit)
             return
@@ -211,7 +218,7 @@ extension MIDITrack {
 
     @discardableResult
     mutating func splitRegion(at bar: Int) -> UUID? {
-        splitRegion(atTick: bar * MIDIComposition.ticksPerBar)
+        splitRegion(atTick: bar * meter.barTicks)
     }
 
     @discardableResult
@@ -251,12 +258,12 @@ extension MIDIComposition {
     func canTransfer(_ region: MIDIRegion, from source: Int, to destination: Int,
                      atTick start: Int, copy: Bool) -> Bool {
         guard tracks.indices.contains(source), tracks.indices.contains(destination),
-              tracks[source].regions.contains(region), start >= 0, start <= bars * Self.ticksPerBar - region.durationTicks else {
+              tracks[source].regions.contains(region), start >= 0, start <= endTick - region.durationTicks else {
             return false
         }
         let delta = start - region.startTick
         guard !tracks[source].notes.contains(where: {
-            region.ticks.contains($0.startTick) && $0.startTick + $0.durationTicks + delta > bars * Self.ticksPerBar
+            region.ticks.contains($0.startTick) && $0.startTick + $0.durationTicks + delta > endTick
         }) else { return false }
         let target = tracks[destination]
         if source != destination && target.isPlaceholder { return true }
@@ -267,7 +274,7 @@ extension MIDIComposition {
     @discardableResult
     mutating func transfer(_ region: MIDIRegion, from source: Int, to destination: Int,
                            at start: Int, copy: Bool) -> UUID? {
-        transfer(region, from: source, to: destination, atTick: start * Self.ticksPerBar, copy: copy)
+        transfer(region, from: source, to: destination, atTick: start * meter.barTicks, copy: copy)
     }
 
     @discardableResult

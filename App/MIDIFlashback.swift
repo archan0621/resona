@@ -2,7 +2,7 @@ import Foundation
 
 // Playback uses unwrapped sequencer ticks. At rest the first key starts a local clock.
 struct MIDIFlashback {
-    private var take = MIDITake(bars: 1024)
+    private var take = MIDITake(endTick: 1024 * MIDIMeter.maxBarTicks)
     private var origin: TimeInterval?
     private var lastEvent: TimeInterval?
     private var tempo = 120
@@ -39,7 +39,7 @@ struct MIDIFlashback {
         if case .press = event {
             if !available || finished != nil || idle != (origin != nil) ||
                 (idle && now - (lastEvent ?? now) >= 20) || self.cycle != cycle {
-                take = MIDITake(bars: 1024)
+                take = MIDITake(endTick: 1024 * MIDIMeter.maxBarTicks)
                 origin = idle ? now : nil
                 tempo = bpm
                 self.cycle = cycle
@@ -109,7 +109,7 @@ extension MIDIComposition {
     mutating func insertFlashback(_ passes: [[MIDINote]], controls: [[MIDIControlPoint]] = []) -> UUID? {
         guard !passes.isEmpty, tracks.count + passes.count < 65535,
               controls.isEmpty || controls.count == passes.count else { return nil }
-        let unit = Self.ticksPerBar
+        let unit = meter.barTicks
         let source = current
         var additions = [MIDITrack]()
         var latest: UUID?
