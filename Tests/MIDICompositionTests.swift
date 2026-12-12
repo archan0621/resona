@@ -5,6 +5,33 @@ import XCTest
 @testable import Resona
 
 final class MIDICompositionTests: XCTestCase {
+    func testRollGridUsesQuarterZoomAndMeterBeats() {
+        for meter in [MIDIMeter(2, 2), .common, MIDIMeter(7, 8), MIDIMeter(1, 16)] {
+            let song = MIDIComposition(bars: 3, meter: meter)
+            let grid = MIDIRollGrid(song: song, beatWidth: 36)
+            XCTAssertEqual(grid.beatWidth, 144 / Double(meter.denominator))
+            XCTAssertEqual(grid.width, Double(song.endTick) * 36 / 480)
+            XCTAssertEqual(grid.beatsPerBar, meter.numerator)
+            XCTAssertEqual(grid.beatCount, 3 * meter.numerator)
+            XCTAssertEqual(grid.visibleBeats(scrollX: 0, width: grid.width), 0..<(grid.beatCount + 1))
+        }
+    }
+
+    func testRollGridHandlesOverscrollAndTerminalBarLine() {
+        let song = MIDIComposition(bars: 1024, meter: MIDIMeter(16, 2))
+        let grid = MIDIRollGrid(song: song, beatWidth: 40)
+        XCTAssertEqual(grid.width, 1_310_720)
+        XCTAssertEqual(grid.visibleBeats(scrollX: 90, width: 150), 1..<4)
+        XCTAssertEqual(grid.visibleBeats(scrollX: -15, width: 90), 0..<1)
+        XCTAssertEqual(grid.visibleBeats(scrollX: grid.width - 1, width: 100), 16383..<16385)
+        XCTAssertEqual(grid.visibleBeats(scrollX: grid.width, width: 100), 16384..<16385)
+        XCTAssertTrue(grid.visibleBeats(scrollX: grid.width + 1, width: 100).isEmpty)
+        XCTAssertTrue(grid.visibleBeats(scrollX: -500, width: 100).isEmpty)
+        XCTAssertTrue(grid.visibleBeats(scrollX: .greatestFiniteMagnitude, width: 1).isEmpty)
+        XCTAssertTrue(grid.visibleBeats(scrollX: 0, width: 0).isEmpty)
+        XCTAssertTrue(MIDIRollGrid(song: song, beatWidth: 0).visibleBeats(scrollX: 0, width: 100).isEmpty)
+    }
+
     func testMeterPositionsAndValidation() throws {
         let meter = MIDIMeter(7, 8)
         XCTAssertEqual(meter.title, "7/8")

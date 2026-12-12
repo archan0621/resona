@@ -1,5 +1,38 @@
 import SwiftUI
 
+/// Zoom is measured in points per quarter note, while grid lines follow the meter.
+struct MIDIRollGrid {
+    let beatsPerBar: Int
+    let beatCount: Int
+    let beatWidth: Double
+    var width: Double { Double(beatCount) * beatWidth }
+
+    init(song: MIDIComposition, beatWidth: Double) {
+        beatsPerBar = song.meter.numerator
+        beatCount = song.bars * beatsPerBar
+        let ratio = Double(song.meter.beatTicks) / Double(MIDIComposition.ticksPerBeat)
+        let scaled = beatWidth * ratio
+        self.beatWidth = scaled > 0 && (scaled * Double(beatCount)).isFinite ? scaled : 0
+    }
+
+    /// Keep the partial beat on the left for ruler labels, and the closing bar line.
+    func visibleBeats(scrollX: Double, width: Double) -> Range<Int> {
+        guard beatWidth > 0, width > 0, width.isFinite, scrollX.isFinite,
+              scrollX <= self.width, scrollX + width >= 0 else { return 0..<0 }
+        let first = scrollX == self.width ? beatCount : Int(max(0, scrollX) / beatWidth)
+        let last = scrollX + width >= self.width ? beatCount : Int((scrollX + width) / beatWidth)
+        return first..<(last + 1)
+    }
+
+    fileprivate func drawLines(in context: inout GraphicsContext, size: CGSize, scrollX: Double) {
+        for beat in visibleBeats(scrollX: scrollX, width: size.width) {
+            let x = Double(beat) * beatWidth - scrollX
+            context.fill(Path(CGRect(x: x, y: 0, width: 1, height: size.height)),
+                         with: .color(.white.opacity(beat.isMultiple(of: beatsPerBar) ? 0.28 : 0.1)))
+        }
+    }
+}
+
 struct MIDIVelocityLane: View {
     @Binding var song: MIDIComposition
     @Binding var parameter: MIDILaneParameter
@@ -87,15 +120,7 @@ struct MIDIVelocityLane: View {
 
     private func draw(_ layers: [RollScope.Layer], in context: inout GraphicsContext, size: CGSize) {
         let height = size.height - padding * 2
-        let first = max(0, Int(scrollX / beatWidth))
-        let last = min(song.bars * 4, Int(ceil((scrollX + size.width) / beatWidth)))
-        if last >= first {
-            for beat in first...last {
-                let x = Double(beat) * beatWidth - scrollX
-                context.fill(Path(CGRect(x: x, y: 0, width: 1, height: size.height)),
-                             with: .color(.white.opacity(beat.isMultiple(of: 4) ? 0.28 : 0.1)))
-            }
-        }
+        MIDIRollGrid(song: song, beatWidth: beatWidth).drawLines(in: &context, size: size, scrollX: scrollX)
         for fraction in [0.0, 0.5, 1.0] {
             context.fill(Path(CGRect(x: 0, y: padding + fraction * height, width: size.width, height: 1)),
                          with: .color(.white.opacity(0.12)))
@@ -249,7 +274,7 @@ struct MIDIControllerLane: View {
     }
 
     private func update(_ location: CGPoint, size: CGSize) {
-        let end = song.bars * MIDIComposition.ticksPerBar
+        let end = song.endTick
         let tick = Int(((location.x + scrollX) / scale).rounded())
         if stroke == nil {
             guard (0..<end).contains(tick) else { return }
@@ -278,14 +303,7 @@ struct MIDIControllerLane: View {
     }
 
     private func drawGrid(_ context: inout GraphicsContext, size: CGSize) {
-        let first = max(0, Int(scrollX / beatWidth))
-        let last = min(song.bars * 4, Int(ceil((scrollX + size.width) / beatWidth)))
-        guard first <= last else { return }
-        for beat in first...last {
-            let x = Double(beat) * beatWidth - scrollX
-            context.fill(Path(CGRect(x: x, y: 0, width: 1, height: size.height)),
-                         with: .color(.white.opacity(beat.isMultiple(of: 4) ? 0.28 : 0.1)))
-        }
+        MIDIRollGrid(song: song, beatWidth: beatWidth).drawLines(in: &context, size: size, scrollX: scrollX)
         for value in [kind.range.lowerBound, kind.range.upperBound, 0] {
             context.fill(Path(CGRect(x: 0, y: height(value, in: size), width: size.width, height: 1)),
                          with: .color(.white.opacity(value == 0 ? 0.23 : 0.12)))
@@ -294,7 +312,8 @@ struct MIDIControllerLane: View {
 
     private func draw(_ points: [MIDIControlPoint], in context: inout GraphicsContext,
                       size: CGSize, color: Color, initial: Bool) {
-        let right = min(size.width, initial ? Double(song.bars * 4) * beatWidth - scrollX : playhead - scrollX)
+        let end = MIDIRollGrid(song: song, beatWidth: beatWidth).width
+        let right = min(size.width, (initial ? end : min(end, playhead)) - scrollX)
         guard right >= 0 else { return }
         var line = Path()
         var y = height(0, in: size)
