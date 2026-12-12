@@ -67,6 +67,8 @@ struct RollNotes {
         result.tracks = song.tracks.compactMap { source in
             guard let events = lanes[source.id] else { return nil }
             var part = source
+            // Chase the shared selection start while the source's loop layout is still available.
+            part.controls = source.clippedControls(to: ticks)
             part.accompaniment = nil
             part.performance = nil
             part.regionLayout = nil

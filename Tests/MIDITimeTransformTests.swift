@@ -150,3 +150,74 @@ extension MIDITimeTransformTests {
         XCTAssertEqual(song.current.controls.map(\.tick), [0, 240])
     }
 }
+
+extension MIDITimeTransformTests {
+    func testRollNoteExportChasesSharedStartAndRebasesEachChannel() throws {
+        let piano = MIDINote(pitch: 72, startTick: 2160, durationTicks: 240)
+        let guitar = MIDINote(pitch: 64, startTick: 2400, durationTicks: 480)
+        var song = MIDIComposition(bars: 4, notes: [piano, MIDINote(pitch: 50, startTick: 2400)])
+        song.current.sourceChannel = 3
+        song.current.controls = [
+            .init(tick: 480, kind: .bend, value: -2400),
+            .init(tick: 1920, kind: .modulation, value: 32),
+            .init(tick: 2160, kind: .modulation, value: 55),
+            .init(tick: 2280, kind: .bend, value: 0),
+            .init(tick: 2880, kind: .modulation, value: 100)
+        ]
+        var other = MIDITrack(notes: [guitar], program: 24)
+        other.sourceChannel = 8
+        other.controls = [
+            .init(tick: 0, kind: .modulation, value: 18),
+            .init(tick: 2400, kind: .bend, value: 500),
+            .init(tick: 2760, kind: .bend, value: -400),
+            .init(tick: 4800, kind: .bend, value: 0)
+        ]
+        song.tracks.append(other)
+        song.tracks.append(MIDITrack(notes: [MIDINote(pitch: 44, startTick: 2160)]))
+        let selected = try XCTUnwrap(RollNotes(song, ids: [piano.id, guitar.id]))
+        let clip = try XCTUnwrap(selected.excerpt(in: song))
+        XCTAssertEqual(clip.tracks.map { $0.notes.map(\.startTick) }, [[0], [240]])
+        XCTAssertEqual(clip.tracks[0].controls, [
+            .init(tick: 0, kind: .bend, value: -2400),
+            .init(tick: 0, kind: .modulation, value: 55),
+            .init(tick: 120, kind: .bend, value: 0)
+        ])
+        XCTAssertEqual(clip.tracks[1].controls, [
+            .init(tick: 0, kind: .modulation, value: 18),
+            .init(tick: 240, kind: .bend, value: 500),
+            .init(tick: 600, kind: .bend, value: -400)
+        ])
+        let midi = try MIDIComposition.readMIDI(clip.midiData(endTick: selected.ticks.count))
+        XCTAssertEqual(midi.tracks.map(\.sourceChannel), [3, 8])
+        XCTAssertEqual(midi.tracks.map(\.controls), clip.tracks.map(\.controls))
+        XCTAssertEqual(try MIDIProject.read(MIDIProject(clip).data()).composition, clip)
+    }
+
+    func testRegionExportSkipsHiddenAutomationAndChasesNextSelectedBlock() throws {
+        let blocks = (0...3).map { MIDIRegion(start: $0, bars: 1) }
+        var song = MIDIComposition(bars: 4, notes: blocks.map { MIDINote(pitch: 60, startTick: $0.startTick) })
+        song.current.regionLayout = blocks
+        song.current.controls = [
+            .init(tick: 480, kind: .bend, value: 2048),
+            .init(tick: 2040, kind: .modulation, value: 40),
+            .init(tick: 3960, kind: .bend, value: -512),
+            .init(tick: 4320, kind: .modulation, value: 62),
+            .init(tick: 6000, kind: .bend, value: 0)
+        ]
+        let keys = Set([1, 3].map { RegionKey(track: song.current.id, region: blocks[$0].id) })
+        let group = try XCTUnwrap(MIDIRegionGroup(song, selection: keys))
+        let clip = try XCTUnwrap(group.excerpt(in: song))
+        XCTAssertEqual(clip.notes.map(\.startTick), [0, 3840])
+        XCTAssertEqual(clip.current.controls, [
+            .init(tick: 0, kind: .bend, value: 2048),
+            .init(tick: 120, kind: .modulation, value: 40),
+            .init(tick: 1920, kind: .bend, value: 0),
+            .init(tick: 1920, kind: .modulation, value: 0),
+            .init(tick: 3840, kind: .bend, value: -512),
+            .init(tick: 3840, kind: .modulation, value: 62),
+            .init(tick: 4080, kind: .bend, value: 0)
+        ])
+        let midi = try MIDIComposition.readMIDI(clip.midiData(endTick: group.ticks.count))
+        XCTAssertEqual(midi.current.controls, clip.current.controls)
+    }
+}
