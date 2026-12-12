@@ -110,6 +110,7 @@ struct ChordInput: Equatable {
 
     mutating func receive(_ event: MIDITake.Event) {
         switch event {
+        case .control: break
         case .press(let pitch, let velocity):
             sustained.remove(pitch)
             velocities[pitch] = velocity

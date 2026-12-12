@@ -53,8 +53,9 @@ struct LivePianoView: View {
                 }
             }
         }
-        .onChange(of: expression) { piano.setExpression(expression) }
         .onReceive(midi.events) { event in
+            let prior = expression
+            defer { publishExpression(from: prior) }
             switch event {
             case .message(let origin, let action):
                 guard NSApp.isActive, NSApp.keyWindow?.attachedSheet == nil else { return }
@@ -150,7 +151,12 @@ struct LivePianoView: View {
                 }
                 .buttonStyle(.plain).accessibilityLabel("Sustain").accessibilityValue(sustain ? "On" : "Off")
                 .help("Toggle sustain (Tab)")
-                MIDIExpressionControls(expression: $expression)
+                MIDIExpressionControls(expression: Binding(get: { expression }, set: { value in
+                    let prior = expression
+                    expression = value
+                    if prior.modulation != value.modulation { modSource = nil }
+                    publishExpression(from: prior)
+                }))
                 Spacer(minLength: 0)
                 adjuster("Octave", value: MIDINote.name(basePitch), keys: ["Z", "X"], color: .orange) {
                     octaveShift = max(-5, min(4, octaveShift + $0))
@@ -286,6 +292,8 @@ struct LivePianoView: View {
     }
 
     private func handleKey(_ event: NSEvent) -> Bool {
+        let prior = expression
+        defer { publishExpression(from: prior) }
         let code = event.keyCode
         if event.type == .keyUp {
             if let pitch = heldKeys.removeValue(forKey: code) {
@@ -336,6 +344,7 @@ struct LivePianoView: View {
                 catch { audioError = error.localizedDescription; return false }
             case .lift(let pitch): piano.noteOff(UInt8(pitch))
             case .pedal(let down): piano.setSustain(down)
+            case .control: break
             }
             send(event)
         }
@@ -357,10 +366,22 @@ struct LivePianoView: View {
         play(held.route(.pedal(sustain), from: .local))
     }
 
+    // Send each transition synchronously, including quick key taps and MIDI
+    // bursts that would otherwise be coalesced into a single view update.
+    private func publishExpression(from prior: MIDIExpression) {
+        guard expression != prior else { return }
+        piano.setExpression(expression)
+        let track = soundingTrack ?? part.id
+        if prior.bend != expression.bend { receive(.control(.bend, expression.bend), track) }
+        if prior.modulation != expression.modulation { receive(.control(.modulation, expression.modulation), track) }
+    }
+
     private func resetExpression() {
+        let prior = expression
         expression = MIDIExpression()
         bendSource = nil
         modSource = nil
+        publishExpression(from: prior)
     }
 
     private func releaseAll() {

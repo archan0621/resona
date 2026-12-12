@@ -35,3 +35,31 @@ final class MIDIControlPointTests: XCTestCase {
         XCTAssertThrowsError(try MIDIProject(song).data())
     }
 }
+
+extension MIDIControlPointTests {
+    func testRecordingCapturesHeldWheelAndRestoresAutomationAfterPunchOut() throws {
+        var song = MIDIComposition(bars: 1)
+        song.current.controls = [.init(tick: 150, kind: .modulation, value: 55),
+                                 .init(tick: 250, kind: .bend, value: 4000)]
+        var take = MIDITake(bars: 1)
+        take.seedExpression(MIDIExpression(bend: -8192), at: 60)
+        take.receive(.press(60, 92), at: 60)
+        take.receive(.control(.modulation, 100), at: 200)
+        take.receive(.control(.bend, 500), at: 250)
+        take.receive(.control(.bend, 0), at: 250)
+        song.current.overdub(take, until: 360)
+        XCTAssertEqual(song.notes.first?.durationTicks, 300)
+        XCTAssertEqual(song.current.controls, [.init(tick: 60, kind: .bend, value: -8192),
+                                              .init(tick: 150, kind: .modulation, value: 55),
+                                              .init(tick: 200, kind: .modulation, value: 100),
+                                              .init(tick: 250, kind: .bend, value: 0),
+                                              .init(tick: 360, kind: .bend, value: 4000),
+                                              .init(tick: 360, kind: .modulation, value: 55)])
+        var wheels = MIDITake(bars: 1)
+        wheels.receive(.control(.bend, -400), at: 400)
+        song.current.overdub(wheels, until: 500)
+        XCTAssertEqual(song.notes.count, 1)
+        XCTAssertEqual(song.current.controls.last, .init(tick: 500, kind: .bend, value: 4000))
+        XCTAssertEqual(try MIDIComposition.readMIDI(song.midiData()).current.controls, song.current.controls)
+    }
+}

@@ -73,3 +73,43 @@ extension MIDITrack {
         MIDIControlPoint.clip(playbackControls, to: range)
     }
 }
+
+extension MIDITake {
+    mutating func seedExpression(_ expression: MIDIExpression, at tick: Int) {
+        guard notes.isEmpty else { return }
+        if expression.bend != 0 && !controls.contains(where: { $0.kind == .bend }) {
+            receive(.control(.bend, expression.bend), at: tick)
+        }
+        if expression.modulation != 0 && !controls.contains(where: { $0.kind == .modulation }) {
+            receive(.control(.modulation, expression.modulation), at: tick)
+        }
+    }
+}
+
+extension MIDITrack {
+    // Punch in on each touched lane independently. Restore the value that would
+    // have been playing at the end of the take, including any overwritten points.
+    mutating func overdub(_ take: MIDITake, until stop: Int) {
+        let captured = take.snapshot(at: stop)
+        if !captured.isEmpty { notes += captured }
+        guard !take.controls.isEmpty else { return }
+        let points = MIDIControlPoint.ordered(take.controls)
+        let end = min(take.endTick, max(stop, (points.last?.tick ?? 0) + 1))
+        let span = (points.first?.tick ?? 0)..<end
+        for loop in loopedRegions where (loop.sourceEnd..<loop.endTick).overlaps(span) {
+            makeLoopEditable(loop.id)
+        }
+        var merged = controls
+        for kind in MIDIControlPoint.Kind.allCases {
+            let lane = points.filter { $0.kind == kind }
+            guard let first = lane.first, let last = lane.last else { continue }
+            let restore = merged.last { $0.kind == kind && $0.tick <= end }
+            merged.removeAll { $0.kind == kind && (first.tick..<end).contains($0.tick) }
+            merged += lane
+            if restore?.tick != end, (restore?.value ?? 0) != last.value {
+                merged.append(MIDIControlPoint(tick: end, kind: kind, value: restore?.value ?? 0))
+            }
+        }
+        controls = merged
+    }
+}

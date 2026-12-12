@@ -1195,6 +1195,7 @@ extension MIDIComposition {
 
 struct MIDITake {
     let endTick: Int
+    private(set) var controls: [MIDIControlPoint] = []
     private(set) var notes: [MIDINote] = []
     private var held: [Int: Int] = [:]
     private var deferred: Set<Int> = []
@@ -1207,6 +1208,9 @@ struct MIDITake {
     mutating func receive(_ event: Event, at tick: Int) {
         let time = min(endTick, max(0, tick))
         switch event {
+        case let .control(kind, value):
+            guard time < endTick, kind.range.contains(value) else { return }
+            controls.append(MIDIControlPoint(tick: time, kind: kind, value: value))
         case let .press(pitch, velocity):
             release(pitch, at: time)
             guard time < endTick else { return }
@@ -1225,6 +1229,7 @@ struct MIDITake {
 
     enum Event: Equatable, Sendable {
         case press(Int, Int), lift(Int), pedal(Bool)
+        case control(MIDIControlPoint.Kind, Int)
     }
 
     private mutating func release(_ pitch: Int, at tick: Int) {

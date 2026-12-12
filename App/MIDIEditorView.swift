@@ -2323,7 +2323,7 @@ struct MIDIEditorView: View {
         if let drag, drag.edge != nil, let note = composition.notes.first(where: { $0.id == drag.anchor }) {
             return "\(note.durationTicks) ticks · ⇧ Align · ⌥⇧ Equal length"
         }
-        if let take { return "Recording · \(take.notes.count) notes" }
+        if let take { return "Recording · \(take.notes.count) notes · \(take.controls.count) controller events" }
         if let ticks = selectedTime {
             let unit = MIDIComposition.ticksPerBar
             if ticks.lowerBound.isMultiple(of: unit), ticks.upperBound.isMultiple(of: unit) {
@@ -3348,7 +3348,10 @@ struct MIDIEditorView: View {
 
     private func capture(_ event: MIDITake.Event, track: UUID) {
         if take != nil {
-            if let tick = transport.captureTick(bpm: composition.bpm) { take?.receive(event, at: tick) }
+            if let tick = transport.captureTick(bpm: composition.bpm) {
+                if case .press = event { take?.seedExpression(piano.expression, at: tick) }
+                take?.receive(event, at: tick)
+            }
             return
         }
         let tick = transport.performanceTick(bpm: composition.bpm)
@@ -3374,7 +3377,7 @@ struct MIDIEditorView: View {
                                    tick: transport.performanceTick(bpm: composition.bpm),
                                    playhead: transport.tick(bpm: composition.bpm), timed: timedFlashback)
         var song = composition
-        guard let region = song.insertFlashback(passes) else {
+        guard let region = song.insertFlashback(passes, controls: buffer.controlPasses(for: passes)) else {
             errorMessage = "The performance does not fit. Move the playhead earlier and try again."
             return
         }
@@ -3432,17 +3435,18 @@ struct MIDIEditorView: View {
         take = nil
         let notes = recording.snapshot(at: tick)
         defer { recordingTrack = nil }
-        guard !notes.isEmpty, let part = recordingTrack else { return }
+        guard !notes.isEmpty || !recording.controls.isEmpty, let part = recordingTrack else { return }
         var song = composition
         if let index = song.tracks.firstIndex(where: { $0.id == part.id }) {
             song.active = index
         } else {
             var restored = part
             restored.notes = []
+            restored.controls = []
             song.tracks.append(restored)
             song.active = song.tracks.count - 1
         }
-        song.notes += notes
+        song.current.overdub(recording, until: tick)
         song.bars = max(song.bars, song.current.minimumBars)
         composition = song
         selectedNotes = Set(notes.map(\.id))
