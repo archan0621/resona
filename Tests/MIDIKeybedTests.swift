@@ -1,7 +1,35 @@
+import SwiftUI
 import XCTest
 @testable import Resona
 
 final class MIDIKeybedTests: XCTestCase {
+    @MainActor
+    func testFloatingKeyboardRestoresMovedAndResizedFrameWhenReopened() throws {
+        let screen = try XCTUnwrap(NSScreen.main).visibleFrame
+        let document = NSWindow(contentRect: screen, styleMask: .borderless, backing: .buffered, defer: false)
+        document.isReleasedWhenClosed = false
+        defer { document.close() }
+        let view = MIDIPianoPanel(title: "Keyboard", dismiss: {}, content: EmptyView())
+        let first = MIDIPianoPanel<EmptyView>.Anchor()
+        document.contentView?.addSubview(first)
+        first.update(view)
+        let panel = try XCTUnwrap(document.childWindows?.first)
+        let moved = CGRect(x: screen.minX + 12, y: screen.minY + 10, width: 755, height: 330)
+        panel.setFrame(moved, display: true)
+        XCTAssertEqual(panel.frame, moved)
+        first.removeFromSuperview()
+        first.detach()
+        XCTAssertTrue(document.childWindows?.isEmpty ?? true)
+
+        let next = MIDIPianoPanel<EmptyView>.Anchor()
+        defer { next.detach() }
+        next.update(view)
+        document.contentView?.addSubview(next)
+        let reopened = try XCTUnwrap(document.childWindows?.first)
+        XCTAssertEqual(reopened.frame, moved)
+        XCTAssertFalse(reopened.canBecomeKey)
+    }
+
     @MainActor
     func testTypingKeysAndHighestOctave() {
         let codes: [UInt16] = [0, 13, 1, 14, 2, 3, 17, 5, 16, 4, 32, 38, 40, 31, 37, 35, 41]
