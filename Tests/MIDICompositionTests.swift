@@ -3036,3 +3036,53 @@ extension MIDICompositionTests {
         XCTAssertFalse(brush.ids.contains(hit.id))
     }
 }
+
+extension MIDICompositionTests {
+    func testSpliceLayersAndMIDIRoundTrip() throws {
+        let a = MIDINote(pitch: 60, startTick: 0, durationTicks: 510, velocity: 57)
+        let b = MIDINote(pitch: 67, startTick: 120, velocity: 92)
+        let c = MIDINote(pitch: 60, startTick: 0, velocity: 75)
+        var song = MIDIComposition(notes: [a, b])
+        song.tracks.append(MIDITrack(notes: [c], program: 24))
+        let before = song
+        let ids: Set = [a.id, b.id, c.id]
+        let split = NoteSplice.split(at: 240)
+        let selection = try XCTUnwrap(split.apply(to: &song, scope: .project, ids: ids))
+        XCTAssertEqual(selection.count, 6)
+        XCTAssertEqual(song.tracks.flatMap(\.notes).map(\.durationTicks), [240, 120, 270, 360, 240, 240])
+        XCTAssertNil(split.apply(to: &song, scope: .project, ids: selection))
+        let midi = try MIDIComposition.readMIDI(song.midiData())
+        XCTAssertEqual(midi.tracks.map { $0.notes.map(\.velocity).sorted() }, [[57, 57, 92, 92], [75, 75]])
+        XCTAssertEqual(try MIDIProject.read(MIDIProject(song).data()).composition, song)
+        XCTAssertEqual(NoteSplice.join.apply(to: &song, scope: .project, ids: selection), ids)
+        XCTAssertEqual(song, before)
+    }
+
+    func testSpliceRepeatsAndRemainder() throws {
+        let note = MIDINote(pitch: 60, startTick: 60, durationTicks: 370)
+        var song = MIDIComposition(bars: 3, notes: [note])
+        song.current.setLoop(song.current.id, until: 5760, limit: 3)
+        let original = song
+        let ids = try XCTUnwrap(NoteSplice.divide(every: 120).apply(to: &song, scope: .track, ids: [note.id]))
+        XCTAssertEqual(ids.count, 4)
+        XCTAssertEqual(song.notes.map(\.durationTicks), [120, 120, 120, 10])
+        XCTAssertEqual(song.current.playbackNotes.count, 12)
+        XCTAssertEqual(song.current.regions, original.current.regions)
+        XCTAssertEqual(NoteSplice.join.apply(to: &song, scope: .track, ids: ids), [note.id])
+        XCTAssertEqual(song, original)
+    }
+
+    func testSpliceKeepsUnselectedAttacksAndRegionBoundaries() throws {
+        let notes = [0, 240, 480, 720, 960, 1200].map { MIDINote(pitch: 60, startTick: $0, durationTicks: 120) }
+        var song = MIDIComposition(notes: notes)
+        let block = MIDIRegion(startTick: 0, durationTicks: 960)
+        song.current.regionLayout = [block, MIDIRegion(startTick: 960, durationTicks: 960)]
+        let ids = Set(notes.map(\.id)).subtracting([notes[1].id])
+        let scope = RollScope.regions([RegionKey(track: song.current.id, region: block.id)])
+        let joined = try XCTUnwrap(NoteSplice.join.apply(to: &song, scope: scope, ids: ids))
+        XCTAssertEqual(joined, [notes[0].id, notes[2].id])
+        XCTAssertEqual(song.notes.map(\.durationTicks), [120, 120, 360, 120, 120])
+        XCTAssertEqual(song.notes[1], notes[1])
+        XCTAssertNil(NoteSplice.join.apply(to: &song, scope: .track, ids: [notes[2].id, notes[4].id]))
+    }
+}

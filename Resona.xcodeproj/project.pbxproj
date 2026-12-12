@@ -36,6 +36,7 @@
 		A10101010101010101010147 /* PianoRollLayers.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010148 /* PianoRollLayers.swift */; };
 		A10101010101010101010149 /* MIDIVelocityEdit.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010150 /* MIDIVelocityEdit.swift */; };
 		A10101010101010101010151 /* MIDIBrush.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010152 /* MIDIBrush.swift */; };
+		A10101010101010101010153 /* MIDINoteSplice.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010154 /* MIDINoteSplice.swift */; };
 		A10101010101010101010135 /* AudioHarmony.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010136 /* AudioHarmony.swift */; };
 		A10101010101010101010133 /* KeySignatureEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010134 /* KeySignatureEditor.swift */; };
 		A10101010101010101010131 /* MIDIKeySignature.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010132 /* MIDIKeySignature.swift */; };
@@ -143,6 +144,7 @@
 		A10101010101010101010148 /* PianoRollLayers.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PianoRollLayers.swift; sourceTree = "<group>"; };
 		A10101010101010101010150 /* MIDIVelocityEdit.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIVelocityEdit.swift; sourceTree = "<group>"; };
 		A10101010101010101010152 /* MIDIBrush.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIBrush.swift; sourceTree = "<group>"; };
+		A10101010101010101010154 /* MIDINoteSplice.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDINoteSplice.swift; sourceTree = "<group>"; };
 		A10101010101010101010136 /* AudioHarmony.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AudioHarmony.swift; sourceTree = "<group>"; };
 		A10101010101010101010134 /* KeySignatureEditor.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = KeySignatureEditor.swift; sourceTree = "<group>"; };
 		A10101010101010101010132 /* MIDIKeySignature.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIKeySignature.swift; sourceTree = "<group>"; };
@@ -225,6 +227,7 @@
 				A10101010101010101010148 /* PianoRollLayers.swift */,
 				A10101010101010101010150 /* MIDIVelocityEdit.swift */,
 				A10101010101010101010152 /* MIDIBrush.swift */,
+				A10101010101010101010154 /* MIDINoteSplice.swift */,
 				A10101010101010101010136 /* AudioHarmony.swift */,
 				A10101010101010101010134 /* KeySignatureEditor.swift */,
 				A10101010101010101010132 /* MIDIKeySignature.swift */,
@@ -471,6 +474,7 @@
 				A10101010101010101010147 /* PianoRollLayers.swift in Sources */,
 				A10101010101010101010149 /* MIDIVelocityEdit.swift in Sources */,
 				A10101010101010101010151 /* MIDIBrush.swift in Sources */,
+				A10101010101010101010153 /* MIDINoteSplice.swift in Sources */,
 				A10101010101010101010135 /* AudioHarmony.swift in Sources */,
 				A10101010101010101010133 /* KeySignatureEditor.swift in Sources */,
 				A10101010101010101010131 /* MIDIKeySignature.swift in Sources */,
