@@ -115,13 +115,15 @@ final class AuditionMixTests: XCTestCase {
         try mix.engine.start()
         mix.play(at: nil)
         var cursor = 68000
+        // The main mixer's centered mono input applies equal-power pan gain.
+        let centerGain = Float(0.5).squareRoot()
         for block in 0..<350 {
             let original = block.isMultiple(of: 2)
             mix.select(original ? .original : .preset(.dense), level: original ? 1 : 0.5)
             XCTAssertEqual(try mix.engine.renderOffline(1024, to: buffer), .success)
             let channel = try XCTUnwrap(buffer.floatChannelData)[0]
             for i in 0..<1024 {
-                let target = sample(-0.5, frame: cursor) * (original ? 1 : -1)
+                let target = sample(-0.5, frame: cursor) * (original ? centerGain : -centerGain)
                 guard abs(channel[i] - target) < 0.000001 else {
                     return XCTFail("Block \(block), source frame \(cursor): \(channel[i]) vs \(target)")
                 }
