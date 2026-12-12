@@ -75,6 +75,34 @@ struct FactoryPreview: Sendable {
     private(set) var targetLUFS: Double = .nan
 }
 
+struct FactoryPreviewStorage {
+    let requiredBytes: Int64
+
+    init(estimatedPCMBytes: Int64) {
+        // Each 32-bit input sample becomes three bytes in every preview.
+        // Reserve one block per WAV header and 4 MiB for the batch.
+        let bytes = max(0, estimatedPCMBytes)
+        let samples = bytes / 4 + (bytes % 4 == 0 ? 0 : 1)
+        let count = Int64(FactoryPreset.allCases.count)
+        let header: Int64 = 4096
+        let margin: Int64 = 4 * 1024 * 1024
+        let maximumSamples = ((Int64.max - margin) / count - header) / 3
+        requiredBytes = samples > maximumSamples ? .max : (samples * 3 + header) * count + margin
+    }
+
+    func check(availableBytes: Int64?) throws {
+        guard let availableBytes, availableBytes >= 0, availableBytes < requiredBytes else { return }
+        let requiredMB = (requiredBytes - 1) / 1_000_000 + 1
+        let availableMB = availableBytes / 1_000_000
+        throw InsufficientSpace(errorDescription:
+            "Master previews need \(requiredMB) MB of temporary space. Only \(availableMB) MB is available. Free up space or choose a shorter WAV.")
+    }
+
+    private struct InsufficientSpace: LocalizedError {
+        let errorDescription: String?
+    }
+}
+
 struct FactoryAudition: Sendable {
     let settings: FactorySettings
     let sourceLoudness: Double
@@ -90,7 +118,7 @@ struct FactoryAudition: Sendable {
                         progress: @MainActor @Sendable (Int) -> Void) async throws -> FactoryAudition {
         try Task.checkCancellation()
         let sourceSession = try await Task.detached(priority: .userInitiated) {
-            try FactoryRenderSession(source: source, settings: settings)
+            try FactoryRenderSession(source: source, settings: settings, estimatedPCMBytes: estimatedPCMBytes)
         }.value
         // The audition only keeps the rendered files. Release JUCE's source buffer
         // after the batch has drained, even when a render failed.
@@ -108,9 +136,11 @@ struct FactoryAudition: Sendable {
 private final class FactoryPreviewFiles: Sendable {
     let directory: URL
 
-    init() throws {
-        directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("Resona-" + UUID().uuidString, isDirectory: true)
+    init(estimatedPCMBytes: Int64) throws {
+        let temp = FileManager.default.temporaryDirectory
+        let capacity = try? temp.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity
+        try FactoryPreviewStorage(estimatedPCMBytes: estimatedPCMBytes).check(availableBytes: capacity.map { Int64($0) })
+        directory = temp.appendingPathComponent("Resona-" + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
     }
 
@@ -130,10 +160,10 @@ private final class FactoryRenderSession: @unchecked Sendable {
     let recommended: FactoryPreset
     let recommendationReason: String
 
-    init(source: URL, settings: FactorySettings) throws {
+    init(source: URL, settings: FactorySettings, estimatedPCMBytes: Int64) throws {
         if let error = settings.validationError { throw FactoryError(errorDescription: error) }
         self.settings = settings
-        let files = try FactoryPreviewFiles()
+        let files = try FactoryPreviewFiles(estimatedPCMBytes: estimatedPCMBytes)
 
         let access = source.startAccessingSecurityScopedResource()
         defer { if access { source.stopAccessingSecurityScopedResource() } }

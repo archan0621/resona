@@ -3,6 +3,29 @@ import XCTest
 @testable import Resona
 
 final class FactoryMasteringTests: XCTestCase {
+    func testStorageBudgetIncludesAll24BitPreviewsAndHandlesUnknownCapacity() {
+        let storage = FactoryPreviewStorage(estimatedPCMBytes: 24_000_000 * 2 * 4)
+        XCTAssertEqual(storage.requiredBytes, 1_588_239_360)
+        XCTAssertNoThrow(try storage.check(availableBytes: nil))
+        XCTAssertNoThrow(try storage.check(availableBytes: -1))
+        XCTAssertNoThrow(try storage.check(availableBytes: storage.requiredBytes))
+        XCTAssertThrowsError(try storage.check(availableBytes: storage.requiredBytes - 1))
+        XCTAssertThrowsError(try storage.check(availableBytes: 800_000_000)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("1589 MB"))
+            XCTAssertTrue(error.localizedDescription.contains("800 MB"))
+        }
+    }
+
+    func testStorageBudgetRoundsPartialSamplesAndSaturatesAtIntegerLimit() {
+        let empty = FactoryPreviewStorage(estimatedPCMBytes: 0).requiredBytes
+        XCTAssertEqual(FactoryPreviewStorage(estimatedPCMBytes: .min).requiredBytes, empty)
+        XCTAssertEqual(FactoryPreviewStorage(estimatedPCMBytes: 5).requiredBytes, empty + 2 * 3 * 11)
+        let huge = FactoryPreviewStorage(estimatedPCMBytes: .max)
+        XCTAssertEqual(huge.requiredBytes, Int64.max)
+        XCTAssertThrowsError(try huge.check(availableBytes: 0))
+        XCTAssertNoThrow(try huge.check(availableBytes: nil))
+    }
+
     func testAuditionPresetsRenderWithOriginalLengthAndSafePeak() async throws {
         let original = try fixture()
         let audition = try await prepare(original)
@@ -124,7 +147,7 @@ final class FactoryMasteringTests: XCTestCase {
     func testCancellingAfterFirstPreviewDrainsWorkersWithoutPublishingSet() async throws {
         let source = try fixture()
         let job = Task {
-            try await FactoryAudition.prepare(source: source, estimatedPCMBytes: .max) { count in
+            try await FactoryAudition.prepare(source: source, estimatedPCMBytes: 240_000 * 2 * 4) { count in
                 XCTAssertEqual(count, 1)
                 withUnsafeCurrentTask { $0?.cancel() }
             }
