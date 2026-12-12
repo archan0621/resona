@@ -312,9 +312,13 @@ struct TempoTrackView: View {
 
     private struct Drag {
         let original: MIDIComposition
+        var preview: MIDIComposition
         let point: MIDITempoPoint
         let scale: ClosedRange<Int>
         let viewport: ArrangementViewport
+        let copying: Bool
+        let horizontal: Bool
+        let fine: Bool
         var tick: Int
         var blocked = false
     }
@@ -330,8 +334,9 @@ struct TempoTrackView: View {
     private var cursor: Int { min(max(0, playhead), song.endTick - 1) }
 
     private var points: [MIDITempoPoint] {
-        if song.tempoEvents.first?.tick == 0 { return song.tempoEvents }
-        return [MIDITempoPoint(tick: 0, bpm: song.bpm)] + song.tempoEvents
+        let source = drag?.preview ?? song
+        if source.tempoEvents.first?.tick == 0 { return source.tempoEvents }
+        return [MIDITempoPoint(tick: 0, bpm: source.bpm)] + source.tempoEvents
     }
 
     private func scale(for points: [MIDITempoPoint]) -> ClosedRange<Int> {
@@ -375,7 +380,7 @@ struct TempoTrackView: View {
         .font(.caption)
         .frame(height: height)
         .overlay(alignment: .bottom) { Divider() }
-        .onDisappear { finishDrag() }
+        .onDisappear { finishDrag(commit: false) }
         .sheet(isPresented: Binding(get: { editingTick != nil }, set: { if !$0 { editingTick = nil } })) {
             if let tick = editingTick { editor(at: tick) }
         }
@@ -433,24 +438,41 @@ struct TempoTrackView: View {
         .background(tint.opacity(0.065))
         .clipped()
         .contentShape(Rectangle())
-        .onTapGesture(count: 2) { location in
-            if let point = hit(location, in: visible, scale: scale) {
-                beginEntry(at: point.tick)
-            } else {
-                let tick = view.snappedTick(at: location.x, step: step)
-                let fraction = (location.y - inset) / (height - 2 * inset)
-                let amount = Int((fraction * Double(scale.upperBound - scale.lowerBound)).rounded())
-                apply(min(999, max(4, scale.upperBound - amount)), at: tick)
+        .gesture(laneGesture(visible, scale: scale))
+        .help("Click to add a tempo point. Drag vertically for BPM or horizontally for time. Option-drag to copy.")
+    }
+
+    private func laneGesture(_ visible: [MIDITempoPoint], scale: ClosedRange<Int>) -> some Gesture {
+        let taps = SpatialTapGesture(count: 2).exclusively(before: SpatialTapGesture()).onEnded { action in
+            switch action {
+            case .first(let value): tap(value.location, double: true, points: visible, scale: scale)
+            case .second(let value): tap(value.location, double: false, points: visible, scale: scale)
             }
         }
-        .simultaneousGesture(DragGesture(minimumDistance: 2).onChanged { value in
+        let move = DragGesture(minimumDistance: 3).onChanged { value in
             if drag == nil, let point = hit(value.startLocation, in: visible, scale: scale) {
-                drag = Drag(original: song, point: point, scale: scale, viewport: view, tick: point.tick)
+                let modifiers = NSEvent.modifierFlags
+                let copy = modifiers.contains(.option)
+                let horizontal = copy || abs(value.translation.width) > abs(value.translation.height)
+                drag = Drag(original: song, preview: song, point: point, scale: scale, viewport: view, copying: copy,
+                            horizontal: horizontal, fine: modifiers.contains(.shift), tick: point.tick)
                 editing(true)
             }
             updateDrag(value.translation)
-        }.onEnded { _ in finishDrag() })
-        .help("Double-click to add a tempo point. Drag a point vertically for BPM or horizontally for time.")
+        }.onEnded { _ in finishDrag(commit: true) }
+        return move.exclusively(before: taps)
+    }
+
+    private func tap(_ location: CGPoint, double: Bool, points: [MIDITempoPoint], scale: ClosedRange<Int>) {
+        let tick = hit(location, in: points, scale: scale)?.tick ?? view.snappedTick(at: location.x, step: step)
+        // A click near a handle may snap to its occupied tick. Keep the existing value intact.
+        if tick == 0 || song.tempoEvents.contains(where: { $0.tick == tick }) {
+            if double { beginEntry(at: tick) }
+            return
+        }
+        let fraction = (location.y - inset) / (height - 2 * inset)
+        let amount = Int((fraction * Double(scale.upperBound - scale.lowerBound)).rounded())
+        apply(min(999, max(4, scale.upperBound - amount)), at: tick)
     }
 
     private func handle(_ point: MIDITempoPoint, scale: ClosedRange<Int>) -> some View {
@@ -467,7 +489,7 @@ struct TempoTrackView: View {
             .accessibilityLabel("Tempo at \(song.meter.position(point.tick))")
             .accessibilityValue("\(point.bpm) BPM")
             .accessibilityAction { beginEntry(at: point.tick) }
-            .help("\(point.bpm) BPM · \(song.meter.position(point.tick)) · Double-click to edit")
+            .help("\(point.bpm) BPM · \(song.meter.position(point.tick)) · Double-click to edit · ⌥ drag to copy · ⇧ drag for fine BPM")
             .position(x: view.xForTick(point.tick), y: y(point.bpm, in: scale))
     }
 
@@ -484,23 +506,27 @@ struct TempoTrackView: View {
         guard var state = drag else { return }
         let original = state.point
         var tick = original.tick
-        if tick > 0, abs(delta.width) > 3 {
+        if state.horizontal, tick > 0 || state.copying {
             let x = state.viewport.xForTick(tick) + delta.width
             tick = state.viewport.snappedTick(at: x, step: step)
         }
-        let units = Double(state.scale.upperBound - state.scale.lowerBound) / (height - 2 * inset)
-        let bpm = min(999, max(4, original.bpm - Int((delta.height * units).rounded())))
+        let units = state.fine ? 0.2 : Double(state.scale.upperBound - state.scale.lowerBound) / (height - 2 * inset)
+        let bpm = state.horizontal ? original.bpm : min(999, max(4, original.bpm - Int((delta.height * units).rounded())))
         var preview = state.original
-        state.blocked = !preview.moveTempo(from: original.tick, to: tick, bpm: bpm)
-        if !state.blocked {
-            state.tick = tick
-            if preview != song { song = preview }
-        }
+        state.blocked = state.copying
+            ? !preview.copyTempoPoint(from: original.tick, to: tick)
+            : !preview.moveTempo(from: original.tick, to: tick, bpm: bpm)
+        state.tick = state.blocked ? original.tick : tick
+        state.preview = preview
         drag = state
     }
 
-    private func finishDrag() {
-        guard drag != nil else { return }
+    private func finishDrag(commit: Bool) {
+        guard let state = drag else { return }
+        // Only the mouse-up changes the playback timeline. Never overwrite a concurrent edit.
+        if commit, !state.blocked, song == state.original, song != state.preview {
+            song = state.preview
+        }
         drag = nil
         editing(false)
     }

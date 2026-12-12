@@ -397,7 +397,15 @@ extension MIDIComposition {
         return updateTempo(value, at: tick, replacing: source)
     }
 
-    private mutating func updateTempo(_ value: Int?, at tick: Int, replacing source: Int) -> Bool {
+    @discardableResult
+    mutating func copyTempoPoint(from source: Int, to tick: Int) -> Bool {
+        guard tick > 0, tick != source else { return false }
+        let original = tempoEvents.first { $0.tick == source }
+        guard source == 0 || original != nil else { return false }
+        return updateTempo(original?.bpm ?? bpm, at: tick, replacing: source, copy: true)
+    }
+
+    private mutating func updateTempo(_ value: Int?, at tick: Int, replacing source: Int, copy: Bool = false) -> Bool {
         guard (0..<endTick).contains(tick), value.map({ (4...999).contains($0) }) ?? true else { return false }
         var next = self
         if tick == 0 {
@@ -406,9 +414,9 @@ extension MIDIComposition {
             next.bpm = value
         } else {
             let index = tempoEvents.firstIndex { $0.tick == source }
-            guard index != nil || (source == tick && value != nil) else { return false }
+            guard index != nil || (copy && source == 0) || (source == tick && value != nil) else { return false }
             let original = index.map { tempoEvents[$0] }
-            if let index { next.tempoEvents.remove(at: index) }
+            if let index, !copy { next.tempoEvents.remove(at: index) }
             if let value {
                 let position = next.tempoEvents.firstIndex { $0.tick >= tick } ?? next.tempoEvents.count
                 guard position == next.tempoEvents.count || next.tempoEvents[position].tick != tick else { return false }

@@ -823,3 +823,35 @@ extension MIDITimeTransformTests {
         XCTAssertEqual(workspace.composition, result)
     }
 }
+
+extension MIDITimeTransformTests {
+    func testCopyTempoPointPreservesSourceAndExactTimingAtEitherOrigin() {
+        var song = MIDIComposition(bpm: 120, bars: 2)
+        XCTAssertTrue(song.copyTempoPoint(from: 0, to: 960))
+        XCTAssertEqual(song.tempoEvents, [MIDITempoPoint(tick: 960, bpm: 120)])
+        let first = MIDITempoPoint(tick: 0, microseconds: 500123)
+        let second = MIDITempoPoint(tick: 960, microseconds: 600123)
+        song.tempoEvents = [first, second]
+        XCTAssertTrue(song.copyTempoPoint(from: 0, to: 1920))
+        XCTAssertTrue(song.copyTempoPoint(from: 960, to: 480))
+        XCTAssertEqual(song.tempoEvents.map(\.tick), [0, 480, 960, 1920])
+        XCTAssertEqual(song.tempoEvents.map(\.microseconds), [500123, 600123, 600123, 500123])
+        let valid = song
+        for (source, target) in [(480, 0), (960, 480), (960, 960), (1, 120), (0, -1), (0, 3840)] {
+            XCTAssertFalse(song.copyTempoPoint(from: source, to: target))
+            XCTAssertEqual(song, valid)
+        }
+    }
+
+    func testTempoPointCopyRefusesToPushAudioPastProjectLimit() {
+        var song = MIDIComposition(bpm: 120, bars: 1024)
+        let start = song.endTick - 1920
+        song.tempoEvents = [MIDITempoPoint(tick: 480, bpm: 240), MIDITempoPoint(tick: 960, bpm: 120)]
+        let region = AudioRegion(startTick: start, firstFrame: 0, endFrame: 96000)
+        song.stems = [AudioStem(name: "Guide", bookmark: Data([1]), scoped: false, rate: 48000,
+                                frames: 96000, peaks: Data([0]), regions: [region])]
+        let original = song
+        XCTAssertFalse(song.copyTempoPoint(from: 480, to: start))
+        XCTAssertEqual(song, original)
+    }
+}
