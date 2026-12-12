@@ -175,7 +175,6 @@ struct MIDITimeTransformView: View {
                     guard tick >= start else { continue }
                     context.fill(Path(CGRect(x: Double(tick - start) * scale, y: 0, width: 1, height: size.height)),
                                  with: .color(.gray.opacity(0.24)))
-                    earliest = tick + spacing
                 }
                 context.fill(Path(CGRect(x: 0, y: half, width: size.width, height: 1)), with: .color(.gray.opacity(0.4)))
                 for (index, notes) in [before, after].enumerated() {
