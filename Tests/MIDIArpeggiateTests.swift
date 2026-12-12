@@ -62,6 +62,18 @@ final class MIDIArpeggiateTests: XCTestCase {
         XCTAssertEqual(output.events[1].durationTicks, 120)
     }
 
+    func testArpeggiateNeverDiscardsSustainsAcrossRegionEdges() {
+        let early = MIDINote(pitch: 60, startTick: 0, durationTicks: 120)
+        let crossing = MIDINote(pitch: 67, startTick: 360, durationTicks: 300)
+        var song = MIDIComposition(notes: [early, crossing])
+        song.current.regionLayout = [MIDIRegion(startTick: 0, durationTicks: 480),
+                                     MIDIRegion(startTick: 480, durationTicks: 480)]
+        XCTAssertThrowsError(try MIDIArpeggiate().render(song, ids: [early.id, crossing.id])) {
+            XCTAssertEqual($0 as? MIDIArpeggiate.Failure, .boundary)
+        }
+        XCTAssertEqual(song.notes, [early, crossing])
+    }
+
     func testArpeggiateRejectsConflictsAndExcessiveExpansion() {
         let source = MIDINote(pitch: 60, startTick: 0)
         let collision = MIDINote(pitch: 72, startTick: 120)

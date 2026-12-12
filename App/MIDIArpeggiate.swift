@@ -14,12 +14,13 @@ struct MIDIArpeggiate: Equatable {
     }
 
     enum Failure: LocalizedError, Equatable {
-        case empty, tooMany, conflict
+        case empty, tooMany, conflict, boundary
 
         var errorDescription: String? {
             switch self {
             case .empty: "Select notes on a pitched instrument track."
             case .tooMany: "This pattern exceeds 65,536 notes. Choose a slower rate or a shorter selection."
+            case .boundary: "A selected note crosses its region or loop boundary. Extend the region or shorten that note first."
             case .conflict: "This pattern overlaps an unselected note of the same pitch. Reduce the octave range or change the selection."
             }
         }
@@ -55,7 +56,9 @@ struct MIDIArpeggiate: Equatable {
                     var end = start
                     repeat {
                         let event = events[cursor]
-                        end = min(block.sourceEnd, max(end, event.startTick + event.durationTicks))
+                        let release = event.startTick + event.durationTicks
+                        guard release <= block.sourceEnd else { throw Failure.boundary }
+                        end = max(end, release)
                         replaced.insert(event.id)
                         cursor += 1
                     } while cursor < events.count && events[cursor].startTick < end
@@ -97,6 +100,7 @@ struct MIDIArpeggiate: Equatable {
                     }
                 }
             }
+            guard replaced.count == events.count else { throw Failure.boundary }
             guard !added.isEmpty else { continue }
             let untouched = track.notes.filter { !replaced.contains($0.id) }.sorted { $0.startTick < $1.startTick }
             var lastEnd = [Int: Int]()
