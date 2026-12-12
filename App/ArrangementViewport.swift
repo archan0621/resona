@@ -20,6 +20,13 @@ extension MIDIMeter {
         let start = tick - (tick - range.lowerBound) % step
         return start..<(start + min(step, range.upperBound - start))
     }
+
+    /// Keep the part of the fixed edge's snap cell that lies inside the original region.
+    func trimMinimum(in range: Range<Int>, leading: Bool, step: Int) -> Int {
+        guard !range.isEmpty else { return 0 }
+        let fixed = leading ? range.upperBound - 1 : range.lowerBound
+        return cell(at: fixed, step: step).clamped(to: range).count
+    }
 }
 
 /// Scrolling uses average-bar units so the scrollbar always spans 0...bars.

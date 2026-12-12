@@ -1117,6 +1117,28 @@ extension MIDITimeTransformTests {
         XCTAssertEqual(end.beatTick(at: end.width), 5010)
     }
 
+    func testTrimMinimumPreservesTheFixedEdgeAcrossPartialCells() {
+        let view = ArrangementViewport(bars: 4, width: 549, meter: changingMeter)
+        func minimum(_ range: Range<Int>, leading: Bool, snap: ArrangementSnap) -> Int {
+            let fixed = leading ? range.upperBound - 1 : range.lowerBound
+            let step = view.step(at: fixed, snap: snap, division: 320)
+            return view.meter.trimMinimum(in: range, leading: leading, step: step)
+        }
+        XCTAssertEqual(minimum(0..<2370, leading: true, snap: .bar), 450)
+        XCTAssertEqual(minimum(0..<2370, leading: true, snap: .beat), 450)
+        XCTAssertEqual(minimum(2370..<4050, leading: true, snap: .beat), 240)
+        XCTAssertEqual(minimum(2370..<4050, leading: true, snap: .division), 80)
+        XCTAssertEqual(minimum(2370..<4000, leading: true, snap: .division), 30)
+        XCTAssertEqual(minimum(4000..<5100, leading: false, snap: .division), 50)
+        XCTAssertEqual(minimum(4050..<5100, leading: false, snap: .beat), 480)
+        XCTAssertEqual(minimum(2400..<4500, leading: false, snap: .beat), 210)
+        for leading in [true, false] {
+            XCTAssertEqual(minimum(2399..<2407, leading: leading, snap: .bar), 8)
+            XCTAssertEqual(minimum(2399..<2407, leading: leading, snap: .tick), 1)
+            XCTAssertEqual(view.meter.trimMinimum(in: 0..<0, leading: leading, step: 480), 0)
+        }
+    }
+
     func testChangingMeterSnapUsesGridAtEachEndpointAndDragDestination() {
         let view = ArrangementViewport(bars: 4, width: 549, meter: changingMeter)
         XCTAssertEqual(changingMeter.cell(at: 2369, step: 480), 1920..<2370)
