@@ -43,6 +43,12 @@ struct MIDIEditorView: View {
         nonmutating set { workspace.composition = newValue }
     }
     @State private var clipboard: MIDIPhrase?
+    @State private var rollClipboard: RollNotes?
+    @State private var rollScope = RollScope.track
+    @State private var previousScope: RollScope?
+    private var layered: Bool { rollScope != .track }
+    private var rollLayers: [RollScope.Layer] { rollScope.layers(in: composition) }
+    private var rollEvents: [MIDINote] { layered ? rollLayers.flatMap(\.notes) : composition.notes }
     @State private var pastedSpan: (ids: Set<UUID>, time: Range<Int>)?
     @State private var selectedNotes: Set<UUID> = []
     @State private var pitchDrag: PitchDrag?
@@ -125,15 +131,15 @@ struct MIDIEditorView: View {
     }
 
     private func exportSelectedNotes() {
-        let notes = composition.notes.filter { selectedNotes.contains($0.id) }
-        guard let start = notes.map(\.startTick).min(),
-              let end = notes.map({ $0.startTick + $0.durationTicks }).max(),
-              let excerpt = composition.excerpt(in: start..<end, including: selectedNotes) else { return }
-        exportMIDI(excerpt, filename: "Resona MIDI Notes", endTick: end - start)
+        guard let selection = RollNotes(composition, ids: selectedNotes),
+              let excerpt = selection.excerpt(in: composition) else { return }
+        exportMIDI(excerpt, filename: "Resona MIDI Notes", endTick: selection.ticks.count)
     }
     private var minimumBars: Int { composition.requiredBars(at: composition.bpm) }
 
     private func activate(_ index: Int) {
+        previousScope = nil
+        if rollScope != .project { rollScope = .track }
         chordSelection = nil
         audioSelection = nil
         preview.stop()
@@ -185,6 +191,8 @@ struct MIDIEditorView: View {
     }
 
     private func loadProject(_ song: MIDIComposition) {
+        rollScope = .track
+        rollClipboard = nil
         eqTarget = nil
         transport.stop()
         cycle = nil
@@ -386,7 +394,13 @@ struct MIDIEditorView: View {
         }
         .onChange(of: workspace.restoration) { _, _ in
             if take != nil { stopPlayback() }
+            let scope = rollScope
+            let previous = previousScope
             activate(composition.active)
+            if case .regions(let keys) = scope, MIDIRegionGroup(composition, selection: keys) != nil {
+                rollScope = scope
+                previousScope = previous
+            }
         }
         .sheet(item: $keyAnalysis) { analysis in
             KeySignatureEditor(analysis: analysis) { key, tick in
@@ -725,7 +739,8 @@ struct MIDIEditorView: View {
     }
 
     private var selectionChords: [MIDIChord] {
-        composition.current.selectedChords(selectedNotes)
+        guard !layered || composition.notes.filter({ selectedNotes.contains($0.id) }).count == selectedNotes.count else { return [] }
+        return composition.current.selectedChords(selectedNotes)
     }
 
     private var harmonyDisplay: (source: String, title: String) {
@@ -1371,6 +1386,7 @@ struct MIDIEditorView: View {
             composition.tracks.firstIndex { part in selection.contains { $0.track == part.id } } ?? track
         activate(target)
         selectedRegions = selection
+        if selection.count > 1 { rollScope = .regions(selection) }
         focusedRegionID = composition.current.regions.first {
             selection.contains(RegionKey(track: composition.current.id, region: $0.id))
         }?.id
@@ -1705,7 +1721,8 @@ struct MIDIEditorView: View {
                               width: max(1, width - 2), height: laneHeight - 16)
             let path = Path(roundedRect: rect, cornerRadius: 5)
             let focused = selectedRegions.contains(RegionKey(track: part.id, region: block.id))
-            let color = part.muted ? Color.gray : Color(red: 0.28, green: 0.83, blue: 0.47)
+            let index = composition.tracks.firstIndex { $0.id == part.id } ?? 0
+            let color = layered ? rollColor(index) : (part.muted ? Color.gray : Color(red: 0.28, green: 0.83, blue: 0.47))
             context.fill(path, with: .color(color.opacity(focused ? 0.57 : 0.33)))
             context.stroke(path, with: .color(focused ? .white : color.opacity(0.75)))
             if let period = block.loopPeriod {
@@ -1900,6 +1917,57 @@ struct MIDIEditorView: View {
         return selectedIndex == nil ? "MIDI Region" : "Selected Note"
     }
 
+    private func rollColor(_ index: Int) -> Color {
+        let palette = [accent, Color.green, .purple, .pink, .yellow, .indigo, .mint]
+        return palette[index % palette.count]
+    }
+
+    private func changeScope(_ scope: RollScope, track: Int, remember: Bool = false) {
+        let old = rollScope
+        activate(track)
+        rollScope = scope
+        if remember { previousScope = old }
+        if case .regions(let regions) = scope {
+            focusedRegionID = composition.current.regions.first {
+                regions.contains(RegionKey(track: composition.current.id, region: $0.id))
+            }?.id
+        }
+    }
+
+    private var layerMenu: some View {
+        Menu {
+            if let previousScope {
+                Button("Back to Multiple Regions") { changeScope(previousScope, track: composition.active) }
+                Divider()
+            }
+            if layered, previousScope == nil, let id = focusedRegionID {
+                Button("Show Only This Region") { isolateRollRegion(id) }
+            }
+            Button("Current Track") { changeScope(.track, track: composition.active) }
+            Button("All MIDI Tracks") { changeScope(.project, track: composition.active) }
+            if case .regions(let keys) = rollScope, keys.count > 1 {
+                Button("Selected Regions (\(keys.count))") { changeScope(.regions(keys), track: composition.active) }
+            }
+            Divider()
+            ForEach(composition.tracks.indices, id: \.self) { index in
+                Button {
+                    let visible = rollLayers.contains { $0.index == index }
+                    changeScope(visible ? rollScope : .project, track: index)
+                } label: {
+                    Label("\(index + 1)  \(composition.tracks[index].title)",
+                          systemImage: index == composition.active ? "checkmark.circle.fill" : "circle")
+                }
+            }
+        } label: {
+            Image(systemName: "square.3.layers.3d").foregroundStyle(layered ? rollColor(composition.active) : .secondary)
+        }
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel("Piano Roll Layers")
+        .accessibilityValue("\(rollLayers.count) \(rollLayers.count == 1 ? "track" : "tracks") · \(composition.current.title)")
+        .help("Show multiple MIDI tracks · In Select mode, double-click a note to isolate its region or the grid to return")
+    }
+
     private var editorBar: some View {
         HStack(spacing: 10) {
             if let chord = selectionChords.first {
@@ -1909,6 +1977,7 @@ struct MIDIEditorView: View {
                 Text("PIANO ROLL").font(.caption.bold()).tracking(1)
             }
             Menu("Edit") { phraseMenu }.fixedSize()
+            layerMenu
             Picker("Piano Roll Tool", selection: $editorTool) {
                 Image(systemName: "pencil").accessibilityLabel("Draw Notes").tag(EditorTool.draw)
                 Image(systemName: "rectangle.dashed").accessibilityLabel("Select Notes").tag(EditorTool.select)
@@ -1976,6 +2045,9 @@ struct MIDIEditorView: View {
     }
 
     private var pitchedSelection: Bool {
+        if layered && !selectedNotes.isEmpty {
+            return rollLayers.contains { !composition.tracks[$0.index].drums && $0.notes.contains { selectedNotes.contains($0.id) } }
+        }
         if !regionSelected { return !composition.current.drums }
         return composition.tracks.contains { part in
             !part.drums && selectedRegions.contains { $0.track == part.id }
@@ -1990,7 +2062,7 @@ struct MIDIEditorView: View {
     private func applyCorrection(_ correction: NoteCorrection) {
         guard canQuantize else { return }
         let selection = QuantizeSelection(notes: selectedNotes, time: selectedTime, regions: selectedRegions)
-        let changed = composition.correct(correction, selection: selection)
+        let changed = composition.correct(correction, selection: selection, across: layered)
         if case .pitch = correction, changed > 0, !transport.isPlaying, selectedNotes.count == 1 {
             previewSelection()
         }
@@ -2005,7 +2077,7 @@ struct MIDIEditorView: View {
     }
 
     private var centerPitch: Int {
-        let pitches = composition.notes.filter { selectedNotes.isEmpty || selectedNotes.contains($0.id) }.map(\.pitch)
+        let pitches = rollEvents.filter { selectedNotes.isEmpty || selectedNotes.contains($0.id) }.map(\.pitch)
         if let low = pitches.min(), let high = pitches.max() { return (low + high) / 2 }
         if composition.current.drums { return 42 }
         return (32...39).contains(composition.current.program) ? 40 : 60
@@ -2030,9 +2102,9 @@ struct MIDIEditorView: View {
                 pitchGrid
             }
             .onAppear { proxy.scrollTo(centerPitch, anchor: .center) }
-            .onChange(of: composition.active) { _, _ in proxy.scrollTo(composition.current.id) }
-            .onChange(of: composition.current.id) { _, _ in proxy.scrollTo(centerPitch, anchor: .center) }
-            .onChange(of: composition.current.instrument) { _, _ in proxy.scrollTo(centerPitch, anchor: .center) }
+            .onChange(of: rollScope) { _, _ in proxy.scrollTo(centerPitch, anchor: .center) }
+            .onChange(of: composition.current.id) { _, _ in if !layered { proxy.scrollTo(centerPitch, anchor: .center) } }
+            .onChange(of: composition.current.instrument) { _, _ in if !layered { proxy.scrollTo(centerPitch, anchor: .center) } }
             .onChange(of: rowHeight) { _, _ in proxy.scrollTo(centerPitch, anchor: .center) }
         }
     }
@@ -2097,9 +2169,18 @@ struct MIDIEditorView: View {
                         } action: { offset in scrollX = offset }
                         .contentShape(Rectangle())
                         .gesture(noteGesture)
+                        .simultaneousGesture(SpatialTapGesture(count: 2).onEnded { tap in
+                            guard layered, editorTool == .select else { return }
+                            if let note = note(at: tap.location), previousScope == nil,
+                               let block = composition.current.regions.first(where: { $0.ticks.contains(note.startTick) }) {
+                                isolateRollRegion(block.id)
+                            } else if let previousScope, note(at: tap.location) == nil {
+                                changeScope(previousScope, track: composition.active)
+                            }
+                        })
                         .contextMenu { noteExportMenu }
                         .overlay {
-                            if composition.notes.isEmpty {
+                            if rollEvents.isEmpty {
                                 Text("Click the grid to add your first note")
                                     .font(.callout)
                                     .foregroundStyle(.white.opacity(0.5))
@@ -2154,7 +2235,23 @@ struct MIDIEditorView: View {
             }
             return "\(beatPosition(ticks.lowerBound)) · \(beatLength(ticks.count)) selected"
         }
+        if layered && !selectedNotes.isEmpty {
+            let count = rollLayers.reduce(0) { total, layer in
+                let ticks = layer.notes.filter { selectedNotes.contains($0.id) }.map(\.startTick).sorted()
+                var cursor = 0
+                return total + layer.blocks.filter { block in
+                    while cursor < ticks.count && ticks[cursor] < block.startTick { cursor += 1 }
+                    return cursor < ticks.count && block.ticks.contains(ticks[cursor])
+                }.count
+            }
+            return "\(selectedNotes.count) \(selectedNotes.count == 1 ? "note" : "notes") · \(count) \(count == 1 ? "region" : "regions")"
+        }
         if !selectedNotes.isEmpty { return "\(selectedNotes.count) selected" }
+        if layered && !regionSelected {
+            let layers = rollLayers
+            let count = layers.reduce(0) { $0 + $1.notes.count }
+            return "\(count) \(count == 1 ? "note" : "notes") · \(layers.count) \(layers.count == 1 ? "track" : "tracks") · \(composition.current.title)"
+        }
         if selectedRegions.count > 1 { return "\(selectedRegions.count) regions selected" }
         if regionSelected, let region = focusedRegion {
             return "MIDI Region · \(beatPosition(region.startTick)) · \(beatLength(region.durationTicks))"
@@ -2205,7 +2302,7 @@ struct MIDIEditorView: View {
     }
 
     private var pitchLabels: some View {
-        let selected = Set(composition.notes.lazy.filter { selectedNotes.contains($0.id) }.map(\.pitch))
+        let selected = Set(rollEvents.lazy.filter { selectedNotes.contains($0.id) }.map(\.pitch))
         return VStack(spacing: 0) {
             ForEach((lowestPitch...highestPitch).reversed(), id: \.self) { pitch in
                 ZStack(alignment: .trailing) {
@@ -2287,23 +2384,32 @@ struct MIDIEditorView: View {
                                        height: gridHeight)),
                            with: .color(.white.opacity(strength)))
         }
-        for note in composition.current.loopNotes() {
-            let rect = noteRect(note).insetBy(dx: 0, dy: 2)
-            context.fill(Path(roundedRect: rect, cornerRadius: 3), with: .color(accent.opacity(0.32)))
-        }
-        for note in composition.notes {
-            var rectangle = noteRect(note).insetBy(dx: 0, dy: 2)
-            rectangle.size.width = max(2, rectangle.width - 1)
-            let intensity = 0.45 + Double(note.velocity) / 127 * 0.5
-            let base = showsVelocity ? MIDIVelocityLane.color(note.velocity) : accent.opacity(intensity)
-            context.fill(Path(roundedRect: rectangle, cornerRadius: 3),
-                         with: .color(selectedNotes.contains(note.id) && !showsVelocity ? .orange : base))
-            context.stroke(Path(roundedRect: rectangle, cornerRadius: 3),
-                           with: .color(.white.opacity(selectedNotes.contains(note.id) ? 0.9 : 0.35)), lineWidth: 1)
-            if rectangle.width > 12 {
-                context.stroke(Path(CGRect(x: rectangle.minX + 5, y: rectangle.midY,
-                                           width: (rectangle.width - 8) * Double(note.velocity) / 127, height: 0.5)),
-                               with: .color(.white.opacity(0.7)))
+        for layer in rollLayers {
+            let color = layered ? rollColor(layer.index) : accent
+            if layered {
+                for block in layer.blocks {
+                    let x = xPosition(for: block.startTick)
+                    context.fill(Path(CGRect(x: x, y: 0, width: 1, height: gridHeight)), with: .color(color.opacity(0.65)))
+                }
+            }
+            for note in layer.repeats() {
+                let rect = noteRect(note).insetBy(dx: 0, dy: 2)
+                context.fill(Path(roundedRect: rect, cornerRadius: 3), with: .color(color.opacity(0.32)))
+            }
+            for note in layer.notes {
+                var rectangle = noteRect(note).insetBy(dx: 0, dy: 2)
+                rectangle.size.width = max(2, rectangle.width - 1)
+                let intensity = 0.45 + Double(note.velocity) / 127 * 0.5
+                let base = showsVelocity ? MIDIVelocityLane.color(note.velocity) : color.opacity(intensity)
+                context.fill(Path(roundedRect: rectangle, cornerRadius: 3),
+                             with: .color(selectedNotes.contains(note.id) && (!showsVelocity || layered) ? .orange : base))
+                context.stroke(Path(roundedRect: rectangle, cornerRadius: 3),
+                               with: .color(.white.opacity(selectedNotes.contains(note.id) ? 0.9 : 0.35)), lineWidth: 1)
+                if rectangle.width > 12 {
+                    context.stroke(Path(CGRect(x: rectangle.minX + 5, y: rectangle.midY,
+                                               width: (rectangle.width - 8) * Double(note.velocity) / 127, height: 0.5)),
+                                   with: .color(.white.opacity(0.7)))
+                }
             }
         }
         if let take {
@@ -2313,8 +2419,8 @@ struct MIDIEditorView: View {
                 context.fill(Path(roundedRect: rect, cornerRadius: 3), with: .color(.red))
             }
         }
-        let regionX = xPosition(for: regionTicks.lowerBound)
-        let endX = xPosition(for: regionTicks.upperBound)
+        let regionX = layered ? 0 : xPosition(for: regionTicks.lowerBound)
+        let endX = layered ? gridWidth : xPosition(for: regionTicks.upperBound)
         context.fill(Path(CGRect(x: 0, y: 0, width: regionX, height: gridHeight)), with: .color(.black.opacity(0.22)))
         context.fill(Path(CGRect(x: endX, y: 0, width: max(0, gridWidth - endX), height: gridHeight)),
                      with: .color(.black.opacity(0.22)))
@@ -2347,11 +2453,39 @@ struct MIDIEditorView: View {
                      height: gridHeight, ruler: 0)
     }
 
+    private func revealRollSelection() {
+        guard case .regions = rollScope, !selectedNotes.isEmpty,
+              !selectedNotes.isSubset(of: Set(rollEvents.map(\.id))) else { return }
+        rollScope = .project
+        previousScope = nil
+    }
+
+    private func isolateRollRegion(_ id: UUID) {
+        let key = RegionKey(track: composition.current.id, region: id)
+        changeScope(.regions([key]), track: composition.active, remember: true)
+    }
+
+    private func targetLayer(at point: CGPoint) {
+        guard layered else { return }
+        let tick = Int(point.x / beatWidth * Double(MIDIComposition.ticksPerBeat))
+        let layers = rollLayers.reversed()
+        let hit = layers.first { layer in layer.notes.contains { noteRect($0).contains(point) } }
+            ?? layers.first { layer in layer.repeats().contains { noteRect($0).contains(point) } }
+        let target = hit ?? (rollScope == .project ? nil : layers.first { layer in layer.blocks.contains { $0.ticks.contains(tick) } })
+        guard let target else { return }
+        if composition.active != target.index {
+            preview.stop()
+            composition.active = target.index
+        }
+        focusedRegionID = target.blocks.first { $0.ticks.contains(tick) }?.id
+    }
+
     private var noteGesture: some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { value in
                 if togglingNote { return }
-                if drag == nil {
+                if drag == nil && selectionBox == nil {
+                    targetLayer(at: value.startLocation)
                     let modifiers = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags
                     if modifiers.contains(.shift), let note = note(at: value.startLocation),
                        !(selectedNotes.contains(note.id) && noteEdge(at: value.startLocation, in: note) != nil) {
@@ -2371,18 +2505,19 @@ struct MIDIEditorView: View {
                     workspace.editing(true)
                     beginDrag(at: value.startLocation)
                 }
+                if selectionBox != nil {
+                    updateNoteSelection(from: value.startLocation, to: value.location)
+                    return
+                }
                 guard var drag else { return }
                 let dx = Int((value.translation.width / xPosition(for: snapTicks)).rounded())
                 let dy = Int((value.translation.height / rowHeight).rounded())
                 if drag.copying {
                     guard dx != 0 || dy != 0 else { return }
-                    let copies = drag.originals.values.map { original in
-                        var copy = original
-                        copy.id = UUID()
-                        return copy
-                    }
-                    let source = composition.current
-                    composition.notes.append(contentsOf: copies)
+                    let source = composition
+                    guard let group = RollNotes(source, ids: selectedNotes),
+                          let ids = group.paste(into: &composition, at: group.ticks.lowerBound) else { return }
+                    let copies = composition.tracks.flatMap(\.notes).filter { ids.contains($0.id) }
                     drag = NoteDrag(originals: Dictionary(uniqueKeysWithValues: copies.map { ($0.id, $0) }),
                                     copySource: source, sourceIDs: selectedNotes)
                     self.drag = drag
@@ -2394,10 +2529,10 @@ struct MIDIEditorView: View {
                     self.drag = drag
                     let flags = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags
                     let mode: LengthMode = flags.contains(.shift) ? (flags.contains(.option) ? .equal : .align) : .relative
-                    composition.resizeNotes(drag.originals, anchor: anchor, edge: edge, mode: mode, ticks: dx * snapTicks)
+                    composition.resizeNotes(drag.originals, anchor: anchor, edge: edge, mode: mode, ticks: dx * snapTicks, across: layered)
                 } else {
                     composition.dragNotes(drag.originals, ticks: dx * snapTicks, semitones: -dy,
-                                          pitchRange: lowestPitch...highestPitch, resizing: false)
+                                          pitchRange: lowestPitch...highestPitch, resizing: false, across: layered)
                 }
                 if audition {
                     let pitches = Set(composition.notes.filter { selectedNotes.contains($0.id) }.map(\.pitch))
@@ -2418,14 +2553,17 @@ struct MIDIEditorView: View {
                 selectionBox = nil
                 lastDragPitches.removeAll()
                 if let drag, let source = drag.copySource,
-                   composition.notes.filter({ selectedNotes.contains($0.id) }).allSatisfy({ drag.originals[$0.id] == $0 }) {
-                    composition.current = source
+                   composition.tracks.flatMap(\.notes).filter({ selectedNotes.contains($0.id) }).allSatisfy({ drag.originals[$0.id] == $0 }) {
+                    composition = source
                     selectedNotes = drag.sourceIDs
                 }
                 if let drag, !drag.moved, drag.toggleOnClick, let anchor = drag.anchor {
                     selectedNotes.remove(anchor)
                 }
-                if drag != nil { checkpoint() }
+                if drag != nil {
+                    revealRollSelection()
+                    checkpoint()
+                }
                 drag = nil
                 workspace.editing(false)
             }
@@ -2459,11 +2597,11 @@ struct MIDIEditorView: View {
         let rect = CGRect(x: min(start.x, end.x), y: min(start.y, endY),
                           width: max(1, width), height: max(1, height))
         selectionBox = rect
-        selectedNotes = Set(composition.notes.filter { noteRect($0).intersects(rect) }.map(\.id))
+        setNoteSelection(Set(rollEvents.filter { noteRect($0).intersects(rect) }.map(\.id)))
     }
 
     private func note(at point: CGPoint) -> MIDINote? {
-        composition.notes.reversed().first { noteRect($0).contains(point) }
+        rollEvents.reversed().first { noteRect($0).contains(point) }
     }
 
     private func noteEdge(at point: CGPoint, in note: MIDINote) -> NoteEdge? {
@@ -2480,15 +2618,21 @@ struct MIDIEditorView: View {
         selectedRegions.removeAll()
         let tick = Int(point.x / beatWidth * Double(MIDIComposition.ticksPerBeat))
         focusedRegionID = composition.current.regions.first { $0.ticks.contains(tick) }?.id
+        if case .regions(let keys) = rollScope,
+           !keys.contains(where: { $0.track == composition.current.id && $0.region == focusedRegionID }) {
+            selectedNotes.removeAll()
+            workspace.editing(false)
+            return
+        }
         if let block = composition.current.loopedRegions.first(where: { ($0.sourceEnd..<$0.endTick).contains(tick) }) {
             composition.current.makeLoopEditable(block.id)
         }
         if let note = note(at: point) {
             if !selectedNotes.contains(note.id) { selectedNotes = [note.id] }
-            let originals = composition.notes.filter { selectedNotes.contains($0.id) }
+            let originals = rollEvents.filter { selectedNotes.contains($0.id) }
             let modifiers = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags
             let copying = modifiers.contains(.option) && !modifiers.contains(.shift)
-            drag = NoteDrag(originals: Dictionary(uniqueKeysWithValues: originals.map { ($0.id, $0) }),
+            drag = NoteDrag(originals: Dictionary(originals.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last }),
                             anchor: note.id, edge: copying ? nil : noteEdge(at: point, in: note),
                             toggleOnClick: modifiers.contains(.shift), copying: copying)
         } else {
@@ -2497,9 +2641,10 @@ struct MIDIEditorView: View {
             let maxStep = composition.bars * 4 * MIDIComposition.ticksPerBeat / snapTicks - 1
             let step = max(0, min(maxStep, Int(point.x / beatWidth *
                 Double(MIDIComposition.ticksPerBeat) / Double(snapTicks))))
-            let note = MIDINote(pitch: pitch, startTick: step * snapTicks,
+            let start = max(layered && focusedRegionID != nil ? focusedRegion?.startTick ?? 0 : 0, step * snapTicks)
+            let note = MIDINote(pitch: pitch, startTick: start,
                                 durationTicks: min(MIDIComposition.ticksPerBeat,
-                                                   composition.bars * 4 * MIDIComposition.ticksPerBeat - step * snapTicks))
+                                                   composition.bars * 4 * MIDIComposition.ticksPerBeat - start))
             composition.notes.append(note)
             focusedRegionID = composition.current.regions.first { $0.ticks.contains(note.startTick) }?.id
             selectedNotes = [note.id]
@@ -2526,11 +2671,11 @@ struct MIDIEditorView: View {
 
     @ViewBuilder
     private var phraseMenu: some View {
-        let empty = selectedPhrase == nil && !regionSelected
+        let empty = selectedNotes.isEmpty && selectedPhrase == nil && !regionSelected
         Group {
             Button(regionSelected ? "Cut Regions    ⌘X" : "Cut Notes    ⌘X") { editPhrase(.cut) }.disabled(empty)
             Button(regionSelected ? "Copy Regions    ⌘C" : "Copy Notes    ⌘C") { editPhrase(.copy) }.disabled(empty)
-            Button("Paste at Playhead    ⌘V") { editPhrase(.paste) }.disabled(clipboard == nil && regionClipboard == nil)
+            Button("Paste at Playhead    ⌘V") { editPhrase(.paste) }.disabled(clipboard == nil && regionClipboard == nil && rollClipboard == nil)
             Button(regionSelected ? "Repeat Regions    ⌘R" : "Repeat Notes    ⌘R") { editPhrase(.repeatNotes) }.disabled(empty)
             Divider()
             Menu("Select") { noteSelectionMenu }.disabled(!canSelectVoice)
@@ -2557,12 +2702,13 @@ struct MIDIEditorView: View {
     }
 
     private var scopedNotes: [MIDINote] {
-        composition.current.noteScope(time: selectedTime, regions: selectedRegions)
+        if layered && selectedTime == nil && (!regionSelected || selectedRegions.count > 1) { return rollEvents }
+        return composition.current.noteScope(time: selectedTime, regions: selectedRegions)
     }
 
     private var canSelectVoice: Bool {
         take == nil && !rendering && drag == nil && !editingVelocity && audioSelection == nil &&
-            chordSelection == nil && !composition.notes.isEmpty
+            chordSelection == nil && !rollEvents.isEmpty
     }
 
     private func setNoteSelection(_ ids: Set<UUID>) {
@@ -2570,15 +2716,22 @@ struct MIDIEditorView: View {
         selectedRegions.removeAll()
         pastedSpan = nil
         selectedNotes = ids
+        if layered, !ids.isEmpty, !composition.notes.contains(where: { ids.contains($0.id) }),
+           let owner = rollLayers.first(where: { $0.notes.contains { ids.contains($0.id) } }) {
+            composition.active = owner.index
+        }
         if let note = composition.notes.first(where: { ids.contains($0.id) }) {
             focusedRegionID = composition.current.regions.first { $0.ticks.contains(note.startTick) }?.id
         }
     }
 
     private func selectVoice(highest: Bool) {
-        let candidates = selectedNotes.isEmpty ? scopedNotes : composition.notes.filter { selectedNotes.contains($0.id) }
+        let candidates = selectedNotes.isEmpty ? scopedNotes : rollEvents.filter { selectedNotes.contains($0.id) }
         guard !candidates.isEmpty else { NSSound.beep(); return }
-        let groups = composition.current.voices(candidates, tolerance: voiceTolerance)
+        let ids = Set(candidates.map(\.id))
+        let groups = rollLayers.flatMap { layer in
+            composition.tracks[layer.index].voices(layer.notes.filter { ids.contains($0.id) }, tolerance: voiceTolerance)
+        }
         setNoteSelection(Set(groups.flatMap { $0.outside(highest: highest) }))
     }
 
@@ -2592,8 +2745,8 @@ struct MIDIEditorView: View {
         }
         Divider()
         Button("Same Pitches") {
-            let pitches = Set(composition.notes.filter { selectedNotes.contains($0.id) }.map(\.pitch))
-            setNoteSelection(Set(composition.notes.filter { pitches.contains($0.pitch) }.map(\.id)))
+            let pitches = Set(rollEvents.filter { selectedNotes.contains($0.id) }.map(\.pitch))
+            setNoteSelection(Set(rollEvents.filter { pitches.contains($0.pitch) }.map(\.id)))
         }.disabled(selectedNotes.isEmpty)
         Button("Invert Selection") {
             setNoteSelection(Set(scopedNotes.map(\.id)).subtracting(selectedNotes))
@@ -2622,6 +2775,11 @@ struct MIDIEditorView: View {
             for track in song.tracks where regions.contains(where: { $0.track == track.id }) {
                 selection[track.id] = Set(track.noteScope(time: nil, regions: regions).map(\.id))
             }
+        } else if layered && selectedTime == nil {
+            let ids = selectedNotes.isEmpty ? Set(rollEvents.map(\.id)) : selectedNotes
+            for layer in rollLayers {
+                selection[layer.track] = Set(layer.notes.filter { ids.contains($0.id) }.map(\.id))
+            }
         } else {
             if let time = selectedTime {
                 for block in song.current.loopedRegions where time.overlaps(block.ticks) && time.clamped(to: block.ticks) != block.ticks {
@@ -2638,7 +2796,7 @@ struct MIDIEditorView: View {
         }
         errorMessage = nil
         composition = song
-        if mode == .copy || mode == .move {
+        if (mode == .copy || mode == .move) && Set(keys.map(\.track)).count == 1 {
             activate(song.active)
             setNoteSelection(Set(song.notes.map(\.id)))
         } else { selectRegions(keys, track: song.active) }
@@ -2685,7 +2843,7 @@ struct MIDIEditorView: View {
 
     private func transpose(_ semitones: Int) {
         guard take == nil, !rendering, drag == nil, !editingVelocity else { return }
-        if composition.transpose(selectedNotes, by: semitones) {
+        if composition.transposeRoll(selectedNotes, by: semitones) {
             previewSelection()
         } else {
             NSSound.beep()
@@ -2703,6 +2861,7 @@ struct MIDIEditorView: View {
         if let group = regionGroup {
             switch action {
             case .cut, .copy:
+                rollClipboard = nil
                 copiedFromTrack = composition.current.id
                 regionClipboard = group
                 clipboard = nil
@@ -2720,17 +2879,37 @@ struct MIDIEditorView: View {
             case .paste: break
             }
         }
+        let group = layered ? RollNotes(composition, ids: selectedNotes) : nil
+        if action == .paste || action == .repeatNotes,
+           let phrase = action == .paste ? rollClipboard : group, phrase.lanes.count > 1 {
+            let tick = action == .paste ? transport.tick(bpm: composition.bpm) : phrase.ticks.upperBound
+            guard let ids = phrase.paste(into: &composition, at: tick) else {
+                errorMessage = "Check the destination length and original instrument tracks."
+                return
+            }
+            if !layered { rollScope = .project }
+            setNoteSelection(ids)
+            revealRollSelection()
+            return
+        }
         switch action {
         case .selectAll:
-            activate(composition.active)
-            selectedNotes = Set(composition.notes.map(\.id))
+            setNoteSelection(Set(rollEvents.map(\.id)))
         case .cut, .copy:
+            if let group, group.lanes.count > 1 {
+                rollClipboard = group
+                clipboard = nil
+                regionClipboard = nil
+                if action == .cut { deleteSelected() }
+                return
+            }
+            rollClipboard = nil
             guard let phrase = selectedPhrase else { return }
             regionClipboard = nil
             clipboard = phrase
             if action == .cut {
                 composition.cut(phrase)
-                activate(composition.active)
+                setNoteSelection([])
             }
         case .paste, .repeatNotes:
             guard let phrase = action == .paste ? clipboard : selectedPhrase else { return }
@@ -2742,6 +2921,7 @@ struct MIDIEditorView: View {
             selectedTime = nil
             selectedRegions.removeAll()
             selectedNotes = ids
+            revealRollSelection()
             pastedSpan = (ids, tick..<(tick + phrase.range.count))
             focusedRegionID = composition.current.regions.first { $0.ticks.contains(tick) }?.id
             previewSelection()
@@ -2764,7 +2944,7 @@ struct MIDIEditorView: View {
             return
         }
         guard !selectedNotes.isEmpty else { return }
-        composition.notes.removeAll { selectedNotes.contains($0.id) }
+        composition.editRollNotes(across: layered) { selectedNotes.contains($0.id) ? nil : $0 }
         selectedNotes.removeAll()
     }
 
@@ -2938,7 +3118,7 @@ private struct NoteDrag {
     var toggleOnClick = false
     var moved = false
     var copying = false
-    var copySource: MIDITrack?
+    var copySource: MIDIComposition?
     var sourceIDs: Set<UUID> = []
 }
 
