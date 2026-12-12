@@ -4,6 +4,7 @@ import SwiftUI
 struct LivePianoView: View {
     let accent: Color
     let panel: Color
+    let part: MIDITrack
     let dismiss: () -> Void
 
     @State private var piano = MIDILivePiano()
@@ -30,7 +31,7 @@ struct LivePianoView: View {
     var body: some View {
         VStack(spacing: 9) {
             HStack(spacing: 12) {
-                Label("Grand Piano", systemImage: "pianokeys").font(.headline)
+                Label(part.instrument, systemImage: "pianokeys").font(.headline)
                 Spacer(minLength: 0)
                 Stepper("Octave C\(basePitch / 12 - 1)", value: $octaveShift, in: -5...4)
                     .help("Lower or raise the octave (Z / X)")
@@ -74,7 +75,7 @@ struct LivePianoView: View {
             releaseAll()
         }
         .onAppear {
-            do { try piano.prepare() }
+            do { try piano.prepare(part) }
             catch { audioError = error.localizedDescription }
         }
         .onDisappear {

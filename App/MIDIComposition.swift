@@ -9,26 +9,77 @@ struct MIDINote: Codable, Equatable, Identifiable, Sendable {
     var velocity: Int = 96
 }
 
+struct MIDITrack: Codable, Equatable, Identifiable, Sendable {
+    var id = UUID()
+    var notes: [MIDINote] = []
+    var regionBars: Int?
+    var program: UInt8 = 0
+    var drums = false
+    var muted = false
+    var solo = false
+    var volume: Float = 1
+    var pan: Float = 0
+
+    static let voices: [(UInt8, String)] = [
+        (0, "Grand Piano"), (4, "Electric Piano"), (19, "Church Organ"),
+        (24, "Nylon Guitar"), (25, "Steel Guitar"), (27, "Clean Guitar"),
+        (33, "Finger Bass"), (40, "Violin"), (48, "Strings"), (56, "Trumpet"),
+        (65, "Alto Sax"), (73, "Flute"), (80, "Square Lead"), (89, "Warm Pad")
+    ]
+    var instrument: String {
+        drums ? "Drum Kit" : Self.voices.first { $0.0 == program }?.1 ?? "GM \(Int(program) + 1)"
+    }
+    var minimumBars: Int {
+        let end = notes.map { $0.startTick + $0.durationTicks }.max() ?? 0
+        return max(1, (end + MIDIComposition.ticksPerBar - 1) / MIDIComposition.ticksPerBar)
+    }
+    var length: Int { max(minimumBars, regionBars ?? 1) }
+}
+
 struct MIDIComposition: Codable, Equatable, Sendable {
     static let ticksPerBeat = 480
     static let ticksPerBar = ticksPerBeat * 4
     static let gridTicks = 120
-    var bpm = 120
-    var bars = 16
-    var notes: [MIDINote] = []
-    var regionBars: Int?
+    var bpm: Int
+    var bars: Int
+    var tracks: [MIDITrack]
+    var active = 0
 
-    var minimumRegionBars: Int {
-        let lastTick = notes.map { $0.startTick + $0.durationTicks }.max() ?? 0
-        return max(1, (lastTick + Self.ticksPerBar - 1) / Self.ticksPerBar)
+    init(bpm: Int = 120, bars: Int = 16, notes: [MIDINote] = []) {
+        self.bpm = bpm
+        self.bars = bars
+        tracks = [MIDITrack(notes: notes)]
     }
 
-    var resolvedRegionBars: Int {
-        min(bars, max(minimumRegionBars, regionBars ?? 1))
+    init(from decoder: Decoder) throws {
+        enum Keys: CodingKey { case bpm, bars, tracks, active, notes, regionBars }
+        let data = try decoder.container(keyedBy: Keys.self)
+        bpm = try data.decode(Int.self, forKey: .bpm)
+        bars = try data.decode(Int.self, forKey: .bars)
+        if let saved = try data.decodeIfPresent([MIDITrack].self, forKey: .tracks), !saved.isEmpty {
+            tracks = saved
+            active = min(saved.count - 1, max(0, try data.decodeIfPresent(Int.self, forKey: .active) ?? 0))
+        } else {
+            tracks = [MIDITrack(notes: try data.decode([MIDINote].self, forKey: .notes),
+                                regionBars: try data.decodeIfPresent(Int.self, forKey: .regionBars))]
+        }
     }
 
+    var current: MIDITrack {
+        get { tracks[active] }
+        set { tracks[active] = newValue }
+    }
+    var notes: [MIDINote] {
+        get { current.notes }
+        set { current.notes = newValue }
+    }
+    var resolvedRegionBars: Int { min(bars, current.length) }
+    var audibleTracks: [MIDITrack] {
+        let soloing = tracks.contains(where: \.solo)
+        return tracks.filter { !$0.muted && (!soloing || $0.solo) && !$0.notes.isEmpty }
+    }
     mutating func resizeRegion(to requestedBars: Int) {
-        regionBars = min(bars, max(minimumRegionBars, requestedBars))
+        current.regionBars = min(bars, max(current.minimumBars, requestedBars))
     }
 
     var duration: TimeInterval {
@@ -52,26 +103,47 @@ struct MIDIComposition: Codable, Equatable, Sendable {
         }
         guard !excerptNotes.isEmpty else { return nil }
         let excerptBars = (end - start + Self.ticksPerBar - 1) / Self.ticksPerBar
-        return MIDIComposition(bpm: bpm, bars: excerptBars, notes: excerptNotes)
+        var result = MIDIComposition(bpm: bpm, bars: excerptBars, notes: excerptNotes)
+        result.current.program = current.program
+        result.current.drums = current.drums
+        return result
     }
 
     func midiData(endTick: Int? = nil) -> Data {
+        let parts = tracks.filter { !$0.notes.isEmpty }
+        let output = parts.isEmpty ? [current] : parts
+        var data = Data("MThd".utf8)
+        data.append(bigEndian: 6, bytes: 4)
+        data.append(bigEndian: output.count > 1 ? 1 : 0, bytes: 2)
+        data.append(bigEndian: output.count > 1 ? output.count + 1 : 1, bytes: 2)
+        data.append(bigEndian: Self.ticksPerBeat, bytes: 2)
+        let tempo = 60_000_000 / bpm
+        let meta: [UInt8] = [0, 0xFF, 0x51, 3, UInt8(tempo >> 16), UInt8((tempo >> 8) & 255),
+                             UInt8(tempo & 255), 0, 0xFF, 0x58, 4, 4, 2, 24, 8]
+        if output.count > 1 { data.appendTrack(Data(meta + [0, 255, 47, 0])) }
+        var channel: UInt8 = 0
+        for part in output {
+            let body = Self.trackData(part, channel: part.drums ? 9 : channel,
+                                      end: endTick ?? bars * Self.ticksPerBar)
+            data.appendTrack(output.count == 1 ? Data(meta) + body : body)
+            if !part.drums { channel = channel == 8 ? 10 : (channel + 1) % 16 }
+        }
+        return data
+    }
+
+    private static func trackData(_ part: MIDITrack, channel: UInt8, end: Int) -> Data {
         struct Event {
             let tick: Int
             let order: Int
             let bytes: [UInt8]
         }
 
-        let tempo = 60_000_000 / bpm
-        var events = [Event(tick: 0, order: 0, bytes: [0xFF, 0x51, 0x03,
-            UInt8((tempo >> 16) & 0xFF), UInt8((tempo >> 8) & 0xFF), UInt8(tempo & 0xFF)]),
-            Event(tick: 0, order: 0, bytes: [0xFF, 0x58, 0x04, 4, 2, 24, 8]),
-            Event(tick: 0, order: 0, bytes: [0xC0, 0])]
-        for note in notes {
+        var events = [Event(tick: 0, order: 0, bytes: [0xC0 | channel, part.program])]
+        for note in part.notes {
             events.append(Event(tick: note.startTick, order: 2,
-                                bytes: [0x90, UInt8(note.pitch), UInt8(note.velocity)]))
+                                bytes: [0x90 | channel, UInt8(note.pitch), UInt8(note.velocity)]))
             events.append(Event(tick: note.startTick + note.durationTicks, order: 1,
-                                bytes: [0x80, UInt8(note.pitch), 0]))
+                                bytes: [0x80 | channel, UInt8(note.pitch), 0]))
         }
         events.sort { ($0.tick, $0.order) < ($1.tick, $1.order) }
 
@@ -82,22 +154,20 @@ struct MIDIComposition: Codable, Equatable, Sendable {
             track.append(contentsOf: event.bytes)
             previousTick = event.tick
         }
-        track.append(variableLength: max(0, (endTick ?? bars * Self.ticksPerBar) - previousTick))
+        track.append(variableLength: max(0, end - previousTick))
         track.append(contentsOf: [0xFF, 0x2F, 0])
 
-        var data = Data([0x4D, 0x54, 0x68, 0x64]) // MThd
-        data.append(bigEndian: 6, bytes: 4)
-        data.append(bigEndian: 0, bytes: 2) // one-track Standard MIDI File
-        data.append(bigEndian: 1, bytes: 2)
-        data.append(bigEndian: Self.ticksPerBeat, bytes: 2)
-        data.append(contentsOf: [0x4D, 0x54, 0x72, 0x6B]) // MTrk
-        data.append(bigEndian: track.count, bytes: 4)
-        data.append(track)
-        return data
+        return track
     }
 }
 
 private extension Data {
+    mutating func appendTrack(_ track: Data) {
+        append(contentsOf: "MTrk".utf8)
+        append(bigEndian: track.count, bytes: 4)
+        append(track)
+    }
+
     mutating func append(bigEndian value: Int, bytes: Int) {
         for shift in (0..<bytes).reversed() {
             append(UInt8((value >> (shift * 8)) & 0xFF))
@@ -136,10 +206,29 @@ final class MIDITransport: ObservableObject {
     private var engine: AVAudioEngine?
     private var sequencer: AVAudioSequencer?
     private var duration: TimeInterval = 0
+    private var instruments: [UUID: AVAudioUnitSampler] = [:]
+
+    func synchronize(from old: MIDIComposition, to song: MIDIComposition) {
+        guard isPlaying else { return }
+        guard old.bpm == song.bpm, old.bars == song.bars, old.tracks.count == song.tracks.count,
+              zip(old.tracks, song.tracks).allSatisfy({ a, b in
+                  a.id == b.id && a.notes == b.notes && a.program == b.program && a.drums == b.drums
+              }) else { stop(); return }
+        Self.mix(song, instruments: instruments)
+    }
+
+    nonisolated private static func mix(_ song: MIDIComposition, instruments: [UUID: AVAudioUnitSampler]) {
+        let audible = Set(song.audibleTracks.map(\.id))
+        for part in song.tracks {
+            instruments[part.id]?.volume = audible.contains(part.id) ? part.volume : 0
+            instruments[part.id]?.pan = part.pan
+        }
+    }
 
     func play(_ composition: MIDIComposition) throws {
         stop()
-        let (engine, sequencer) = try Self.makeGraph(composition)
+        let (engine, sequencer, instruments) = try Self.makeGraph(composition)
+        self.instruments = instruments
         try engine.start()
         sequencer.prepareToPlay()
         try sequencer.start()
@@ -159,13 +248,14 @@ final class MIDITransport: ObservableObject {
         sequencer?.stop()
         engine?.stop()
         sequencer = nil
+        instruments.removeAll()
         engine = nil
         position = 0
         isPlaying = false
     }
 
     nonisolated static func renderWAV(_ composition: MIDIComposition, to url: URL) throws {
-        let (engine, sequencer) = try makeGraph(composition)
+        let (engine, sequencer, _) = try makeGraph(composition)
         let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 2)!
         try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 4096)
         try engine.start()
@@ -202,12 +292,26 @@ final class MIDITransport: ObservableObject {
         }
     }
 
-    nonisolated private static func makeGraph(_ composition: MIDIComposition) throws -> (AVAudioEngine, AVAudioSequencer) {
-        let (engine, sampler) = try makePianoGraph()
+    nonisolated private static func makeGraph(_ composition: MIDIComposition) throws -> (AVAudioEngine, AVAudioSequencer, [UUID: AVAudioUnitSampler]) {
+        var instruments: [UUID: AVAudioUnitSampler] = [:]
+        let engine = AVAudioEngine()
         let sequencer = AVAudioSequencer(audioEngine: engine)
-        try sequencer.load(from: composition.midiData(), options: [])
-        for track in sequencer.tracks { track.destinationAudioUnit = sampler }
-        return (engine, sequencer)
+        sequencer.tempoTrack.addEvent(AVExtendedTempoEvent(tempo: Double(composition.bpm)), at: 0)
+        let ppq = Double(MIDIComposition.ticksPerBeat)
+        for part in composition.tracks where !part.notes.isEmpty {
+            let sampler = try attachInstrument(part, to: engine)
+            instruments[part.id] = sampler
+            let track = sequencer.createAndAppendTrack()
+            track.destinationAudioUnit = sampler
+            for note in part.notes {
+                let event = AVMIDINoteEvent(channel: 0, key: UInt32(note.pitch), velocity: UInt32(note.velocity),
+                                            duration: Double(note.durationTicks) / ppq)
+                track.addEvent(event, at: Double(note.startTick) / ppq)
+            }
+            track.lengthInBeats = Double(composition.bars * 4)
+        }
+        mix(composition, instruments: instruments)
+        return (engine, sequencer, instruments)
     }
 }
 
@@ -215,8 +319,11 @@ final class MIDITransport: ObservableObject {
 final class MIDILivePiano {
     private var graph: (engine: AVAudioEngine, sampler: AVAudioUnitSampler)?
 
-    func prepare() throws {
-        if graph == nil { graph = try makePianoGraph() }
+    func prepare(_ part: MIDITrack = MIDITrack()) throws {
+        if graph == nil {
+            let engine = AVAudioEngine()
+            graph = (engine, try attachInstrument(part, to: engine))
+        }
         if let graph, !graph.engine.isRunning { try graph.engine.start() }
     }
 
@@ -245,16 +352,15 @@ final class MIDILivePiano {
     }
 }
 
-private nonisolated func makePianoGraph() throws -> (AVAudioEngine, AVAudioUnitSampler) {
+private nonisolated func attachInstrument(_ part: MIDITrack, to engine: AVAudioEngine) throws -> AVAudioUnitSampler {
     let soundBank = URL(fileURLWithPath:
         "/System/Library/Components/CoreAudio.component/Contents/Resources/gs_instruments.dls")
     guard FileManager.default.fileExists(atPath: soundBank.path) else {
         throw MIDIComposerError.soundBankMissing
     }
-    let engine = AVAudioEngine()
     let sampler = AVAudioUnitSampler()
     engine.attach(sampler)
     engine.connect(sampler, to: engine.mainMixerNode, format: nil)
-    try sampler.loadSoundBankInstrument(at: soundBank, program: 0, bankMSB: 0x79, bankLSB: 0)
-    return (engine, sampler)
+    try sampler.loadSoundBankInstrument(at: soundBank, program: part.program, bankMSB: part.drums ? 0x78 : 0x79, bankLSB: 0)
+    return sampler
 }

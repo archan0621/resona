@@ -111,3 +111,40 @@ final class MIDICompositionTests: XCTestCase {
         XCTAssertGreaterThan(peak, 0.001)
     }
 }
+
+extension MIDICompositionTests {
+    func testSoloMuteAndFocusedRegion() throws {
+        var song = MIDIComposition(notes: [MIDINote(pitch: 60, startTick: 0)])
+        song.tracks.append(MIDITrack(notes: [MIDINote(pitch: 48, startTick: 0)], program: 25, solo: true))
+        song.active = 1
+        XCTAssertEqual(song.audibleTracks, [song.current])
+        song.current.muted = true
+        XCTAssertTrue(song.audibleTracks.isEmpty)
+        let excerpt = try XCTUnwrap(song.excerpt(in: 0..<240))
+        XCTAssertEqual(excerpt.tracks.count, 1)
+        XCTAssertEqual(excerpt.current.program, 25)
+        XCTAssertEqual(excerpt.notes.map(\.pitch), [48])
+        XCTAssertEqual(try JSONDecoder().decode(MIDIComposition.self, from: JSONEncoder().encode(song)), song)
+    }
+}
+
+extension MIDICompositionTests {
+    @MainActor
+    func testLiveMixerKeepsTransportRunning() throws {
+        var song = MIDIComposition(notes: [MIDINote(pitch: 60, startTick: 0)])
+        song.tracks.append(MIDITrack(notes: [MIDINote(pitch: 38, startTick: 0)], drums: true))
+        let transport = MIDITransport()
+        try transport.play(song)
+        defer { transport.stop() }
+        let old = song
+        song.active = 1
+        song.current.solo = true
+        song.current.pan = 0.7
+        song.current.volume = 0.5
+        transport.synchronize(from: old, to: song)
+        XCTAssertTrue(transport.isPlaying)
+        song.notes.removeAll()
+        transport.synchronize(from: old, to: song)
+        XCTAssertFalse(transport.isPlaying)
+    }
+}
