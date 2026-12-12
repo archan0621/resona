@@ -42,3 +42,31 @@ final class MIDIKeybedTests: XCTestCase {
         XCTAssertEqual(navigator.highlight(shift: 4, typing: false).maxX, 375)
     }
 }
+
+extension MIDIKeybedTests {
+    @MainActor
+    func testSweptNotesReachSamplerAndRetriggerSurvivesPendingRelease() async throws {
+        let piano = MIDILivePiano()
+        let song = MIDIComposition()
+        try piano.prepare(song.current, mix: song.monitorMix)
+        defer { piano.close() }
+        for pitch: UInt8 in [60, 62, 64, 65] {
+            try piano.noteOn(pitch, velocity: 110, pointer: true)
+            piano.noteOff(pitch)
+        }
+        var peak: Float = 0
+        for _ in 0..<10 {
+            try await Task.sleep(for: .milliseconds(20))
+            piano.levels.update()
+            peak = max(peak, piano.levels.master.left)
+        }
+        XCTAssertGreaterThan(peak, 0.001)
+        try piano.noteOn(72, velocity: 115, pointer: true)
+        piano.noteOff(72)
+        try piano.noteOn(72, velocity: 115)
+        try await Task.sleep(for: .milliseconds(300))
+        piano.levels.update()
+        XCTAssertGreaterThan(piano.levels.master.left, 0.001)
+        piano.noteOff(72)
+    }
+}

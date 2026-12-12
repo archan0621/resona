@@ -878,6 +878,8 @@ final class MIDILivePiano {
     private(set) var levels = MixerLevels()
     private var trackID: UUID?
     private(set) var expression = MIDIExpression()
+    private var minimumReleases: [UInt8: ContinuousClock.Instant] = [:]
+    private var pendingReleases: [UInt8: Task<Void, Never>] = [:]
 
     func prepare(_ part: MIDITrack, mix: InstrumentMix) throws {
         if let trackID, trackID != part.id { close() }
@@ -902,17 +904,33 @@ final class MIDILivePiano {
         graph.engine.mainMixerNode.outputVolume = mix.output
     }
 
-    func noteOn(_ pitch: UInt8, velocity: UInt8) throws {
+    func noteOn(_ pitch: UInt8, velocity: UInt8, pointer: Bool = false) throws {
         guard let graph else { throw MIDIComposerError.renderingFailed }
         if !graph.engine.isRunning {
             try graph.engine.start()
             setExpression(expression)
         }
+        if let previous = pendingReleases.removeValue(forKey: pitch) {
+            previous.cancel()
+            graph.sampler.stopNote(pitch, onChannel: 0)
+        }
+        // Several crossed keys can arrive in one mouse event, before the next
+        // audio render. Keep those attacks audible without retiming MIDI capture.
+        minimumReleases[pitch] = pointer ? .now.advanced(by: .milliseconds(45)) : nil
         graph.sampler.startNote(pitch, withVelocity: velocity, onChannel: 0)
     }
 
     func noteOff(_ pitch: UInt8) {
-        graph?.sampler.stopNote(pitch, onChannel: 0)
+        guard let deadline = minimumReleases.removeValue(forKey: pitch), deadline > .now else {
+            graph?.sampler.stopNote(pitch, onChannel: 0)
+            return
+        }
+        pendingReleases[pitch] = Task { [weak self] in
+            try? await Task.sleep(until: deadline, clock: .continuous)
+            guard !Task.isCancelled, let self else { return }
+            graph?.sampler.stopNote(pitch, onChannel: 0)
+            pendingReleases[pitch] = nil
+        }
     }
 
     func setSustain(_ enabled: Bool) {
@@ -926,6 +944,9 @@ final class MIDILivePiano {
     }
 
     func silence() {
+        for task in pendingReleases.values { task.cancel() }
+        pendingReleases.removeAll()
+        minimumReleases.removeAll()
         setExpression(MIDIExpression())
         setSustain(false)
         graph?.sampler.sendController(120, withValue: 0, onChannel: 0)

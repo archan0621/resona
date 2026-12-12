@@ -280,7 +280,7 @@ struct LivePianoView: View {
             mousePitch = nil
             if !heldKeys.values.contains(previous) { lift(previous) }
         }
-        if let key, let pitch = UInt8(exactly: key), pitch < 128, sound(pitch, strength: typing ? velocity : depth) {
+        if let key, let pitch = UInt8(exactly: key), pitch < 128, sound(pitch, strength: typing ? velocity : depth, pointer: true) {
             mousePitch = pitch
         }
     }
@@ -328,11 +328,11 @@ struct LivePianoView: View {
     }
 
     @discardableResult
-    private func play(_ events: [MIDITake.Event]) -> Bool {
+    private func play(_ events: [MIDITake.Event], pointer: Bool = false) -> Bool {
         for event in events {
             switch event {
             case .press(let pitch, let velocity):
-                do { try piano.noteOn(UInt8(pitch), velocity: UInt8(velocity)) }
+                do { try piano.noteOn(UInt8(pitch), velocity: UInt8(velocity), pointer: pointer) }
                 catch { audioError = error.localizedDescription; return false }
             case .lift(let pitch): piano.noteOff(UInt8(pitch))
             case .pedal(let down): piano.setSustain(down)
@@ -342,10 +342,10 @@ struct LivePianoView: View {
         return true
     }
 
-    private func sound(_ pitch: UInt8, strength: Int) -> Bool {
+    private func sound(_ pitch: UInt8, strength: Int, pointer: Bool = false) -> Bool {
         if mousePitch == pitch || heldKeys.values.contains(pitch) { return true }
         guard prepareIfNeeded() else { return false }
-        return play(held.route(.note(pitch, UInt8(strength)), from: .local))
+        return play(held.route(.note(pitch, UInt8(strength)), from: .local), pointer: pointer)
     }
 
     private func lift(_ pitch: UInt8) {
