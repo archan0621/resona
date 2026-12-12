@@ -255,7 +255,7 @@ extension MIDIComposition {
     }
 }
 
-private extension MIDITrack {
+extension MIDITrack {
     var isPlaceholder: Bool { notes.isEmpty && regionLayout == nil && regionBars == nil }
 }
 

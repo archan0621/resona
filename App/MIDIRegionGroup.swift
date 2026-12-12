@@ -1,0 +1,133 @@
+import Foundation
+
+struct RegionKey: Hashable {
+    let track: UUID
+    let region: UUID
+}
+
+/// Keep the original track offsets and absolute note times until the drop or paste.
+struct MIDIRegionGroup {
+    struct Lane {
+        let index: Int
+        let track: UUID
+        let regions: [MIDIRegion]
+        let notes: [MIDINote]
+    }
+
+    let lanes: [Lane]
+    let ticks: Range<Int>
+    var firstTrack: Int { lanes[0].index }
+
+    init?(_ song: MIDIComposition, selection: Set<RegionKey>) {
+        guard !selection.isEmpty else { return nil }
+        let tracks = Set(selection.map(\.track))
+        var lanes: [Lane] = []
+        for (index, part) in song.tracks.enumerated() where tracks.contains(part.id) {
+            let blocks = part.regions.filter { selection.contains(RegionKey(track: part.id, region: $0.id)) }
+            guard !blocks.isEmpty else { continue }
+            let notes = part.notes.filter { note in blocks.contains { $0.ticks.contains(note.startTick) } }
+            lanes.append(Lane(index: index, track: part.id, regions: blocks, notes: notes))
+        }
+        let blocks = lanes.flatMap(\.regions)
+        guard blocks.count == selection.count, let first = blocks.map(\.startTick).min(),
+              let last = blocks.map(\.endTick).max() else { return nil }
+        self.lanes = lanes
+        ticks = first..<last
+    }
+
+    func canPlace(in song: MIDIComposition, delta: Int, rows: Int, copy: Bool) -> Bool {
+        let limit = song.bars * MIDIComposition.ticksPerBar
+        guard delta >= -ticks.lowerBound, delta <= limit - ticks.upperBound,
+              rows >= -firstTrack, let last = lanes.last, rows < song.tracks.count - last.index else { return false }
+        for lane in lanes {
+            let target = song.tracks[lane.index + rows]
+            guard !lane.notes.contains(where: { $0.startTick + $0.durationTicks + delta > limit }) else { return false }
+            if target.isPlaceholder && rows != 0 { continue }
+            // All selected originals vacate their slots simultaneously during a move.
+            let vacated = copy ? [] : lanes.first { $0.track == target.id }?.regions ?? []
+            let occupied = target.regions.filter { !vacated.contains($0) }
+            for block in lane.regions {
+                let range = (block.startTick + delta)..<(block.endTick + delta)
+                if occupied.contains(where: { $0.ticks.overlaps(range) }) { return false }
+            }
+        }
+        return true
+    }
+
+    func excerpt(in song: MIDIComposition) -> MIDIComposition? {
+        var result = MIDIComposition(bpm: song.bpm, bars: (ticks.count + MIDIComposition.ticksPerBar - 1) / MIDIComposition.ticksPerBar)
+        result.tracks = lanes.compactMap { lane in
+            guard !lane.notes.isEmpty else { return nil }
+            var track = song.tracks[lane.index]
+            track.regionLayout = nil
+            track.regionBars = nil
+            track.notes = lane.notes.compactMap { original in
+                guard let block = lane.regions.first(where: { $0.ticks.contains(original.startTick) }) else { return nil }
+                var note = original
+                note.durationTicks = min(note.durationTicks, block.endTick - original.startTick)
+                note.startTick -= ticks.lowerBound
+                return note
+            }
+            return track
+        }
+        return result.tracks.isEmpty ? nil : result
+    }
+}
+
+extension MIDIComposition {
+    mutating func removeRegions(_ selection: Set<RegionKey>) {
+        guard let group = MIDIRegionGroup(self, selection: selection) else { return }
+        removeGroup(group)
+    }
+
+    private mutating func removeGroup(_ group: MIDIRegionGroup) {
+        for lane in group.lanes {
+            let ids = Set(lane.notes.map(\.id))
+            var track = tracks[lane.index]
+            track.regionLayout = track.regions.filter { !lane.regions.contains($0) }
+            track.regionBars = nil
+            track.notes.removeAll { ids.contains($0.id) }
+            tracks[lane.index] = track
+        }
+    }
+
+    /// Build a complete replacement before publishing it to the workspace and undo manager.
+    mutating func placeGroup(_ group: MIDIRegionGroup, delta: Int, rows: Int, copy: Bool) -> Set<RegionKey>? {
+        guard group.canPlace(in: self, delta: delta, rows: rows, copy: copy) else { return nil }
+        if !copy {
+            guard group.lanes.allSatisfy({ lane in
+                tracks.indices.contains(lane.index) && tracks[lane.index].id == lane.track &&
+                    lane.regions.allSatisfy(tracks[lane.index].regions.contains)
+            }) else { return nil }
+        }
+        var result = self
+        if !copy { result.removeGroup(group) }
+        var selection = Set<RegionKey>()
+        for lane in group.lanes {
+            let index = lane.index + rows
+            var track = result.tracks[index]
+            var layout = track.isPlaceholder && rows != 0 ? [] : track.regions
+            for var block in lane.regions {
+                block.startTick += delta
+                if copy { block.id = UUID() }
+                guard !layout.contains(where: { $0.id == block.id }) else { return nil }
+                layout.append(block)
+                selection.insert(RegionKey(track: track.id, region: block.id))
+            }
+            track.regionLayout = layout.sorted { $0.startTick < $1.startTick }
+            var notes = track.notes
+            var ids = Set(notes.map(\.id))
+            for var note in lane.notes {
+                note.startTick += delta
+                if copy { note.id = UUID() }
+                guard ids.insert(note.id).inserted else { return nil }
+                notes.append(note)
+            }
+            track.notes = notes.sorted { $0.startTick < $1.startTick }
+            result.tracks[index] = track
+        }
+        result.active = group.firstTrack + rows
+        self = result
+        return selection
+    }
+}

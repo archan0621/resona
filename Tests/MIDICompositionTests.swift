@@ -937,3 +937,72 @@ extension MIDICompositionTests {
         XCTAssertEqual(workspace.composition, song)
     }
 }
+
+extension MIDICompositionTests {
+    @MainActor
+    func testRegionGroupVacatesSlotsAtomicallyAndRestoresInOneUndo() throws {
+        var song = MIDIComposition(bars: 4)
+        let blocks = [0, 480, 1560].map { MIDIRegion(startTick: $0, durationTicks: 480) }
+        song.current.regionLayout = blocks
+        song.notes = blocks.map { MIDINote(pitch: 67, startTick: $0.startTick + 11, durationTicks: 120) }
+        let keys = Set(blocks.prefix(2).map { RegionKey(track: song.current.id, region: $0.id) })
+        let group = try XCTUnwrap(MIDIRegionGroup(song, selection: keys))
+        XCTAssertNil(song.placeGroup(group, delta: 480, rows: 0, copy: true))
+        let original = song
+        XCTAssertNil(song.placeGroup(group, delta: 601, rows: 0, copy: false))
+        XCTAssertEqual(song, original)
+        let workspace = MIDIWorkspace(song)
+        let manager = UndoManager()
+        manager.groupsByEvent = false
+        workspace.undoManager = manager
+        manager.beginUndoGrouping()
+        XCTAssertEqual(workspace.composition.placeGroup(group, delta: 480, rows: 0, copy: false), keys)
+        manager.endUndoGrouping()
+        let result = workspace.composition
+        XCTAssertEqual(result.current.regions.map(\.startTick), [480, 960, 1560])
+        XCTAssertEqual(result.notes.map(\.startTick), [491, 971, 1571])
+        XCTAssertEqual(result.notes.map(\.id), original.notes.map(\.id))
+        manager.undo()
+        XCTAssertEqual(workspace.composition, original)
+        manager.redo()
+        XCTAssertEqual(workspace.composition, result)
+    }
+
+    func testMultitrackRegionMoveCopyDeleteAndMIDISelection() throws {
+        var song = MIDIComposition(bpm: 93, bars: 6)
+        song.tracks = (0..<2).map { index in
+            let start = index * 240 + 120
+            return MIDITrack(notes: [
+                MIDINote(pitch: 54 + index, startTick: start + 30, durationTicks: 90, velocity: 71),
+                MIDINote(pitch: 88, startTick: 2000)
+            ], regionLayout: [MIDIRegion(startTick: start, durationTicks: 480),
+                              MIDIRegion(startTick: 1920, durationTicks: 960)], program: UInt8(index * 24))
+        }
+        let keys = Set(song.tracks.map { RegionKey(track: $0.id, region: $0.regions[0].id) })
+        song.tracks.append(MIDITrack(program: 40))
+        let group = try XCTUnwrap(MIDIRegionGroup(song, selection: keys))
+        XCTAssertEqual(group.ticks, 120..<840)
+        let section = try XCTUnwrap(group.excerpt(in: song))
+        let midi = section.midiData(endTick: group.ticks.count)
+        let imported = try MIDIComposition.readMIDI(midi)
+        XCTAssertEqual(imported.tracks.map(\.program), [0, 24])
+        XCTAssertEqual(imported.tracks.flatMap(\.notes).map(\.pitch), [54, 55])
+        XCTAssertEqual(imported.tracks.flatMap(\.notes).map(\.startTick), [30, 270])
+        let original = song
+        XCTAssertNil(song.placeGroup(group, delta: 0, rows: 2, copy: false))
+        XCTAssertNil(song.placeGroup(group, delta: 1400, rows: 0, copy: false))
+        XCTAssertEqual(song, original)
+        let moved = try XCTUnwrap(song.placeGroup(group, delta: 0, rows: 1, copy: false))
+        XCTAssertEqual(song.tracks.map(\.program), [0, 24, 40])
+        XCTAssertEqual(song.tracks.map { $0.notes.map(\.pitch) }, [[88], [54, 88], [55]])
+        XCTAssertEqual(song.tracks[1].notes[0].id, original.tracks[0].notes[0].id)
+        let next = try XCTUnwrap(MIDIRegionGroup(song, selection: moved))
+        let copies = try XCTUnwrap(song.placeGroup(next, delta: 3000, rows: 0, copy: true))
+        XCTAssertTrue(copies.isDisjoint(with: moved))
+        XCTAssertEqual(song.tracks[2].notes.map(\.startTick), [390, 3390])
+        XCTAssertNotEqual(song.tracks[2].notes[0].id, song.tracks[2].notes[1].id)
+        song.removeRegions(moved)
+        XCTAssertEqual(song.tracks[2].notes.map(\.startTick), [3390])
+        XCTAssertEqual(try MIDIProject.read(MIDIProject(song).data()).composition, song)
+    }
+}
