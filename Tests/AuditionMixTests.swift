@@ -739,3 +739,67 @@ extension AuditionMixTests {
         XCTAssertEqual(last - first + 1, 22_050, accuracy: 128)
     }
 }
+
+extension AuditionMixTests {
+    func testStoppedRecallMapsPedalNotesAndExpressionThroughTempoChanges() throws {
+        var song = MIDIComposition(bpm: 120, bars: 1)
+        song.tempoEvents = [.init(tick: 480, bpm: 60), .init(tick: 720, bpm: 240)]
+        var buffer = MIDIFlashback()
+        func send(_ event: MIDITake.Event, _ time: Double) {
+            buffer.receive(event, now: time, bpm: song.bpm, tick: nil, cycle: nil)
+        }
+        send(.control(.bend, -512), 0)
+        send(.pedal(true), 0.5)
+        send(.press(60, 100), 1)
+        send(.lift(60), 1.125)
+        send(.control(.modulation, 80), 1.25)
+        send(.press(64, 75), 1.375)
+        send(.control(.bend, 1024), 1.75)
+        send(.pedal(false), 1.875)
+        send(.lift(64), 2)
+        send(.control(.bend, 0), 2.25)
+
+        let timed = buffer.recall(now: 2.25, tick: nil, playhead: 240, timed: true, tempoMap: song.tempoMap)
+        let notes = try XCTUnwrap(timed.notes.first)
+        XCTAssertEqual(notes.map(\.startTick), [240, 540])
+        XCTAssertEqual(notes.map(\.durationTicks), [720, 660])
+        XCTAssertEqual(timed.controls, [[
+            .init(tick: 240, kind: .bend, value: -512),
+            .init(tick: 480, kind: .modulation, value: 80),
+            .init(tick: 720, kind: .bend, value: 1024)
+        ]])
+        XCTAssertNotNil(song.insertFlashback(timed.notes, controls: timed.controls))
+        XCTAssertEqual(song.current.controls.last, .init(tick: 1200, kind: .modulation, value: 0))
+
+        let stack = buffer.recall(now: 2.25, tick: nil, playhead: 480, timed: false, tempoMap: song.tempoMap)
+        XCTAssertEqual(stack.notes[0].map(\.startTick), [480, 480])
+        XCTAssertEqual(stack.notes[0].map(\.durationTicks), [1, 1])
+        XCTAssertEqual(stack.controls, [[.init(tick: 480, kind: .bend, value: -512)]])
+    }
+
+    func testStoppedRecallRetainsSubtickTimingAndRebasesAtDestinationTempo() {
+        var buffer = MIDIFlashback()
+        buffer.receive(.press(60, 70), now: 1, bpm: 4, tick: nil, cycle: nil)
+        buffer.receive(.control(.bend, 2048), now: 1.005, bpm: 4, tick: nil, cycle: nil)
+        buffer.receive(.lift(60), now: 1.01, bpm: 4, tick: nil, cycle: nil)
+        let map = MIDITempoMap(bpm: 4, events: [.init(tick: 480, bpm: 240)])
+        let fast = buffer.recall(now: 2, tick: nil, playhead: 480, timed: true, tempoMap: map)
+        XCTAssertEqual(fast.notes.first?.first?.durationTicks, 19)
+        XCTAssertEqual(fast.controls.first?.first?.tick, 490)
+        let slow = buffer.recall(now: 2, tick: nil, playhead: 0, timed: true, tempoMap: map)
+        XCTAssertEqual(slow.notes.first?.first?.durationTicks, 1)
+    }
+
+    func testRunningRecallKeepsUnwrappedMusicalTicksWithTempoChanges() {
+        let cycle = 480..<960
+        var buffer = MIDIFlashback()
+        buffer.receive(.press(60, 90), now: 1, bpm: 120, tick: 990, cycle: cycle)
+        buffer.receive(.control(.modulation, 42), now: 1.1, bpm: 120, tick: 1080, cycle: cycle)
+        buffer.finishPlayback(at: 1200)
+        let map = MIDITempoMap(bpm: 120, events: [.init(tick: 480, bpm: 60)])
+        let result = buffer.recall(now: 2, tick: nil, playhead: 0, timed: true, tempoMap: map)
+        XCTAssertEqual(result.notes.first?.first?.startTick, 510)
+        XCTAssertEqual(result.notes.first?.first?.durationTicks, 210)
+        XCTAssertEqual(result.controls.first?.first?.tick, 600)
+    }
+}

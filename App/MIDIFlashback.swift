@@ -1,6 +1,7 @@
 import Foundation
 
-// Playback uses unwrapped sequencer ticks. At rest the first key starts a local clock.
+// Playback uses unwrapped sequencer ticks. At rest, keep microseconds until the
+// destination playhead and its tempo changes are known.
 struct MIDIFlashback {
     private var take = MIDITake(endTick: 1024 * MIDIMeter.maxBarTicks)
     private var origin: TimeInterval?
@@ -15,7 +16,12 @@ struct MIDIFlashback {
     var available: Bool { !take.notes.isEmpty }
 
     private func elapsed(_ now: TimeInterval) -> Int {
-        Int((max(0, now - (origin ?? now)) * Double(tempo * MIDIComposition.ticksPerBeat) / 60).rounded())
+        Int((max(0, now - (origin ?? now)) * 1_000_000).rounded())
+    }
+
+    private func destination(_ elapsed: Int, start: Int, map: MIDITempoMap) -> Int {
+        let seconds = map.seconds(at: Double(start)) + Double(elapsed) / 1_000_000
+        return Int(map.tick(at: seconds).rounded())
     }
 
     mutating func receive(_ event: MIDITake.Event, now: TimeInterval, bpm: Int,
@@ -39,7 +45,7 @@ struct MIDIFlashback {
         if case .press = event {
             if !available || finished != nil || idle != (origin != nil) ||
                 (idle && now - (lastEvent ?? now) >= 20) || self.cycle != cycle {
-                take = MIDITake(endTick: 1024 * MIDIMeter.maxBarTicks)
+                take = MIDITake(endTick: idle ? Int.max : 1024 * MIDIMeter.maxBarTicks)
                 origin = idle ? now : nil
                 tempo = bpm
                 self.cycle = cycle
@@ -63,9 +69,30 @@ struct MIDIFlashback {
         if origin == nil, finished == nil { finished = tick - cycleOffset }
     }
 
+    func recall(now: TimeInterval, tick: Int?, playhead: Int, timed: Bool,
+                tempoMap: MIDITempoMap) -> (notes: [[MIDINote]], controls: [[MIDIControlPoint]]) {
+        let notes = passes(now: now, tick: tick, playhead: playhead, timed: timed, tempoMap: tempoMap)
+        return (notes, controlPasses(for: notes, tempoMap: tempoMap, timed: timed))
+    }
+
     // A note ID survives rebasing and unambiguously identifies its unwrapped cycle,
     // even when empty passes between two performances have been discarded.
-    func controlPasses(for passes: [[MIDINote]]) -> [[MIDIControlPoint]] {
+    func controlPasses(for passes: [[MIDINote]], tempoMap: MIDITempoMap? = nil,
+                       timed: Bool = true) -> [[MIDIControlPoint]] {
+        if origin != nil {
+            let map = tempoMap ?? MIDITempoMap(bpm: tempo, events: [])
+            return passes.map { notes in
+                guard let start = notes.map(\.startTick).min(),
+                      let end = notes.map({ $0.startTick + $0.durationTicks }).max() else { return [] }
+                let points = take.controls.compactMap { point -> MIDIControlPoint? in
+                    guard timed || point.tick == 0 else { return nil }
+                    let tick = destination(point.tick, start: start, map: map)
+                    guard tick < end else { return nil }
+                    return MIDIControlPoint(tick: tick, kind: point.kind, value: point.value)
+                }
+                return MIDIControlPoint.ordered(points)
+            }
+        }
         let starts = Dictionary(uniqueKeysWithValues: take.notes.map { ($0.id, $0.startTick) })
         let points = MIDIControlPoint.ordered(take.controls)
         return passes.map { notes in
@@ -79,15 +106,18 @@ struct MIDIFlashback {
         }
     }
 
-    func passes(now: TimeInterval, tick: Int?, playhead: Int, timed: Bool) -> [[MIDINote]] {
+    func passes(now: TimeInterval, tick: Int?, playhead: Int, timed: Bool,
+                tempoMap: MIDITempoMap? = nil) -> [[MIDINote]] {
         let stop = origin == nil ? finished ?? ((tick ?? cycleOffset) - cycleOffset) : elapsed(now)
         let notes = take.snapshot(at: stop)
         guard available else { return [] }
         if origin != nil {
+            let map = tempoMap ?? MIDITempoMap(bpm: tempo, events: [])
             return [notes.map { note in
                 var copy = note
-                copy.startTick = playhead + (timed ? note.startTick : 0)
-                if !timed { copy.durationTicks = 1 }
+                copy.startTick = timed ? destination(note.startTick, start: playhead, map: map) : playhead
+                let end = timed ? destination(note.startTick + note.durationTicks, start: playhead, map: map) : playhead
+                copy.durationTicks = max(1, end - copy.startTick)
                 return copy
             }]
         }
