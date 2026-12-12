@@ -2436,4 +2436,17 @@ extension MIDICompositionTests {
         XCTAssertEqual(song.tracks[2].notes[0].startTick, 0)
         XCTAssertEqual(try MIDIProject.read(MIDIProject(song).data()).composition, song)
     }
+
+    func testRestoreTimingInsideOneRepeatUsesRelativeOriginalTick() throws {
+        var song = MIDIComposition(bars: 3, notes: [MIDINote(pitch: 65, startTick: 38)])
+        let id = song.current.regions[0].id
+        song.current.setLoop(id, until: 5760, limit: 3)
+        let region = QuantizeSelection(regions: [RegionKey(track: song.current.id, region: id)])
+        XCTAssertEqual(song.correct(.time(TimeQuantizer(step: 120)), selection: region), 1)
+        XCTAssertEqual(song.current.playbackNotes.map(\.startTick), [0, 1920, 3840])
+        XCTAssertEqual(song.correct(.time(nil), selection: QuantizeSelection(time: 1920..<3840)), 1)
+        XCTAssertEqual(song.notes.map(\.startTick), [0, 1958, 3840])
+        XCTAssertEqual(song.notes.map(\.originalTick), [38, nil, 3878])
+        XCTAssertEqual(try MIDIProject.read(MIDIProject(song).data()).composition, song)
+    }
 }

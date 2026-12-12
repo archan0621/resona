@@ -16,6 +16,10 @@ extension MIDIRegion {
             copy.id = UUID()
             copy.startTick = start
             copy.durationTicks = min(note.durationTicks, sourceEnd - note.startTick, endTick - start)
+            if let original = note.originalTick, (startTick..<sourceEnd).contains(original) {
+                let shifted = original + start - note.startTick
+                if shifted + copy.durationTicks <= endTick { copy.originalTick = shifted }
+            }
             result.append(copy)
             start += period
         }
