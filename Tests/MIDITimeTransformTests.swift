@@ -2,6 +2,70 @@ import XCTest
 @testable import Resona
 
 final class MIDITimeTransformTests: XCTestCase {
+    func testBouncePrioritizesAvailableRangesAndOnlyAddsTailToWholeProject() throws {
+        let song = MIDIComposition(bpm: 120, bars: 4)
+        let ranges = [100..<200, 250..<300, 480..<960, 1920..<3840]
+        let order: [BounceRequest.Scope] = [.cycle, .selection, .regions, .marker, .project]
+        for index in order.indices {
+            let request = BounceRequest(song: song, title: "Mix", cycle: index == 0 ? ranges[0] : 0..<0,
+                                        selection: index <= 1 ? ranges[1] : nil,
+                                        regions: index <= 2 ? ranges[2] : nil,
+                                        marker: index <= 3 ? ranges[3] : nil, mastering: false)
+            var choice = request.initial
+            XCTAssertEqual(choice.scope, order[index])
+            let plan = try request.plan(choice)
+            XCTAssertEqual(plan.range, index < ranges.count ? ranges[index] : nil)
+            XCTAssertEqual(plan.tail, choice.scope == .project)
+            XCTAssertNil(plan.warning)
+            choice.scope = .project
+            XCTAssertEqual(try request.plan(choice).frames, 9 * 44_100)
+            choice.includeTail = false
+            XCTAssertEqual(try request.plan(choice).frames, 8 * 44_100)
+        }
+    }
+
+    func testBounceCustomBarsIncludeLastBarAndHonorShortenedBarAndTempoChange() throws {
+        let meter = MIDIMeter(4, 4, changes: [.init(tick: 3000, meter: MIDIMeter(7, 8))])
+        var song = MIDIComposition(bpm: 120, bars: 5, meter: meter)
+        song.tempoEvents = [.init(tick: 3000, bpm: 60)]
+        let request = BounceRequest(song: song, title: "Mix", cycle: nil, selection: 2000..<4680,
+                                    regions: nil, marker: nil, mastering: true)
+        var choice = request.initial
+        XCTAssertEqual(try request.plan(choice).range, 2000..<4680)
+        choice.scope = .custom
+        XCTAssertEqual(choice.first, "2")
+        XCTAssertEqual(choice.last, "3")
+        let plan = try request.plan(choice)
+        XCTAssertEqual(plan.range, 1920..<4680)
+        XCTAssertFalse(plan.tail)
+        XCTAssertNil(plan.warning)
+        choice.first = "3"
+        XCTAssertEqual(try request.plan(choice).frames, 154_350)
+        choice.first = "4"
+        XCTAssertThrowsError(try request.plan(choice))
+        choice.last = "6"
+        XCTAssertThrowsError(try request.plan(choice))
+        choice.first = ""
+        XCTAssertThrowsError(try request.plan(choice))
+    }
+
+    func testBouncePreflightsShortAndLongMasteringInputsWithoutRestrictingWAVExport() throws {
+        let song = MIDIComposition(bpm: 120, bars: 272)
+        let request = BounceRequest(song: song, title: "Mix", cycle: 0..<479, selection: 0..<480,
+                                    regions: nil, marker: nil, mastering: true)
+        var choice = request.initial
+        XCTAssertNotNil(try request.plan(choice).warning)
+        choice.scope = .selection
+        XCTAssertNil(try request.plan(choice).warning)
+        choice.scope = .project
+        XCTAssertNotNil(try request.plan(choice).warning)
+        choice.includeTail = false
+        XCTAssertNil(try request.plan(choice).warning)
+        let export = BounceRequest(song: song, title: "Mix", cycle: nil, selection: nil,
+                                   regions: nil, marker: nil, mastering: false)
+        XCTAssertNil(try export.plan(export.initial).warning)
+    }
+
     func testTempoNoOpInsideSingleRampSamplePreservesAuthoredHandles() {
         var song = MIDIComposition(bpm: 120, bars: 101)
         let curve = MIDITempoCurve(bend: 0, division: 128)
