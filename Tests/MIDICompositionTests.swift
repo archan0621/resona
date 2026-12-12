@@ -78,6 +78,15 @@ final class MIDICompositionTests: XCTestCase {
         }
     }
 
+    func testSevenEightTempoRoundsToNearestMicrosecondOnExport() throws {
+        let song = MIDIComposition(bpm: 90, bars: 2, notes: [MIDINote(pitch: 60, startTick: 0)],
+                                   meter: MIDIMeter(7, 8))
+        let tempoAndMeter = Data([0, 0xFF, 0x51, 3, 0x0A, 0x2C, 0x2B, 0, 0xFF, 0x58, 4, 7, 3, 12, 8])
+        let first = song.midiData()
+        XCTAssertNotNil(first.range(of: tempoAndMeter))
+        XCTAssertEqual(try MIDIComposition.readMIDI(first).midiData(), first)
+    }
+
     func testMeterProjectVersionAndMIDIThroughLastTick() throws {
         for meter in [MIDIMeter.common, MIDIMeter(1, 16), MIDIMeter(7, 8), MIDIMeter(16, 2)] {
             let end = meter.barTicks * 2

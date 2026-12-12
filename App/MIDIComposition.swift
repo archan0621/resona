@@ -271,7 +271,8 @@ struct MIDIComposition: Codable, Equatable, Sendable {
         data.append(bigEndian: conductor ? 1 : 0, bytes: 2)
         data.append(bigEndian: conductor ? output.count + 1 : 1, bytes: 2)
         data.append(bigEndian: Self.ticksPerBeat, bytes: 2)
-        let tempo = 60_000_000 / bpm
+        // Store the nearest whole microsecond per quarter note.
+        let tempo = (60_000_000 + bpm / 2) / bpm
         let meta: [UInt8] = [0, 0xFF, 0x51, 3, UInt8(tempo >> 16), UInt8((tempo >> 8) & 255),
                              UInt8(tempo & 255), 0, 0xFF, 0x58, 4, UInt8(meter.numerator),
                              UInt8(meter.denominator.trailingZeroBitCount), UInt8(96 / meter.denominator), 8]
