@@ -641,6 +641,13 @@ final class MIDIWorkspace: ObservableObject {
         self.composition = composition
     }
 
+    func replaceProject(_ song: MIDIComposition) {
+        gestureStart = composition
+        composition = song
+        gestureStart = nil
+        undoManager?.removeAllActions(withTarget: self)
+    }
+
     func editing(_ started: Bool) {
         if started {
             if gestureStart == nil { gestureStart = composition }

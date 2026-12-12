@@ -20,6 +20,7 @@ struct ResonaApp: App {
             .frame(minWidth: 740, minHeight: 460)
         }
         .defaultSize(width: 1280, height: 820)
+        .commands { ProjectCommands() }
     }
 }
 

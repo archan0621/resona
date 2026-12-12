@@ -49,6 +49,7 @@ struct MIDIEditorView: View {
     @State private var beatWidth = 36.0
     @State private var rowHeight = 16.0
     @State private var snapTicks = MIDIComposition.gridTicks
+    @StateObject private var project = MIDIProjectSession()
     @StateObject private var transport = MIDITransport()
 
     private let surface = Color(red: 0.07, green: 0.09, blue: 0.13)
@@ -100,6 +101,96 @@ struct MIDIEditorView: View {
         highestPitch = max(84, composition.notes.map(\.pitch).max() ?? 84)
     }
 
+    private var projectActions: ProjectActions {
+        ProjectActions(new: newProject, open: openProject, save: { _ = saveProject() },
+                       saveAs: { _ = saveProject(asCopy: true) }, importMIDI: { importing = true })
+    }
+
+    private func confirmReplacement() -> Bool {
+        guard project.hasChanges(composition) else { return true }
+        let alert = NSAlert()
+        alert.messageText = "Save changes to “\(project.title)”?"
+        alert.informativeText = "If you don’t save, your current edits will be discarded."
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: "Don’t Save")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: return saveProject()
+        case .alertThirdButtonReturn: return true
+        default: return false
+        }
+    }
+
+    private func loadProject(_ song: MIDIComposition) {
+        transport.stop()
+        cycle = nil
+        showsLivePiano = false
+        workspace.replaceProject(song)
+        activate(song.active)
+        isFocused = false
+        errorMessage = nil
+    }
+
+    private func newProject() {
+        guard confirmReplacement() else { return }
+        project.reset()
+        loadProject(MIDIComposition())
+    }
+
+    private func openProject() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.resonaProject]
+        panel.allowsMultipleSelection = false
+        panel.title = "Open Project"
+        guard panel.runModal() == .OK, let url = panel.url, confirmReplacement() else { return }
+        do {
+            let song = try project.open(url)
+            loadProject(song)
+        } catch { errorMessage = error.localizedDescription }
+    }
+
+    private func saveProject(asCopy: Bool = false) -> Bool {
+        let destination: URL
+        let chooseLocation = asCopy || project.url == nil
+        if let url = project.url, !chooseLocation {
+            destination = url
+        } else {
+            let panel = NSSavePanel()
+            panel.allowedContentTypes = [.resonaProject]
+            panel.canCreateDirectories = true
+            panel.nameFieldStringValue = project.title + ".resona"
+            panel.title = "Save Project"
+            guard panel.runModal() == .OK, let url = panel.url else { return false }
+            destination = url
+        }
+        do {
+            try project.write(composition, to: destination, replacing: chooseLocation)
+            errorMessage = nil
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    private var projectMenu: some View {
+        Menu {
+            Button("New MIDI Project…", action: newProject)
+            Button("Open Project…", action: openProject)
+            Divider()
+            Button("Save Project") { _ = saveProject() }
+            Button("Save Project As…") { _ = saveProject(asCopy: true) }
+            Divider()
+            Button("Import MIDI…") { importing = true }
+        } label: {
+            Label(project.title + (project.hasChanges(composition) ? " •" : ""), systemImage: "folder")
+                .lineLimit(1)
+        }
+        .frame(minWidth: 96, maxWidth: 164)
+        .disabled(take != nil || rendering)
+        .help("New, open, or save a project")
+    }
+
     private func importFile(_ url: URL) {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -148,6 +239,7 @@ struct MIDIEditorView: View {
         .background(surface)
         .foregroundStyle(.white)
         .frame(minWidth: 740, minHeight: 520)
+        .focusedSceneValue(\.projectActions, take == nil && !rendering ? projectActions : nil)
         .onAppear {
             workspace.undoManager = undoManager
             activate(composition.active)
@@ -207,14 +299,14 @@ struct MIDIEditorView: View {
 
     private var transportBar: some View {
         HStack(spacing: 12) {
+            projectMenu
             Button { importing = true } label: {
                 Label("Import MIDI", systemImage: "square.and.arrow.down")
             }
             .disabled(take != nil)
-            .keyboardShortcut("i", modifiers: .command)
+            .labelStyle(.iconOnly)
             .help("Import MIDI as new tracks (⌘I)")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(accent)
+            .foregroundStyle(accent)
             Spacer(minLength: 4)
             HStack(spacing: 12) {
                 Button {

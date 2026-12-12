@@ -388,3 +388,68 @@ extension MIDICompositionTests {
         XCTAssertEqual(exported.notes.map(\.startTick), [45, 3885])
     }
 }
+
+extension MIDICompositionTests {
+    @MainActor
+    func testProjectSaveOpenAndExternalChangeProtection() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".resona")
+        defer { try? FileManager.default.removeItem(at: file) }
+        var song = MIDIComposition(bpm: 105, bars: 8, notes: [MIDINote(pitch: 67, startTick: 240)])
+        song.current.muted = true
+        song.duplicateTrack(0)
+        song.current.program = 24
+        song.current.pan = -0.35
+        song.current.volume = 0.56
+        song.current.muted = false
+        song.current.solo = true
+        XCTAssertNotNil(song.current.placeRegion(song.current.id, at: 4, copy: true, limit: 8))
+        let session = MIDIProjectSession()
+        XCTAssertTrue(session.hasChanges(song))
+        try session.write(song, to: file, replacing: true)
+        XCTAssertFalse(session.hasChanges(song))
+        song.bpm = 110
+        XCTAssertTrue(session.hasChanges(song))
+        try session.write(song, to: file, replacing: false)
+        let reopened = MIDIProjectSession()
+        XCTAssertEqual(try reopened.open(file), song)
+        song.active = 0
+        XCTAssertFalse(reopened.hasChanges(song))
+        let external = Data("external edits".utf8)
+        try external.write(to: file)
+        XCTAssertThrowsError(try reopened.write(song, to: file, replacing: false))
+        XCTAssertThrowsError(try reopened.open(file))
+        XCTAssertEqual(try Data(contentsOf: file), external)
+        XCTAssertEqual(reopened.saved?.active, 1)
+    }
+
+    func testProjectRejectsInvalidNotesRegionsAndNewerVersions() throws {
+        var song = MIDIComposition(notes: [MIDINote(pitch: 65, startTick: 100)])
+        let bytes = try MIDIProject(song).data()
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        json["version"] = 2
+        XCTAssertThrowsError(try MIDIProject.read(JSONSerialization.data(withJSONObject: json)))
+        song.notes[0].durationTicks = Int.max
+        XCTAssertThrowsError(try MIDIProject(song).data())
+        song.notes[0].durationTicks = 120
+        song.current.regionLayout = [MIDIRegion(start: 0, bars: 2), MIDIRegion(start: 1, bars: 2)]
+        XCTAssertThrowsError(try MIDIProject(song).data())
+        song.current.regionLayout = [MIDIRegion(start: Int.max, bars: 2)]
+        XCTAssertThrowsError(try MIDIProject(song).data())
+    }
+
+    @MainActor
+    func testReplacingProjectClearsOnlyWorkspaceHistory() {
+        let manager = UndoManager()
+        manager.groupsByEvent = false
+        let workspace = MIDIWorkspace(MIDIComposition())
+        workspace.undoManager = manager
+        manager.beginUndoGrouping()
+        workspace.composition.bpm = 100
+        manager.endUndoGrouping()
+        XCTAssertTrue(manager.canUndo)
+        let fresh = MIDIComposition()
+        workspace.replaceProject(fresh)
+        XCTAssertFalse(manager.canUndo)
+        XCTAssertEqual(workspace.composition, fresh)
+    }
+}
