@@ -254,3 +254,86 @@ extension MIDITimeTransformTests {
         XCTAssertEqual(try MIDIProject.read(MIDIProject(clip).data()).composition, clip)
     }
 }
+
+extension MIDITimeTransformTests {
+    func testRegionMuteLegacyCodingAndLinkedAccompaniment() throws {
+        var block = MIDIRegion(start: 0, bars: 1)
+        let legacy = try JSONEncoder().encode(block)
+        XCTAssertFalse(String(decoding: legacy, as: UTF8.self).contains("muted"))
+        XCTAssertFalse(try JSONDecoder().decode(MIDIRegion.self, from: legacy).isMuted)
+        block.isMuted = true
+        let data = try JSONEncoder().encode(block)
+        XCTAssertEqual(try JSONDecoder().decode(MIDIRegion.self, from: data), block)
+        var song = MIDIComposition(notes: [MIDINote(pitch: 60, startTick: 0)])
+        let initial = song
+        let key = RegionKey(track: song.current.id, region: song.current.id)
+        song.setRegionsMuted([key], muted: true)
+        XCTAssertTrue(song.current.regions[0].isMuted)
+        song.setRegionsMuted([key], muted: false)
+        XCTAssertEqual(song, initial)
+
+        song.chords = try XCTUnwrap(ChordBlock.progression("C Dm", startingAt: 0, length: 960))
+        song.addAccompaniment(.pulse)
+        let linked = RegionKey(track: song.current.id, region: song.current.regions[0].id)
+        song.setRegionsMuted([linked], muted: true)
+        XCTAssertEqual(song.current.accompaniment, .pulse)
+        song.chords = try XCTUnwrap(ChordBlock.progression("G Am", startingAt: 0, length: 960))
+        XCTAssertTrue(song.current.regions[0].isMuted)
+        XCTAssertFalse(song.notes.isEmpty)
+        XCTAssertEqual(try MIDIProject.read(MIDIProject(song).data()).composition, song)
+    }
+
+    func testRegionMuteSurvivesFlattenSplitCopyAndMoveWithoutLosingEvents() throws {
+        var song = MIDIComposition(bars: 6, notes: [MIDINote(pitch: 60, startTick: 0)])
+        song.current.controls = [.init(tick: 0, kind: .bend, value: 900),
+                                 .init(tick: 360, kind: .bend, value: 0)]
+        let key = RegionKey(track: song.current.id, region: song.current.id)
+        song.current.setLoop(key.region, until: 3840, limit: 6)
+        song.setRegionsMuted([key], muted: true)
+        song.current.makeLoopEditable(key.region)
+        XCTAssertEqual(song.current.controls.map(\.tick), [0, 360, 1920, 2280])
+        XCTAssertEqual(song.notes.map(\.startTick), [0, 1920])
+        let split = try XCTUnwrap(song.current.splitRegion(atTick: 240))
+        XCTAssertTrue(song.current.regions.allSatisfy(\.isMuted))
+        let right = RegionKey(track: song.current.id, region: split)
+        let group = try XCTUnwrap(MIDIRegionGroup(song, selection: [right]))
+        XCTAssertFalse(group.hasMIDIContent)
+        XCTAssertNil(group.excerpt(in: song))
+        let copies = try XCTUnwrap(song.placeGroup(group, delta: 3840, rows: 0, copy: true))
+        let copy = try XCTUnwrap(song.current.regions.first { $0.id == copies.first?.region })
+        XCTAssertTrue(copy.isMuted)
+        song.tracks.append(MIDITrack())
+        let moved = try XCTUnwrap(song.transfer(copy, from: 0, to: 1, at: 0, copy: false))
+        XCTAssertTrue(song.current.regions[0].isMuted)
+        XCTAssertEqual(song.notes.map(\.startTick), [0, 1680])
+        XCTAssertEqual(song.current.controls.first, .init(tick: 0, kind: .bend, value: 900))
+        song.setRegionsMuted([RegionKey(track: song.current.id, region: moved)], muted: false)
+        XCTAssertEqual(song.current.playbackNotes.count, 2)
+        XCTAssertEqual(song.current.playbackControls.first?.value, 900)
+    }
+
+    func testMixedRegionExportRetainsRestsButOmitsMutedNotesAndControls() throws {
+        let blocks = [MIDIRegion(start: 0, bars: 1), MIDIRegion(start: 1, bars: 1)]
+        var song = MIDIComposition(bars: 2, notes: [
+            MIDINote(pitch: 60, startTick: 0),
+            MIDINote(pitch: 64, startTick: 1920),
+            MIDINote(pitch: 67, startTick: 1920)
+        ])
+        song.current.regionLayout = blocks
+        song.notes[2].isMuted = true
+        song.current.controls = [.init(tick: 120, kind: .bend, value: 1024),
+                                 .init(tick: 2000, kind: .modulation, value: 64)]
+        let keys = blocks.map { RegionKey(track: song.current.id, region: $0.id) }
+        song.setRegionsMuted([keys[0]], muted: true)
+        let selected = try XCTUnwrap(MIDIRegionGroup(song, selection: Set(keys)))
+        XCTAssertTrue(selected.hasMIDIContent)
+        let clip = try XCTUnwrap(selected.excerpt(in: song))
+        XCTAssertEqual(clip.notes.map(\.pitch), [64])
+        XCTAssertEqual(clip.notes.first?.startTick, 1920)
+        XCTAssertFalse(clip.current.controls.contains { $0.kind == .bend && $0.value != 0 })
+        XCTAssertTrue(clip.current.controls.contains(.init(tick: 2000, kind: .modulation, value: 64)))
+        let midi = try MIDIComposition.readMIDI(clip.midiData(endTick: selected.ticks.count))
+        XCTAssertEqual(midi.notes.map(\.pitch), [64])
+        XCTAssertEqual(midi.notes.first?.startTick, 1920)
+    }
+}

@@ -5,6 +5,12 @@ struct MIDIRegion: Codable, Equatable, Identifiable, Sendable {
     var startTick: Int
     var durationTicks: Int
     var loopPeriod: Int?
+    private var muted: Bool?
+
+    var isMuted: Bool {
+        get { muted == true }
+        set { muted = newValue ? true : nil }
+    }
 
     var endTick: Int { startTick + durationTicks }
     var ticks: Range<Int> { startTick..<endTick }
@@ -27,7 +33,7 @@ struct MIDIRegion: Codable, Equatable, Identifiable, Sendable {
     }
 
     init(from decoder: Decoder) throws {
-        enum Keys: CodingKey { case id, start, bars, startTick, durationTicks, loopPeriod }
+        enum Keys: CodingKey { case id, start, bars, startTick, durationTicks, loopPeriod, muted }
         let values = try decoder.container(keyedBy: Keys.self)
         let id = try values.decode(UUID.self, forKey: .id)
         if values.contains(.startTick) || values.contains(.durationTicks) {
@@ -37,6 +43,7 @@ struct MIDIRegion: Codable, Equatable, Identifiable, Sendable {
             try self.init(id: id, start: values.decode(Int.self, forKey: .start),
                           bars: values.decode(Int.self, forKey: .bars))
         }
+        isMuted = try values.decodeIfPresent(Bool.self, forKey: .muted) ?? false
         loopPeriod = try values.decodeIfPresent(Int.self, forKey: .loopPeriod)
         if let loopPeriod, loopPeriod <= 0 || loopPeriod >= durationTicks {
             throw DecodingError.dataCorruptedError(forKey: .loopPeriod, in: values,
@@ -148,7 +155,7 @@ extension MIDITrack {
         }
         guard shifted.allSatisfy({ $0.startTick + $0.durationTicks <= limit * MIDIComposition.ticksPerBar })
         else { return nil }
-        let expression = MIDIRegionControls(original, playback: playbackControls)
+        let expression = MIDIRegionControls(original, playback: expandedControls)
         if !copy { removeControls(in: [original]) }
         placeControls([expression], delta: delta)
         let kept = copy ? notes : notes.filter { !original.ticks.contains($0.startTick) }
@@ -215,10 +222,11 @@ extension MIDITrack {
             makeLoopEditable(layout[index].id)
             layout = regions
         }
-        let right = MIDIRegion(startTick: split, durationTicks: layout[index].endTick - split)
+        var right = MIDIRegion(startTick: split, durationTicks: layout[index].endTick - split)
+        right.isMuted = layout[index].isMuted
         layout[index].durationTicks = split - layout[index].startTick
         layout.insert(right, at: index + 1)
-        let chased = clippedControls(to: split..<(split + 1))
+        let chased = MIDIControlPoint.clip(expandedControls, to: split..<(split + 1))
         controls += chased.map { MIDIControlPoint(tick: split, kind: $0.kind, value: $0.value) }
         var updated = notes
         for i in notes.indices {
@@ -226,8 +234,11 @@ extension MIDITrack {
             let end = note.startTick + note.durationTicks
             if layout[index].ticks.contains(note.startTick) && split < end {
                 updated[i].durationTicks = split - note.startTick
-                updated.append(MIDINote(pitch: note.pitch, startTick: split,
-                                      durationTicks: end - split, velocity: note.velocity))
+                var continuation = note
+                continuation.id = UUID()
+                continuation.startTick = split
+                continuation.durationTicks = end - split
+                updated.append(continuation)
             }
         }
         notes = updated.sorted { $0.startTick < $1.startTick }
@@ -272,7 +283,7 @@ extension MIDIComposition {
         if copy { block.id = UUID() }
         block.startTick = start
         layout.append(block)
-        let expression = MIDIRegionControls(region, playback: tracks[source].playbackControls)
+        let expression = MIDIRegionControls(region, playback: tracks[source].expandedControls)
         target.placeControls([expression], delta: start - region.startTick)
         target.regionLayout = layout.sorted { $0.startTick < $1.startTick }
         let shifted = tracks[source].notes.compactMap { note -> MIDINote? in
@@ -337,7 +348,7 @@ extension MIDITrack {
     mutating func moveControlResets(at oldTick: Int, to newTick: Int) {
         guard oldTick != newTick, !controls.isEmpty, !regions.contains(where: { $0.startTick == oldTick }) else { return }
         guard let block = regions.first(where: { $0.endTick == oldTick }) else { return }
-        let initial = MIDIControlPoint.state(playbackControls, before: block.startTick)
+        let initial = MIDIControlPoint.state(expandedControls, before: block.startTick)
         let existing = Set(controls.filter { $0.tick == newTick }.map(\.kind))
         controls = controls.compactMap { point in
             guard point.tick == oldTick, point.value == 0 || point.value == initial[point.kind] else { return point }
@@ -348,7 +359,7 @@ extension MIDITrack {
     mutating func removeControls(in blocks: [MIDIRegion]) {
         guard !controls.isEmpty else { return }
         let starts = Set(regions.map(\.startTick))
-        let playback = playbackControls
+        let playback = expandedControls
         let initial = Dictionary(uniqueKeysWithValues: blocks.filter { !starts.contains($0.endTick) }.map {
             ($0.endTick, MIDIControlPoint.state(playback, before: $0.startTick))
         })
@@ -360,7 +371,7 @@ extension MIDITrack {
 
     mutating func placeControls(_ slices: [MIDIRegionControls], delta: Int) {
         guard !controls.isEmpty || slices.contains(where: { !$0.points.isEmpty }) else { return }
-        let destination = playbackControls
+        let destination = expandedControls
         var result = controls
         var prior: MIDIRegionControls?
         for slice in slices {

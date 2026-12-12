@@ -29,11 +29,14 @@ struct MIDIRegionGroup {
             let blocks = part.regions.filter { selection.contains(RegionKey(track: part.id, region: $0.id)) }
             guard !blocks.isEmpty else { continue }
             let notes = part.notes.filter { note in blocks.contains { $0.ticks.contains(note.startTick) } }
-            let playback = part.playbackControls
-            let controls = blocks.map { MIDIRegionControls($0, playback: playback) }
+            let expanded = part.expandedControls
+            let controls = blocks.map { MIDIRegionControls($0, playback: expanded) }
             // A chased value alone does not turn an empty region into an exportable performance.
-            let hasContent = !notes.isEmpty || part.controls.contains { point in
-                blocks.contains { $0.ticks.contains(point.tick) }
+            let audible = blocks.filter { !$0.isMuted }
+            let hasContent = notes.contains { note in
+                !note.isMuted && audible.contains { $0.ticks.contains(note.startTick) }
+            } || part.controls.contains { point in
+                audible.contains { $0.ticks.contains(point.tick) }
             }
             lanes.append(Lane(index: index, track: part.id, regions: blocks, notes: notes,
                               controls: controls, hasMIDIContent: hasContent))
@@ -70,16 +73,24 @@ struct MIDIRegionGroup {
         result.tracks = lanes.compactMap { lane in
             guard lane.hasMIDIContent else { return nil }
             var track = song.tracks[lane.index]
+            // Copy operations retain muted data. For export, chase the audible
+            // timeline so a muted bend cannot leak into a later selected block.
+            let audible = lane.regions.filter { !$0.isMuted }
+            let playback = track.playbackControls
+            let expression = audible.map { MIDIRegionControls($0, playback: playback) }
+            track.accompaniment = nil
             track.controls = []
-            track.placeControls(lane.controls, delta: 0)
-            track.regionLayout = lane.regions
+            track.placeControls(expression, delta: 0)
+            track.regionLayout = audible
             track.regionBars = nil
-            track.notes = lane.notes
+            track.notes = lane.notes.filter { note in
+                !note.isMuted && audible.contains { $0.ticks.contains(note.startTick) }
+            }
             let events = track.playbackNotes
             track.controls = track.clippedControls(to: ticks)
             track.regionLayout = nil
             track.notes = events.compactMap { original in
-                guard let block = lane.regions.first(where: { $0.ticks.contains(original.startTick) }) else { return nil }
+                guard let block = audible.first(where: { $0.ticks.contains(original.startTick) }) else { return nil }
                 var note = original
                 note.durationTicks = min(note.durationTicks, block.endTick - original.startTick)
                 note.startTick -= ticks.lowerBound
@@ -92,6 +103,28 @@ struct MIDIRegionGroup {
 }
 
 extension MIDIComposition {
+    mutating func setRegionsMuted(_ keys: Set<RegionKey>, muted: Bool) {
+        guard !keys.isEmpty else { return }
+        let selected = Dictionary(grouping: keys, by: \.track)
+        for index in tracks.indices {
+            var track = tracks[index]
+            guard let items = selected[track.id] else { continue }
+            let ids = Set(items.map(\.region))
+            var layout = track.regions
+            let original = layout
+            for i in layout.indices where ids.contains(layout[i].id) {
+                layout[i].isMuted = muted
+            }
+            guard layout != original else { continue }
+            // A mute is a playback property. Keep any generated part linked.
+            let implicit = MIDIRegion(id: track.id, start: 0, bars: max(track.minimumBars, track.regionBars ?? 1))
+            track.regionLayout = layout == [implicit] ? nil : layout
+            track.accompaniment = tracks[index].accompaniment
+            track.performance = tracks[index].performance
+            tracks[index] = track
+        }
+    }
+
     mutating func removeRegions(_ selection: Set<RegionKey>) {
         guard let group = MIDIRegionGroup(self, selection: selection) else { return }
         removeGroup(group)
