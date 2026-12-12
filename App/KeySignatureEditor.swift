@@ -7,14 +7,17 @@ struct KeyAnalysis: Identifiable {
 
     let id = UUID()
     let playhead: Int
+    let target: Int?
     let meter: MIDIMeter
     let changes: [KeyChange]
     let selectionStart: Int?
     let candidates: [Source: [KeyEstimate]]
 
-    init(song: MIDIComposition, playhead: Int, notes: Set<UUID>, time: Range<Int>?, regions: Set<RegionKey>) {
+    init(song: MIDIComposition, playhead: Int, notes: Set<UUID>, time: Range<Int>?, regions: Set<RegionKey>,
+         target: Int? = nil) {
         meter = song.meter
         self.playhead = min(song.endTick - 1, max(0, playhead))
+        self.target = target.map { min(song.endTick - 1, max(0, $0)) }
         changes = song.keyChanges
         var sources: [Source: [KeyEstimate]] = [.project: song.keyEstimates]
         let track = song.current
@@ -51,8 +54,8 @@ struct KeySignatureEditor: View {
         self.analysis = analysis
         self.apply = apply
         self.guide = guide
-        let initial = analysis.changes.last { $0.tick <= analysis.playhead }
-        _tick = State(initialValue: initial?.tick ?? 0)
+        let initial = analysis.changes.last { $0.tick <= (analysis.target ?? analysis.playhead) }
+        _tick = State(initialValue: analysis.target ?? initial?.tick ?? 0)
         _selected = State(initialValue: initial?.key ?? analysis.candidates[.project]?.first?.key
                           ?? MIDIKeySignature(fifths: 0, minor: false))
     }
@@ -61,6 +64,7 @@ struct KeySignatureEditor: View {
         var ticks = Set(analysis.changes.map(\.tick))
         ticks.insert(0)
         ticks.insert(analysis.playhead)
+        if let target = analysis.target { ticks.insert(target) }
         if let start = analysis.selectionStart { ticks.insert(start) }
         return ticks.sorted()
     }
