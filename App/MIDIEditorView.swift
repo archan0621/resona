@@ -689,6 +689,11 @@ struct MIDIEditorView: View {
                     return true
                 }
             }
+            if event.type == .keyDown, modifiers == .command, event.keyCode == 38,
+               !(event.window?.firstResponder is NSTextView), selectedRegions.count > 1 {
+                if !event.isARepeat { joinSelection() }
+                return true
+            }
             if event.type == .keyDown, modifiers == .command, event.keyCode == 17 || event.keyCode == 38,
                !(event.window?.firstResponder is NSTextView), canSplice {
                 if !event.isARepeat {
@@ -1493,6 +1498,20 @@ struct MIDIEditorView: View {
         }?.id
     }
 
+    private func joinSelection() {
+        guard take == nil, !rendering, placement == nil, resizingRegionFrom == nil else { return }
+        guard let keys = composition.joinRegions(selectedRegions) else {
+            errorMessage = "Select consecutive regions with the same mute setting on each instrument."
+            return
+        }
+        selectRegions(keys, track: composition.active)
+    }
+
+    private var joinCommand: some View {
+        Button("Join Regions per Track    ⌘J", action: joinSelection)
+            .disabled(!composition.canJoinRegions(selectedRegions))
+    }
+
     private func placeRegions(_ group: MIDIRegionGroup, delta: Int, rows: Int, copy: Bool) {
         guard let keys = composition.placeGroup(group, delta: delta, rows: rows, copy: copy) else {
             NSSound.beep()
@@ -1670,6 +1689,7 @@ struct MIDIEditorView: View {
            selectedRegions.contains(RegionKey(track: composition.tracks[track].id, region: region.id)),
            let group = regionGroup {
             muteCommand
+            joinCommand
             Button("Toggle Region Loops") { composition.toggleLoops(selectedRegions) }
             Button("Duplicate Selected Regions") { editPhrase(.repeatNotes) }
                 .disabled(!group.canPlace(in: composition, delta: group.ticks.count, rows: 0, copy: true))
@@ -3160,6 +3180,7 @@ struct MIDIEditorView: View {
             Button(regionSelected ? "Repeat Regions    ⌘R" : "Repeat Notes    ⌘R") { editPhrase(.repeatNotes) }.disabled(empty)
             Divider()
             muteCommand
+            if selectedRegions.count > 1 { joinCommand }
             transformMenu(QuantizeSelection(notes: selectedNotes, time: selectedTime, regions: selectedRegions))
             Menu("Split & Join") {
                 Button("Split Notes at Playhead    ⌘T") { splice(.split(at: transport.tick(bpm: composition.bpm))) }
