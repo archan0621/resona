@@ -2,6 +2,43 @@ import XCTest
 @testable import Resona
 
 final class MIDITimeTransformTests: XCTestCase {
+    func testTempoNoOpInsideSingleRampSamplePreservesAuthoredHandles() {
+        var song = MIDIComposition(bpm: 120, bars: 101)
+        let curve = MIDITempoCurve(bend: 0, division: 128)
+        song.tempoEvents = [.init(tick: 192000, bpm: 180, curve: curve)]
+        let original = song
+        XCTAssertEqual(song.tempoMap.microseconds(at: 96000), 400000)
+        XCTAssertTrue(song.applyTempo(.constant(150), in: 96000..<96015))
+        XCTAssertEqual(song.tempoEvents.count, 1)
+        XCTAssertEqual(song.tempoEvents.last, original.tempoEvents.last)
+        XCTAssertTrue(song.applyTempo(.average, in: 96018..<96025))
+        XCTAssertEqual(song.tempoEvents.count, 1)
+        XCTAssertEqual(song.tempoEvents.last, original.tempoEvents.last)
+        XCTAssertTrue(song.applyTempo(.average, in: 191999..<192000))
+        XCTAssertEqual(song.tempoEvents.count, 1)
+        XCTAssertEqual(song.tempoEvents.last, original.tempoEvents.last)
+    }
+
+    func testTempoMatchingOuterValuesStillEditsInteriorWithoutRedundantRestore() {
+        var song = MIDIComposition(bpm: 120, bars: 1)
+        song.tempoEvents = [.init(tick: 480, bpm: 150), .init(tick: 720, bpm: 120)]
+        var averaged = song
+        XCTAssertTrue(averaged.applyTempo(.average, in: 0..<960))
+        XCTAssertEqual(averaged.tempoMap.microseconds(at: 0), 475000)
+        XCTAssertEqual(averaged.tempoMap.microseconds(at: 960), 500000)
+        XCTAssertTrue(song.applyTempo(.constant(120), in: 0..<960))
+        XCTAssertTrue(song.tempoEvents.isEmpty)
+    }
+
+    func testTempoRestoreKeepsExistingAnchorForFollowingRamp() {
+        var song = MIDIComposition(bpm: 80, bars: 1)
+        song.tempoEvents = [.init(tick: 960, bpm: 120), .init(tick: 1680, bpm: 160, curve: .init())]
+        let original = song
+        XCTAssertTrue(song.applyTempo(.constant(120), in: 0..<960))
+        XCTAssertEqual(song.tempoEvents, original.tempoEvents)
+        XCTAssertEqual(song.tempoMap.microseconds(at: 1200), original.tempoMap.microseconds(at: 1200))
+    }
+
     func testTempoOperationAveragePreservesElapsedTimeAndFractionalOpening() {
         var song = MIDIComposition(bpm: 120, bars: 1)
         song.tempoEvents = [.init(tick: 480, bpm: 90), .init(tick: 1440, bpm: 135)]
