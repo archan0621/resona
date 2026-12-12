@@ -74,6 +74,7 @@ struct MIDIEditorView: View {
     @State private var resizingRegionFrom: Int?
     @State private var togglingNote = false
     @State private var selectionBox: CGRect?
+    @State private var eraser: MIDIEraser?
     @State private var cutPreview: NoteCut?
     @State private var brush: MIDIBrush?
     @State private var brushPattern: MIDIBrushPattern?
@@ -445,7 +446,7 @@ struct MIDIEditorView: View {
             catch { errorMessage = error.localizedDescription }
         }
         .onChange(of: composition) { previous, value in
-            if brush == nil && drag == nil && resizingRegionFrom == nil && !editingVelocity && !editingStem && !editingTempo && !editingMixer { checkpoint() }
+            if eraser == nil && brush == nil && drag == nil && resizingRegionFrom == nil && !editingVelocity && !editingStem && !editingTempo && !editingMixer { checkpoint() }
             preview.player.apply(value.monitorMix)
             do { try transport.synchronize(from: previous, to: value) }
             catch { errorMessage = error.localizedDescription }
@@ -884,7 +885,7 @@ struct MIDIEditorView: View {
 
     private func arrangementShortcut(_ event: NSEvent, view: ArrangementViewport) -> Bool {
         guard event.type == .keyDown, !(event.window?.firstResponder is NSTextView),
-              placement == nil, resizingRegionFrom == nil, brush == nil, drag == nil else { return false }
+              placement == nil, resizingRegionFrom == nil, eraser == nil, brush == nil, drag == nil else { return false }
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
         if modifiers.isEmpty, chordSelection != nil, event.keyCode == 51 || event.keyCode == 117 {
             if !event.isARepeat && take == nil { deleteSelected() }
@@ -2033,13 +2034,14 @@ struct MIDIEditorView: View {
                     .accessibilityLabel("Brush Tool").tag(EditorTool.brush)
                 Image(systemName: "rectangle.dashed").accessibilityLabel("Select Notes").tag(EditorTool.select)
                 Image(systemName: "dial.low").accessibilityLabel("Velocity Tool").tag(EditorTool.velocity)
+                Image(systemName: "eraser").accessibilityLabel("Eraser Tool").tag(EditorTool.eraser)
                 Image(systemName: "scissors").accessibilityLabel("Scissors Tool").tag(EditorTool.scissors)
                 Image(systemName: "link").accessibilityLabel("Glue Tool").tag(EditorTool.glue)
             }
             .pickerStyle(.segmented)
             .labelsHidden()
             .fixedSize()
-            .help("Draw · Brush · Select · Velocity (⌃⌘ drag) · Scissors · Glue")
+            .help("Draw · Brush · Select · Velocity (⌃⌘ drag) · Eraser · Scissors · Glue")
             Button {
                 audition.toggle()
                 if !audition { preview.close() }
@@ -2094,7 +2096,7 @@ struct MIDIEditorView: View {
     }
 
     private var canQuantize: Bool {
-        take == nil && !rendering && brush == nil && drag == nil && audioSelection == nil && chordSelection == nil &&
+        take == nil && !rendering && eraser == nil && brush == nil && drag == nil && audioSelection == nil && chordSelection == nil &&
             (!selectedNotes.isEmpty || selectedTime != nil || regionSelected)
     }
 
@@ -2223,7 +2225,7 @@ struct MIDIEditorView: View {
                         } action: { offset in scrollX = offset }
                         .contentShape(Rectangle())
                         .gesture(noteGesture)
-                        .onDisappear { cutPreview = nil; finishBrush() }
+                        .onDisappear { cutPreview = nil; finishBrush(); finishErasing() }
                         .simultaneousGesture(SpatialTapGesture(count: 2).onEnded { tap in
                             guard layered, editorTool == .select else { return }
                             if let note = note(at: tap.location), previousScope == nil,
@@ -2269,6 +2271,7 @@ struct MIDIEditorView: View {
     private var toolHelp: String {
         switch editorTool {
         case .brush: brushHelp
+        case .eraser: "Drag to erase · Click a selected note to erase the selection"
         case .scissors: "Drag to split · ⌥ divide repeatedly · ⌃ bypass snap"
         case .glue: "Click to join the next note of the same pitch · Click a selection to join each voice"
         case .velocity: "Drag vertically to adjust velocity · ⌥⇧ drag for equal velocity"
@@ -2655,11 +2658,34 @@ struct MIDIEditorView: View {
         splice(.join)
     }
 
+    private func eraseNotes(at point: CGPoint) {
+        if eraser == nil {
+            workspace.editing(true)
+            eraser = MIDIEraser(composition, scope: rollScope, selection: selectedNotes)
+        }
+        let tick = Int(floor(point.x / beatWidth * Double(MIDIComposition.ticksPerBeat)))
+        let pitch = Double(highestPitch) + 0.5 - point.y / rowHeight
+        if let removed = eraser?.erase(&composition, tick: tick, pitch: pitch), !removed.isEmpty {
+            setNoteSelection(selectedNotes.subtracting(removed))
+        }
+    }
+
+    private func finishErasing() {
+        guard eraser != nil else { return }
+        eraser = nil
+        workspace.editing(false)
+        checkpoint()
+    }
+
     private var noteGesture: some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { value in
                 if togglingNote { return }
                 let modifiers = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags
+                if eraser != nil {
+                    eraseNotes(at: value.location)
+                    return
+                }
                 if let cut = cutPreview {
                     updateCut(cut.anchor, at: value.location, flags: modifiers)
                     return
@@ -2682,6 +2708,10 @@ struct MIDIEditorView: View {
                         editVelocity(true)
                         velocityDrag = edit
                         adjustVelocity(edit, translation: value.translation.height, flags: modifiers)
+                        return
+                    }
+                    if editorTool == .eraser {
+                        eraseNotes(at: value.startLocation)
                         return
                     }
                     if editorTool == .scissors || editorTool == .glue {
@@ -2759,6 +2789,11 @@ struct MIDIEditorView: View {
                 }
             }
             .onEnded { value in
+                if eraser != nil {
+                    eraseNotes(at: value.location)
+                    finishErasing()
+                    return
+                }
                 if let cut = cutPreview {
                     cutPreview = nil
                     if cut.valid {
@@ -2954,7 +2989,7 @@ struct MIDIEditorView: View {
     }
 
     private var canSelectVoice: Bool {
-        take == nil && !rendering && brush == nil && drag == nil && !editingVelocity && audioSelection == nil &&
+        take == nil && !rendering && eraser == nil && brush == nil && drag == nil && !editingVelocity && audioSelection == nil &&
             chordSelection == nil && !rollEvents.isEmpty
     }
 
@@ -3083,13 +3118,13 @@ struct MIDIEditorView: View {
     }
 
     private func invertSelection(up: Bool) {
-        guard take == nil, !rendering, brush == nil, drag == nil else { return }
+        guard take == nil, !rendering, eraser == nil, brush == nil, drag == nil else { return }
         if composition.current.invert(selectedNotes, up: up) { previewSelection() }
         else { NSSound.beep() }
     }
 
     private func transpose(_ semitones: Int) {
-        guard take == nil, !rendering, brush == nil, drag == nil, !editingVelocity else { return }
+        guard take == nil, !rendering, eraser == nil, brush == nil, drag == nil, !editingVelocity else { return }
         if composition.transposeRoll(selectedNotes, by: semitones) {
             previewSelection()
         } else {
@@ -3098,7 +3133,7 @@ struct MIDIEditorView: View {
     }
 
     private func editPhrase(_ action: PhraseAction) {
-        guard take == nil, !rendering, brush == nil, drag == nil, !editingVelocity else { return }
+        guard take == nil, !rendering, eraser == nil, brush == nil, drag == nil, !editingVelocity else { return }
         if action == .paste, let group = regionClipboard {
             let rows = composition.current.id == copiedFromTrack ? 0 : composition.active - group.firstTrack
             placeRegions(group, delta: transport.tick(bpm: composition.bpm) - group.ticks.lowerBound,
@@ -3358,6 +3393,7 @@ private enum EditorTool: Hashable {
     case brush
     case select
     case velocity
+    case eraser
     case scissors
     case glue
 }
