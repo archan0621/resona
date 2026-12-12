@@ -2772,3 +2772,66 @@ extension MIDICompositionTests {
         XCTAssertEqual(song.notes.map(\.durationTicks), [120, 120])
     }
 }
+
+extension MIDICompositionTests {
+    func testOuterVoicesKeepSingleNotesAndRespectTimingAndRegionBoundaries() {
+        let bass = MIDINote(pitch: 48, startTick: 0)
+        let inner = MIDINote(pitch: 60, startTick: 10)
+        let high = MIDINote(pitch: 64, startTick: 20)
+        let solo = MIDINote(pitch: 57, startTick: 40, durationTicks: 4)
+        let next = MIDINote(pitch: 60, startTick: 50)
+        let part = MIDITrack(notes: [high, solo, next, bass, inner])
+        let rolled = MIDIVoices(part.notes, tolerance: 30)
+        XCTAssertEqual(rolled.outside(highest: true), [high.id, solo.id, next.id])
+        XCTAssertEqual(rolled.outside(highest: false), [bass.id, solo.id, next.id])
+        XCTAssertEqual(MIDIVoices(part.notes).chords.count, 5)
+        var split = part
+        split.regionLayout = [MIDIRegion(startTick: 0, durationTicks: 20), MIDIRegion(startTick: 20, durationTicks: 1900)]
+        let blocks = split.voices(part.notes, tolerance: 30)
+        XCTAssertEqual(blocks.count, 2)
+        XCTAssertEqual(blocks.first?.outside(highest: true), [inner.id])
+        XCTAssertEqual(split.noteScope(time: 10..<40, regions: []).map(\.id), [high.id, inner.id])
+        let keys = Set([RegionKey(track: split.id, region: split.regions[0].id)])
+        XCTAssertEqual(split.noteScope(time: nil, regions: keys).map(\.id), [bass.id, inner.id])
+    }
+
+    func testVoiceSplitLoopRoundTripAndExport() throws {
+        let notes = [MIDINote(pitch: 60, startTick: 0), MIDINote(pitch: 67, startTick: 0),
+                     MIDINote(pitch: 59, startTick: 480), MIDINote(pitch: 72, startTick: 480)]
+        var song = MIDIComposition(bars: 4, notes: notes)
+        let original = song.current.id
+        song.current.setLoop(original, until: 5760, limit: 4)
+        let keys = song.separate([original: Set(notes.map(\.id))], by: .voice)
+        XCTAssertEqual(keys.count, 2)
+        XCTAssertEqual(song.current.id, original)
+        XCTAssertEqual(song.tracks.map { $0.notes.map(\.pitch) }, [[67, 72], [60, 59]])
+        XCTAssertEqual(song.tracks.map { $0.playbackNotes.count }, [6, 6])
+        XCTAssertEqual(Set(song.tracks.flatMap(\.notes).map(\.id)), Set(notes.map(\.id)))
+        XCTAssertEqual(try MIDIProject.read(MIDIProject(song).data()).composition, song)
+        let exported = try MIDIComposition.readMIDI(song.midiData())
+        XCTAssertEqual(exported.tracks.map { $0.notes.map(\.pitch) }, [[67, 72, 67, 72, 67, 72], [60, 59, 60, 59, 60, 59]])
+    }
+
+    func testPitchSplitAndMovePreserveTimingAndTrackSettings() throws {
+        let a = MIDINote(pitch: 36, startTick: 1920, durationTicks: 65, velocity: 77)
+        let b = MIDINote(pitch: 38, startTick: 2160, durationTicks: 120, velocity: 98)
+        let c = MIDINote(pitch: 36, startTick: 2400, durationTicks: 80)
+        var song = MIDIComposition(bars: 4, notes: [a, b, c])
+        song.current.drums = true
+        song.current.pan = -0.4
+        let part = song.current
+        var copy = song
+        XCTAssertEqual(copy.separate([part.id: [b.id]], by: .copy).count, 1)
+        XCTAssertEqual(copy.tracks[0], part)
+        XCTAssertNotEqual(copy.notes[0].id, b.id)
+        XCTAssertEqual(copy.notes[0].startTick, b.startTick)
+        XCTAssertEqual(copy.notes[0].velocity, b.velocity)
+        XCTAssertEqual(song.separate([part.id: [a.id, b.id, c.id]], by: .pitch).count, 2)
+        XCTAssertEqual(song.tracks.map(\.notes), [[a, c], [b]])
+        XCTAssertTrue(song.tracks.allSatisfy { $0.drums && $0.pan == -0.4 })
+        XCTAssertEqual(song.separate([part.id: [c.id]], by: .move).count, 1)
+        XCTAssertEqual(song.tracks.map(\.notes), [[a], [c], [b]])
+        XCTAssertEqual(song.active, 1)
+        XCTAssertEqual(try MIDIProject.read(MIDIProject(song).data()).composition, song)
+    }
+}
