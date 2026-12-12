@@ -592,7 +592,7 @@ struct MIDIEditorView: View {
             preview.stop()
         }
         .onDisappear { workspace.editing(false); stopPlayback(); midiInput.stop(); preview.close() }
-        .onDeleteCommand { if take == nil { deleteSelected() } }
+        .onDeleteCommand { if canDeleteSelection { deleteSelected() } }
         .fileExporter(isPresented: $exportingMIDI, item: midiExport,
                       contentTypes: [.midi], defaultFilename: midiExport?.filename ?? "Resona MIDI") { result in
             midiExport = nil
@@ -725,6 +725,12 @@ struct MIDIEditorView: View {
         .background(MIDIKeyInput { event in
             guard !readingAudio else { return false }
             let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+            // Canvas selections can outlive the SwiftUI focus that receives delete commands.
+            if event.type == .keyDown, modifiers.isEmpty, event.keyCode == 51 || event.keyCode == 117,
+               !(event.window?.firstResponder is NSTextView), canDeleteSelection {
+                if !event.isARepeat { deleteSelected() }
+                return true
+            }
             if event.type == .keyDown, event.keyCode == 1, !showsLivePiano,
                (modifiers.isEmpty || modifiers == .option), !(event.window?.firstResponder is NSTextView) {
                 if !event.isARepeat { toggleRegionSolo(lock: modifiers == .option) }
@@ -1054,14 +1060,6 @@ struct MIDIEditorView: View {
         guard event.type == .keyDown, !(event.window?.firstResponder is NSTextView),
               placement == nil, resizingRegionFrom == nil, noteStroke == nil, brush == nil, drag == nil else { return false }
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
-        if modifiers.isEmpty, chordSelection != nil, event.keyCode == 51 || event.keyCode == 117 {
-            if !event.isARepeat && take == nil { deleteSelected() }
-            return true
-        }
-        if modifiers.isEmpty, let audioSelection, event.keyCode == 51 || event.keyCode == 117 {
-            if !event.isARepeat { performAudio(audioSelection, .delete) }
-            return true
-        }
         if modifiers.isEmpty, event.keyCode == 37, !showsLivePiano, regionSelected, take == nil {
             if !event.isARepeat { composition.toggleLoops(selectedRegions) }
             return true
@@ -3552,6 +3550,13 @@ struct MIDIEditorView: View {
             focusedRegionID = composition.current.regions.first { $0.ticks.contains(tick) }?.id
             previewSelection()
         }
+    }
+
+    private var canDeleteSelection: Bool {
+        guard take == nil, !rendering, !readingAudio, placement == nil, resizingRegionFrom == nil,
+              drag == nil, brush == nil, noteStroke == nil, !editingVelocity, !editingStem else { return false }
+        return chordSelection != nil || audioSelection != nil || !selectedNotes.isEmpty ||
+            (regionSelected && selectedTime == nil)
     }
 
     private func deleteSelected() {
