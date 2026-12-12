@@ -220,11 +220,16 @@ final class MIDITransport: ObservableObject {
     private var instruments: [UUID: AVAudioUnitSampler] = [:]
 
     func synchronize(from old: MIDIComposition, to song: MIDIComposition) {
+        if old.bpm != song.bpm || old.bars != song.bars {
+            let current = tick(bpm: old.bpm)
+            seek(to: current, in: song)
+            return
+        }
         guard isPlaying else { return }
-        guard old.bpm == song.bpm, old.bars == song.bars, old.tracks.count == song.tracks.count,
+        guard old.tracks.count == song.tracks.count,
               zip(old.tracks, song.tracks).allSatisfy({ a, b in
                   a.id == b.id && a.notes == b.notes && a.program == b.program && a.drums == b.drums
-              }) else { stop(); return }
+              }) else { pause(); return }
         Self.mix(song, instruments: instruments)
     }
 
@@ -236,7 +241,7 @@ final class MIDITransport: ObservableObject {
         }
     }
 
-    private var loopStart: TimeInterval = 0
+    private var startOffset: TimeInterval = 0
     private var loopDuration: TimeInterval?
     private var silentStart: TimeInterval?
     private var clock: TimeInterval {
@@ -244,27 +249,51 @@ final class MIDITransport: ObservableObject {
         return sequencer?.currentPositionInSeconds ?? 0
     }
 
+    private var playTime: TimeInterval {
+        guard isPlaying else { return position }
+        let elapsed = max(0, clock)
+        if let loopDuration {
+            return startOffset + elapsed.truncatingRemainder(dividingBy: loopDuration)
+        }
+        return min(duration, startOffset + elapsed)
+    }
+
+    func pause() {
+        let pausedAt = playTime
+        stop()
+        position = pausedAt
+    }
+
+    func seek(to tick: Int, in song: MIDIComposition) {
+        stop()
+        let clamped = max(0, min(tick, song.bars * MIDIComposition.ticksPerBar - 1))
+        position = Double(clamped) * 60 / Double(song.bpm * MIDIComposition.ticksPerBeat)
+    }
+
     func tick(bpm: Int) -> Int {
-        Int((max(0, min(duration, clock)) * Double(bpm * MIDIComposition.ticksPerBeat) / 60).rounded())
+        Int((playTime * Double(bpm * MIDIComposition.ticksPerBeat) / 60).rounded())
     }
 
     func play(_ composition: MIDIComposition, cycle: Range<Int>? = nil) throws {
+        let end = composition.bars * MIDIComposition.ticksPerBar
+        let cursor = tick(bpm: composition.bpm)
+        let start = cycle?.lowerBound ?? (cursor >= end ? 0 : cursor)
         stop()
+        let seconds = 60 / Double(composition.bpm * MIDIComposition.ticksPerBeat)
         if let cycle {
             guard cycle.lowerBound >= 0, cycle.upperBound <= composition.bars * MIDIComposition.ticksPerBar,
                   !cycle.isEmpty else { throw MIDIComposerError.renderingFailed }
-            let seconds = 60 / Double(composition.bpm * MIDIComposition.ticksPerBeat)
-            loopStart = Double(cycle.lowerBound) * seconds
             loopDuration = Double(cycle.count) * seconds
-            position = loopStart
         }
+        startOffset = Double(start) * seconds
+        position = startOffset
         if composition.audibleTracks.isEmpty {
             duration = composition.duration
             silentStart = ProcessInfo.processInfo.systemUptime
             isPlaying = true
             return
         }
-        let (engine, sequencer, instruments) = try Self.makeGraph(composition, cycle: cycle)
+        let (engine, sequencer, instruments) = try Self.makeGraph(composition, cycle: cycle, start: start)
         self.instruments = instruments
         try engine.start()
         sequencer.prepareToPlay()
@@ -277,12 +306,8 @@ final class MIDITransport: ObservableObject {
 
     func update() {
         guard isPlaying else { return }
-        if let loopDuration {
-            position = loopStart + max(0, clock).truncatingRemainder(dividingBy: loopDuration)
-            return
-        }
-        position = min(duration, clock)
-        if position >= duration { stop() }
+        position = playTime
+        if loopDuration == nil && position >= duration { stop() }
     }
 
     func stop() {
@@ -335,31 +360,32 @@ final class MIDITransport: ObservableObject {
         }
     }
 
-    nonisolated static func makeGraph(_ composition: MIDIComposition, cycle: Range<Int>? = nil)
+    nonisolated static func makeGraph(_ composition: MIDIComposition, cycle: Range<Int>? = nil, start: Int = 0)
         throws -> (AVAudioEngine, AVAudioSequencer, [UUID: AVAudioUnitSampler]) {
         var instruments: [UUID: AVAudioUnitSampler] = [:]
         let engine = AVAudioEngine()
         let sequencer = AVAudioSequencer(audioEngine: engine)
         sequencer.tempoTrack.addEvent(AVExtendedTempoEvent(tempo: Double(composition.bpm)), at: 0)
         let ppq = Double(MIDIComposition.ticksPerBeat)
+        let end = composition.bars * MIDIComposition.ticksPerBar
+        guard (0..<end).contains(start) else { throw MIDIComposerError.renderingFailed }
+        let range = cycle ?? start..<end
         for part in composition.tracks where !part.notes.isEmpty {
             let sampler = try attachInstrument(part, to: engine)
             instruments[part.id] = sampler
             let track = sequencer.createAndAppendTrack()
             track.destinationAudioUnit = sampler
-            let events = cycle.map { part.clipped(to: $0) } ?? part.notes
+            let events = start == 0 && cycle == nil ? part.notes : part.clipped(to: range)
             for note in events {
                 let event = AVMIDINoteEvent(channel: 0, key: UInt32(note.pitch), velocity: UInt32(note.velocity),
                                             duration: Double(note.durationTicks) / ppq)
                 track.addEvent(event, at: Double(note.startTick) / ppq)
             }
-            if let cycle {
-                track.lengthInBeats = Double(cycle.count) / ppq
+            track.lengthInBeats = Double(range.count) / ppq
+            if cycle != nil {
                 track.loopRange = AVMakeBeatRange(0, track.lengthInBeats)
                 track.numberOfLoops = AVMusicTrackLoopCount.forever.rawValue
                 track.isLoopingEnabled = true
-            } else {
-                track.lengthInBeats = Double(composition.bars * 4)
             }
         }
         mix(composition, instruments: instruments)

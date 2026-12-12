@@ -453,3 +453,58 @@ extension MIDICompositionTests {
         XCTAssertEqual(workspace.composition, fresh)
     }
 }
+
+extension MIDICompositionTests {
+    @MainActor
+    func testSeekClipsHeldNotesAndPreservesMusicalPositionAcrossTempoChanges() throws {
+        var song = MIDIComposition(bpm: 120, bars: 4, notes: [
+            MIDINote(pitch: 57, startTick: 0, durationTicks: 480),
+            MIDINote(pitch: 60, startTick: 1440, durationTicks: 960),
+            MIDINote(pitch: 72, startTick: 2880, durationTicks: 480)
+        ])
+        let (engine, sequence, _) = try MIDITransport.makeGraph(song, start: 1920)
+        defer { engine.stop() }
+        let track = try XCTUnwrap(sequence.tracks.first)
+        XCTAssertEqual(track.lengthInBeats, 12, accuracy: 0.001)
+        var starts = [Double]()
+        var lengths = [Double]()
+        track.enumerateEvents(in: AVMakeBeatRange(0, 12)) { event, time, _ in
+            if let note = event as? AVMIDINoteEvent {
+                starts.append(time.pointee)
+                lengths.append(note.duration)
+            }
+        }
+        XCTAssertEqual(starts, [0, 2])
+        XCTAssertEqual(lengths, [1, 1])
+        let transport = MIDITransport()
+        transport.seek(to: 1920, in: song)
+        XCTAssertEqual(transport.position, 2, accuracy: 0.001)
+        let before = song
+        song.bpm = 60
+        transport.synchronize(from: before, to: song)
+        XCTAssertEqual(transport.position, 4, accuracy: 0.001)
+        try transport.play(song)
+        transport.pause()
+        XCTAssertFalse(transport.isPlaying)
+        XCTAssertGreaterThanOrEqual(transport.tick(bpm: song.bpm), 1920)
+        let paused = transport.position
+        try transport.play(song)
+        XCTAssertEqual(transport.position, paused, accuracy: 0.002)
+        transport.stop()
+        XCTAssertEqual(transport.position, 0)
+    }
+
+    @MainActor
+    func testSilentRecordingClockStartsAtCursor() throws {
+        let song = MIDIComposition()
+        let transport = MIDITransport()
+        transport.seek(to: 3840, in: song)
+        try transport.play(song)
+        defer { transport.stop() }
+        let start = transport.tick(bpm: song.bpm)
+        XCTAssertGreaterThanOrEqual(start, 3840)
+        var take = MIDITake(bars: song.bars)
+        take.receive(.press(64, 96), at: start)
+        XCTAssertEqual(take.snapshot(at: start + 120).first?.startTick, start)
+    }
+}

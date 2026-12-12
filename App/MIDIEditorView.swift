@@ -196,6 +196,8 @@ struct MIDIEditorView: View {
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         do {
             let imported = try MIDIComposition.readMIDI(Data(contentsOf: url))
+            transport.stop()
+            cycle = nil
             if composition.tracks.count == 1 && composition.notes.isEmpty {
                 composition = imported
                 activate(0)
@@ -309,6 +311,13 @@ struct MIDIEditorView: View {
             .foregroundStyle(accent)
             Spacer(minLength: 4)
             HStack(spacing: 12) {
+                Button { seek(to: 0) } label: {
+                    Image(systemName: "backward.end.fill")
+                }
+                .keyboardShortcut(.return, modifiers: [])
+                .disabled(take != nil || rendering)
+                .help("Go to Beginning (Return)")
+                .accessibilityLabel("Go to Beginning")
                 Button {
                     if transport.isPlaying { stopPlayback() } else { play() }
                 } label: {
@@ -406,7 +415,7 @@ struct MIDIEditorView: View {
     }
 
     private var playheadLabel: String {
-        let beat = Int(transport.position * Double(composition.bpm) / 60)
+        let beat = transport.tick(bpm: composition.bpm) / MIDIComposition.ticksPerBeat
         return String(format: "%03d . %d", beat / 4 + 1, beat % 4 + 1)
     }
 
@@ -519,10 +528,14 @@ struct MIDIEditorView: View {
                         selectedBars = min(first, last)...max(first, last)
                         selectedRegionRange = nil
                         selectedNotes.removeAll()
+                    }.onEnded { value in
+                        guard value.startLocation.y < ruler, abs(value.translation.width) < 3, width > 0 else { return }
+                        let beats = value.location.x / width * Double(composition.bars * 4)
+                        seek(to: Int(beats.rounded(.down)) * MIDIComposition.ticksPerBeat)
                     })
                     .contextMenu { barActions(index == 0 ? composition.active : index) }
                     .accessibilityLabel("Arrangement overview, \(composition.bars) bars")
-                    .help("Drag the ruler to select bars, then right-click to create or split a region")
+                    .help("Click to seek · Drag the ruler to select bars · Right-click to create or split")
                     ForEach(part.regions) { region in
                         regionControl(region, track: index, barWidth: barWidth, ruler: ruler)
                     }
@@ -747,11 +760,22 @@ struct MIDIEditorView: View {
             context.fill(Path(CGRect(x: x, y: 0, width: width, height: max(3, ruler))),
                          with: .color(.yellow.opacity(0.35)))
         }
-        if transport.isPlaying {
-            let progress = transport.position / composition.duration
-            context.fill(Path(CGRect(x: progress * size.width, y: 0, width: 1.5, height: size.height)),
-                         with: .color(accent))
-        }
+        drawPlayhead(in: &context, x: transport.position / composition.duration * size.width,
+                     height: size.height, ruler: ruler)
+    }
+
+    private func drawPlayhead(in context: inout GraphicsContext, x: Double, height: Double, ruler: Double) {
+        let color = take == nil ? Color.white : .red
+        context.fill(Path(CGRect(x: x, y: 0, width: 1, height: height)), with: .color(color))
+        guard ruler > 0 else { return }
+        var marker = Path()
+        marker.move(to: CGPoint(x: x - 5, y: 0))
+        marker.addLine(to: CGPoint(x: x + 5, y: 0))
+        marker.addLine(to: CGPoint(x: x + 5, y: 8))
+        marker.addLine(to: CGPoint(x: x, y: 13))
+        marker.addLine(to: CGPoint(x: x - 5, y: 8))
+        marker.closeSubpath()
+        context.fill(marker, with: .color(color))
     }
 
     private var inspector: some View {
@@ -1053,11 +1077,8 @@ struct MIDIEditorView: View {
             context.stroke(outline, with: .color(accent),
                            style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
         }
-        if transport.isPlaying {
-            let x = transport.position * Double(composition.bpm) / 60 * beatWidth
-            context.stroke(Path(CGRect(x: x, y: 0, width: 2, height: gridHeight)),
-                           with: .color(.white))
-        }
+        drawPlayhead(in: &context, x: transport.position / composition.duration * gridWidth,
+                     height: gridHeight, ruler: Self.rulerHeight)
     }
 
     private var noteGesture: some Gesture {
@@ -1083,7 +1104,12 @@ struct MIDIEditorView: View {
             }
             .onEnded { value in
                 if value.startLocation.y < Self.rulerHeight {
-                    selectRegionTime(from: value.startLocation.x, to: value.location.x)
+                    if abs(value.translation.width) < 3 {
+                        let step = Int((value.location.x / xPosition(for: snapTicks)).rounded(.down))
+                        seek(to: step * snapTicks)
+                    } else {
+                        selectRegionTime(from: value.startLocation.x, to: value.location.x)
+                    }
                 } else if editorTool == .select && drag == nil {
                     updateNoteSelection(from: value.startLocation, to: value.location)
                 }
@@ -1201,6 +1227,17 @@ struct MIDIEditorView: View {
         }
     }
 
+    private func seek(to tick: Int) {
+        guard take == nil else { return }
+        let resume = transport.isPlaying
+        cycle = nil
+        selectedBars = nil
+        selectedRegionRange = nil
+        regionSelected = false
+        transport.seek(to: tick, in: composition)
+        if resume { play() }
+    }
+
     private func toggleCycle() {
         if cycle == nil {
             cycle = selectedRegionRange ?? selectedBarTicks ?? regionTicks
@@ -1212,9 +1249,9 @@ struct MIDIEditorView: View {
 
     private func toggleRecord() {
         if take != nil { stopPlayback(); return }
-        if cycle != nil {
-            transport.stop()
-            cycle = nil
+        if let cycle {
+            transport.seek(to: cycle.lowerBound, in: composition)
+            self.cycle = nil
         }
         activate(composition.active)
         showsLivePiano = true
@@ -1227,7 +1264,7 @@ struct MIDIEditorView: View {
 
     private func stopPlayback() {
         finishRecording(at: transport.tick(bpm: composition.bpm))
-        transport.stop()
+        transport.pause()
     }
 
     private func finishRecording(at tick: Int) {
