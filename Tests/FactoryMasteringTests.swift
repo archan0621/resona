@@ -214,15 +214,150 @@ final class FactoryMasteringTests: XCTestCase {
         XCTAssertLessThanOrEqual(measured.truePeak, -3)
     }
 
+    func testEQCurveIsFlatByDefaultAndBoundsTheNativeRequest() {
+        let defaults = FactorySettings()
+        XCTAssertEqual(defaults.width, 1)
+        let flat = defaults.eqCurve(rate: 44_100)
+        XCTAssertEqual(flat.count, 128)
+        XCTAssertTrue(flat.allSatisfy { abs($0) < 0.001 })
+        let eq = FactorySettings(bassDB: 6, midDB: -6, trebleDB: 6)
+        XCTAssertNil(eq.validationError)
+        XCTAssertEqual(eq.eqCurve(rate: 192_000, count: 1024).count, 1024)
+        let endpoints = eq.eqCurve(rate: 8_000, count: 2)
+        XCTAssertEqual(endpoints.count, 2)
+        XCTAssertTrue(endpoints.allSatisfy { $0.isFinite && $0 > 5 })
+        for rate in [Int.min, 7_999, 192_001, Int.max] {
+            XCTAssertTrue(eq.eqCurve(rate: rate).isEmpty)
+        }
+        for count in [Int.min, 1, 1025, Int.max] {
+            XCTAssertTrue(eq.eqCurve(rate: 48_000, count: count).isEmpty)
+        }
+    }
+
+    func testBandLimitsAndBellFrequencyTrackTheLogarithmicDisplay() throws {
+        XCTAssertNil(FactorySettings(bassHz: 40, midHz: 350, trebleHz: 3200).validationError)
+        XCTAssertNil(FactorySettings(bassHz: 300, midHz: 3000, trebleHz: 16000).validationError)
+        for center in [350.0, 1000, 3000] {
+            let curve = FactorySettings(midDB: 6, midHz: center).eqCurve(rate: 48_000, count: 1024)
+            let index = try XCTUnwrap(curve.indices.max { curve[$0] < curve[$1] })
+            let peak = 20 * pow(1000, Double(index) / Double(curve.count - 1))
+            XCTAssertEqual(peak, center, accuracy: center * 0.004)
+            XCTAssertEqual(curve[index], 6, accuracy: 0.01)
+        }
+        let high = FactorySettings(trebleDB: -5, trebleHz: 16000)
+        let low = FactorySettings(trebleDB: -5, trebleHz: 3200)
+        XCTAssertEqual(high.eqCurve(rate: 8000), low.eqCurve(rate: 8000))
+        XCTAssertNotEqual(high.eqCurve(rate: 48_000), low.eqCurve(rate: 48_000))
+    }
+
+    func testBypassRetainsUserTrimsAndWidthButRendersNeutralEQ() async throws {
+        let source = try fixture()
+        let neutral = FactorySettings(width: 0.6)
+        var settings = FactorySettings(bassDB: -5, midDB: 4, trebleDB: 6, width: 0.6,
+                                       bassHz: 200, midHz: 1900, trebleHz: 6000)
+        let enabled = settings.eqCurve(rate: 48_000)
+        settings.eqEnabled = false
+        XCTAssertEqual(settings.eqCurve(rate: 48_000), neutral.eqCurve(rate: 48_000))
+        let baseline = try await prepare(source, settings: neutral)
+        let bypassed = try await prepare(source, settings: settings)
+        defer {
+            baseline.discardPreviews()
+            bypassed.discardPreviews()
+        }
+        XCTAssertEqual(bypassed.settings, settings)
+        let a = try XCTUnwrap(baseline.previews[.preserve])
+        let b = try XCTUnwrap(bypassed.previews[.preserve])
+        XCTAssertEqual(b.sideScale, 0.6, accuracy: 0.0001)
+        XCTAssertLessThan(try gainMatchedResidual(read(a.url), read(b.url)), 0.0001)
+        settings.eqEnabled = true
+        XCTAssertEqual(settings.eqCurve(rate: 48_000), enabled)
+        XCTAssertNotEqual(enabled, neutral.eqCurve(rate: 48_000))
+    }
+
+    func testRenderedEQMatchesTheCurveAtEqualLoudnessIncludingLowSampleRates() async throws {
+        for rate in [48_000, 8_000] {
+            let frequencies: [Double] = [30, 1000, rate == 8000 ? 3600 : 16_000]
+            let source = try monoFixture(rate: rate) { time in
+                frequencies.reduce(0.0) { $0 + 0.1 * sin(2 * .pi * $1 * time) }
+            }
+            let neutral = FactorySettings(targetLUFS: -18, ceiling: -3)
+            let baseline = try await prepare(source, settings: neutral)
+            defer { baseline.discardPreviews() }
+            let dry = try read(XCTUnwrap(baseline.previews[.preserve]).url)
+            XCTAssertEqual(try XCTUnwrap(baseline.previews[.preserve]).loudness, -18, accuracy: 0.1)
+            let reference = try frequencies.map { try toneDB(dry, hz: $0) }
+            let trims: [(Double, Double, Double)] = rate == 8000
+                ? [(3, -4, 6)] : [(6, 0, 0), (0, -6, 0), (0, 0, 6)]
+            for (bass, mid, treble) in trims {
+                let settings = FactorySettings(targetLUFS: -18, ceiling: -3, bassDB: bass,
+                                               midDB: mid, trebleDB: treble, width: 2)
+                let result = try await prepare(source, settings: settings)
+                defer { result.discardPreviews() }
+                let master = try XCTUnwrap(result.previews[.preserve])
+                XCTAssertEqual(master.sideScale, 1)
+                XCTAssertEqual(master.loudness, -18, accuracy: 0.1)
+                XCTAssertTrue(result.previews.values.allSatisfy { $0.truePeak <= -3 })
+                let audio = try read(master.url)
+                XCTAssertEqual(audio.format.channelCount, 1)
+                XCTAssertEqual(audio.format.sampleRate, Double(rate))
+                let curve = settings.eqCurve(rate: rate, count: 1024)
+                guard curve.count == 1024 else { return XCTFail("Missing EQ curve") }
+                let span = log(min(20_000, Double(rate) * 0.49) / 20)
+                let expected = frequencies.map { hz in
+                    curve[Int((log(hz / 20) / span * Double(curve.count - 1)).rounded())]
+                }
+                let change = try frequencies.indices.map { i in
+                    try toneDB(audio, hz: frequencies[i]) - reference[i]
+                }
+                // Subtract the 1 kHz gain to cancel the final normalization.
+                for i in [0, 2] {
+                    XCTAssertEqual(change[i] - change[1], expected[i] - expected[1], accuracy: 0.25)
+                }
+                XCTAssertGreaterThan(max(change[0], change[2]) - change[1], 4.5)
+            }
+        }
+    }
+
+    func testWidthFoldsToMonoOrDoublesTheSideSignalAtEqualLoudness() async throws {
+        let source = try fixture()
+        var widths = [Double]()
+        for width in [0.0, 1, 2] {
+            let settings = FactorySettings(targetLUFS: -18, ceiling: -2, width: width)
+            let result = try await prepare(source, settings: settings)
+            defer { result.discardPreviews() }
+            let preview = try XCTUnwrap(result.previews[.preserve])
+            XCTAssertEqual(preview.sideScale, width, accuracy: 0.0001)
+            XCTAssertEqual(preview.loudness, -18, accuracy: 0.1)
+            XCTAssertTrue(result.previews.values.allSatisfy { $0.truePeak <= -2 })
+            let audio = try read(preview.url)
+            XCTAssertEqual(audio.format.channelCount, 2)
+            let measured = try stereoWidth(audio)
+            if width == 0 {
+                XCTAssertLessThan(measured, -95)
+            } else {
+                widths.append(measured)
+            }
+        }
+        XCTAssertEqual(widths[1] - widths[0], 20 * log10(2.0), accuracy: 0.05)
+    }
+
     func testInvalidSettingsAndSilentAudioAreRejected() async throws {
         let source = try monoFixture { _ in 0 }
         let invalid: [FactorySettings] = [
             .init(intensity: 0.49), .init(intensity: 1.51), .init(intensity: .nan),
             .init(targetLUFS: -18.01), .init(targetLUFS: -7.99), .init(targetLUFS: .infinity),
-            .init(ceiling: -3.01), .init(ceiling: -0.99), .init(ceiling: .nan)
+            .init(ceiling: -3.01), .init(ceiling: -0.99), .init(ceiling: .nan),
+            .init(bassDB: -6.01), .init(bassDB: .nan), .init(midDB: 6.01), .init(midDB: -.infinity),
+            .init(trebleDB: -6.01), .init(trebleDB: .infinity),
+            .init(width: -0.01), .init(width: 2.01), .init(width: .nan),
+            .init(bassHz: 39), .init(bassHz: 301), .init(bassHz: .nan),
+            .init(midHz: 349), .init(midHz: 3001), .init(midHz: .infinity),
+            .init(trebleHz: 3199), .init(trebleHz: 16001), .init(trebleHz: .nan),
+            .init(midDB: .nan, eqEnabled: false), .init(bassDB: 7, eqEnabled: false)
         ]
         for settings in invalid {
             let reason = try XCTUnwrap(settings.validationError)
+            XCTAssertTrue(settings.eqCurve(rate: 48_000).isEmpty)
             do {
                 _ = try await prepare(source, settings: settings)
                 XCTFail("Invalid controls reached rendering")
@@ -303,17 +438,30 @@ final class FactoryMasteringTests: XCTestCase {
         try await FactoryAudition.prepare(source: source, estimatedPCMBytes: 240_000 * 2 * 4, settings: settings) { _ in }
     }
 
-    private func monoFixture(_ sample: (Double) -> Double) throws -> URL {
+    private func monoFixture(rate: Int = 48_000, _ sample: (Double) -> Double) throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
         addTeardownBlock { try? FileManager.default.removeItem(at: url) }
-        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
-        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 96_000))
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: Double(rate), channels: 1))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(rate * 2)))
         buffer.frameLength = buffer.frameCapacity
         let samples = try XCTUnwrap(buffer.floatChannelData)[0]
-        for frame in 0..<Int(buffer.frameLength) { samples[frame] = Float(sample(Double(frame) / 48_000)) }
+        for frame in 0..<Int(buffer.frameLength) { samples[frame] = Float(sample(Double(frame) / Double(rate))) }
         let file = try AVAudioFile(forWriting: url, settings: format.settings)
         try file.write(from: buffer)
         return url
+    }
+
+    // Measure the final second of whole cycles after filter and attack transients settle.
+    private func toneDB(_ audio: AVAudioPCMBuffer, hz: Double) throws -> Double {
+        let samples = try XCTUnwrap(audio.floatChannelData)[0]
+        let rate = audio.format.sampleRate
+        var real = 0.0, imaginary = 0.0
+        for frame in Int(rate)..<Int(audio.frameLength) {
+            let phase = 2 * Double.pi * hz * Double(frame) / rate
+            real += Double(samples[frame]) * cos(phase)
+            imaginary += Double(samples[frame]) * sin(phase)
+        }
+        return 20 * log10(hypot(real, imaginary) * 2 / rate)
     }
 
     private func read(_ url: URL) throws -> AVAudioPCMBuffer {

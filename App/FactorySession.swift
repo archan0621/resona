@@ -5,18 +5,50 @@ struct FactorySettings: Equatable, Sendable {
     var intensity: Double = 1
     var targetLUFS: Double? = nil
     var ceiling: Double = -1
+    var bassDB: Double = 0
+    var midDB: Double = 0
+    var trebleDB: Double = 0
+    var width: Double = 1
+    var bassHz: Double = 100
+    var midHz: Double = 1000
+    var trebleHz: Double = 8000
+    var eqEnabled = true
 
-    fileprivate var engineSettings: ResonaFactorySettings {
+    private var requestedSettings: ResonaFactorySettings {
         var settings = ResonaFactorySettings()
         settings.intensity = intensity
         settings.ceiling = ceiling
         settings.overrideTarget = targetLUFS != nil
         settings.targetLUFS = targetLUFS ?? 0
+        settings.bassDB = bassDB
+        settings.midDB = midDB
+        settings.trebleDB = trebleDB
+        settings.width = width
+        settings.bassHz = bassHz
+        settings.midHz = midHz
+        settings.trebleHz = trebleHz
         return settings
     }
 
+    fileprivate var engineSettings: ResonaFactorySettings {
+        var settings = requestedSettings
+        if !eqEnabled {
+            settings.bassDB = 0
+            settings.midDB = 0
+            settings.trebleDB = 0
+        }
+        return settings
+    }
+
+    /// Combined trim in dB on an inclusive log grid from 20 Hz to min(20 kHz, 0.49 × rate).
+    func eqCurve(rate: Int, count: Int = 128) -> [Double] {
+        guard let rate = Int32(exactly: rate), let count = Int32(exactly: count),
+              eqEnabled || validationError == nil else { return [] }
+        return resonaFactoryEQCurve(engineSettings, rate, count).map { $0 }
+    }
+
     var validationError: String? {
-        let error = String(resonaValidateFactorySettings(engineSettings))
+        let error = String(resonaValidateFactorySettings(requestedSettings))
         return error.isEmpty ? nil : error
     }
 }
