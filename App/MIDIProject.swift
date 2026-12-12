@@ -8,7 +8,7 @@ struct MIDIProject: Codable, Equatable {
     let composition: MIDIComposition
 
     init(_ song: MIDIComposition) {
-        version = song.stems.isEmpty ? 1 : 3
+        version = song.chords.isEmpty ? (song.stems.isEmpty ? 1 : 3) : 4
         composition = song
     }
 
@@ -36,7 +36,8 @@ struct MIDIProject: Codable, Equatable {
     }
 
     fileprivate func validate() throws {
-        guard (composition.stems.isEmpty ? version == 1 : (2...3).contains(version)) else { throw Failure.unsupported }
+        let legacy = composition.stems.isEmpty ? version == 1 : (2...3).contains(version)
+        guard composition.chords.isEmpty ? legacy : version == 4 else { throw Failure.unsupported }
         let song = composition
         guard song.outputEQ?.valid != false, (0...1).contains(song.outputVolume), (4...999).contains(song.bpm), (1...1024).contains(song.bars),
               Set(song.stems.map(\.id) + song.tracks.map(\.id)).count == song.stems.count + song.tracks.count,
@@ -44,6 +45,7 @@ struct MIDIProject: Codable, Equatable {
               song.tracks.indices.contains(song.active), song.tracks.count < 65535,
               Set(song.tracks.map(\.id)).count == song.tracks.count else { throw Failure.invalid }
         let end = song.bars * MIDIComposition.ticksPerBar
+        guard ChordBlock.valid(song.chords, limit: end) else { throw Failure.invalid }
         let audioIDs = song.stems.flatMap { $0.regions.map(\.id) }
         guard Set(audioIDs).count == audioIDs.count else { throw Failure.invalid }
         for track in song.tracks {
@@ -157,10 +159,10 @@ final class MIDIProjectSession: ObservableObject {
 
     func hasChanges(_ song: MIDIComposition) -> Bool {
         if let saved {
-            return saved.outputEQ != song.outputEQ || saved.outputVolume != song.outputVolume || saved.stems != song.stems ||
+            return saved.chords != song.chords || saved.outputEQ != song.outputEQ || saved.outputVolume != song.outputVolume || saved.stems != song.stems ||
                 saved.tracks != song.tracks || saved.bpm != song.bpm || saved.bars != song.bars
         }
-        guard song.stems.isEmpty, song.tracks.count == 1 else { return true }
+        guard song.chords.isEmpty, song.stems.isEmpty, song.tracks.count == 1 else { return true }
         return song.outputEQ != nil || song.outputVolume != 1 || song.bpm != 120 || song.bars != 16 || song.current != MIDITrack(id: song.current.id)
     }
 

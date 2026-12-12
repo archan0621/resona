@@ -288,7 +288,7 @@ struct MIDIEditorView: View {
             arrangementZoom = 0
             arrangementStart = 0
             zoomRecall = nil
-            if composition.stems.isEmpty && composition.tracks.count == 1 && composition.notes.isEmpty {
+            if composition.chords.isEmpty && composition.stems.isEmpty && composition.tracks.count == 1 && composition.notes.isEmpty {
                 composition = imported
                 activate(0)
             } else {

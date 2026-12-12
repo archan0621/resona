@@ -1,6 +1,6 @@
 import Foundation
 
-enum ChordQuality: String, CaseIterable {
+enum ChordQuality: String, CaseIterable, Codable {
     case major = "Major", minor = "Minor", diminished = "Diminished", augmented = "Augmented"
     case sus2 = "Sus2", sus4 = "Sus4", dominant7 = "7", major7 = "Maj7", minor7 = "Min7"
 
@@ -54,7 +54,7 @@ enum ChordQuality: String, CaseIterable {
     }
 }
 
-struct MIDIChord: Equatable, Sendable {
+struct MIDIChord: Equatable, Codable, Sendable {
     let root: Int
     let quality: ChordQuality
     let bass: Int
@@ -89,6 +89,7 @@ struct MIDIChord: Equatable, Sendable {
         let title = roots[root] + quality.symbol
         guard root != bass else { return title }
         let interval = (bass - root + 12) % 12
+        if !quality.intervals.contains(where: { $0 % 12 == interval }) { return title + "/" + roots[bass] }
         let letters = ["C", "D", "E", "F", "G", "A", "B"]
         let naturals = [0, 2, 4, 5, 7, 9, 11]
         let rootLetter = letters.firstIndex { roots[root].hasPrefix($0) } ?? 0

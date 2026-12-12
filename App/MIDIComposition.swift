@@ -79,6 +79,7 @@ struct MIDIComposition: Codable, Equatable, Sendable {
     var bars: Int
     var tracks: [MIDITrack]
     var stems: [AudioStem] = []
+    var chords: [ChordBlock] = []
     var outputVolume: Float = 1
     var outputEQ: ChannelEQ?
     var active = 0
@@ -90,11 +91,13 @@ struct MIDIComposition: Codable, Equatable, Sendable {
     }
 
     init(from decoder: Decoder) throws {
-        enum Keys: CodingKey { case bpm, bars, tracks, active, notes, regionBars, stems, outputVolume, outputEQ }
+        enum Keys: CodingKey { case bpm, bars, tracks, active, notes, regionBars, stems, outputVolume, outputEQ, chords }
         let data = try decoder.container(keyedBy: Keys.self)
         outputEQ = try data.decodeIfPresent(ChannelEQ.self, forKey: .outputEQ)
         outputVolume = try data.decodeIfPresent(Float.self, forKey: .outputVolume) ?? 1
         stems = try data.decodeIfPresent([AudioStem].self, forKey: .stems) ?? []
+        chords = try data.decodeIfPresent([ChordBlock].self, forKey: .chords) ?? []
+        guard ChordBlock.valid(chords, limit: 1024 * Self.ticksPerBar) else { throw MIDIProject.Failure.invalid }
         bpm = try data.decode(Int.self, forKey: .bpm)
         bars = try data.decode(Int.self, forKey: .bars)
         if let saved = try data.decodeIfPresent([MIDITrack].self, forKey: .tracks), !saved.isEmpty {
@@ -893,7 +896,7 @@ final class MIDIWorkspace: ObservableObject {
     }
 
     private func registerChange(from original: MIDIComposition) {
-        guard original.bpm != composition.bpm || original.bars != composition.bars ||
+        guard original.chords != composition.chords || original.bpm != composition.bpm || original.bars != composition.bars ||
                 original.tracks != composition.tracks || original.stems != composition.stems ||
                 original.outputVolume != composition.outputVolume || original.outputEQ != composition.outputEQ else { return }
         undoManager?.registerUndo(withTarget: self) { workspace in

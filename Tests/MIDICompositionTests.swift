@@ -1845,3 +1845,81 @@ extension MIDICompositionTests {
         XCTAssertEqual(try MIDIProject.read(MIDIProject(song).data()).composition, song)
     }
 }
+
+extension MIDICompositionTests {
+    func testChordSymbolsAndVoicingsRoundTrip() throws {
+        for quality in ChordQuality.allCases {
+            for root in 0..<12 {
+                for interval in quality.intervals {
+                    let chord = MIDIChord(root: root, quality: quality, bass: (root + interval) % 12)
+                    XCTAssertEqual(MIDIChord(symbol: chord.name), chord, chord.name)
+                    XCTAssertEqual(chord.pitches[0] % 12, chord.bass)
+                    XCTAssertTrue(MIDIChord.matches(chord.pitches).contains(chord))
+                }
+            }
+        }
+        XCTAssertEqual(MIDIChord(symbol: "Bbmaj7/D")?.name, "B♭maj7/D")
+        XCTAssertEqual(MIDIChord(symbol: "G/b")?.name, "G/B")
+        XCTAssertEqual(MIDIChord(symbol: "D/F#")?.name, "D/F♯")
+        XCTAssertEqual(MIDIChord(symbol: "C/D")?.pitches.first, 38)
+        XCTAssertNil(ChordBlock.progression("C | Dm7 Q", startingAt: 0, length: 480))
+        XCTAssertNil(ChordBlock.progression("C", startingAt: 1024 * 1920 - 1, length: 480))
+    }
+
+    @MainActor
+    func testChordTrackSplitsWritesAndPersistsWithoutChangingNotes() throws {
+        var song = MIDIComposition(bars: 1, notes: [MIDINote(pitch: 60, startTick: 0)])
+        let chords = try XCTUnwrap(ChordBlock.progression("Cmaj7 | Am7 Dm7 G7", startingAt: 0, length: 1920))
+        XCTAssertTrue(song.writeChords(chords))
+        XCTAssertEqual(song.bars, 4)
+        XCTAssertEqual(song.requiredBars(at: 120), 4)
+        XCTAssertTrue(MIDIProjectSession().hasChanges(song))
+        let workspace = MIDIWorkspace(song)
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        workspace.undoManager = undo
+        undo.beginUndoGrouping()
+        let insert = try XCTUnwrap(ChordBlock.progression("F, G/B", startingAt: 480, length: 480))
+        XCTAssertTrue(workspace.composition.writeChords(insert))
+        undo.endUndoGrouping()
+        let edited = workspace.composition
+        XCTAssertEqual(edited.chords.map(\.chord.name), ["Cmaj7", "F", "G/B", "Cmaj7", "Am7", "Dm7", "G7"])
+        XCTAssertEqual(edited.chords.prefix(4).map(\.durationTicks), [480, 480, 480, 480])
+        XCTAssertEqual(edited.notes, song.notes)
+        XCTAssertEqual(try MIDIProject.read(MIDIProject(edited).data()).composition, edited)
+        undo.undo()
+        XCTAssertEqual(workspace.composition, song)
+        undo.redo()
+        XCTAssertEqual(workspace.composition, edited)
+        var bad = edited
+        bad.chords[0].durationTicks = Int.max
+        XCTAssertThrowsError(try MIDIProject(bad).data())
+        bad = edited
+        bad.chords[1].startTick = 0
+        XCTAssertThrowsError(try MIDIProject(bad).data())
+    }
+
+    func testChordTrackAnalyzesRepeatedRegionsAndRendersGapsAndInversions() throws {
+        var song = MIDIComposition(bars: 4)
+        var blocks = try XCTUnwrap(ChordBlock.progression("C/E Dm7 F G7", startingAt: 1920, length: 480))
+        blocks.remove(at: 2)
+        song.current = song.chordInstrument(blocks)
+        let id = try XCTUnwrap(song.current.regions.first?.id)
+        song.current.setLoop(id, until: 5760, limit: 4)
+        let key = RegionKey(track: song.current.id, region: id)
+        let group = try XCTUnwrap(MIDIRegionGroup(song, selection: [key]))
+        let events = song.analyzedChords(group)
+        XCTAssertEqual(events.map(\.startTick), [1920, 2400, 3360, 3840, 4320, 5280])
+        XCTAssertEqual(events.map(\.chord.name), ["C/E", "Dm7", "G7", "C/E", "Dm7", "G7"])
+        let before = song.current
+        XCTAssertTrue(song.writeChords(events))
+        XCTAssertEqual(before, song.current)
+        var excerpt = MIDIComposition(bars: 2)
+        excerpt.current = song.chordInstrument(events, offset: 1920)
+        let imported = try MIDIComposition.readMIDI(excerpt.midiData())
+        XCTAssertEqual(imported.current.chord(at: 0)?.name, "C/E")
+        XCTAssertEqual(imported.current.chord(at: 480)?.name, "Dm7")
+        XCTAssertNil(imported.current.chord(at: 960))
+        XCTAssertEqual(imported.current.chord(at: 3839)?.name, "G7")
+    }
+}
