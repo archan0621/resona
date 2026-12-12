@@ -18,6 +18,13 @@ struct ResonaFactorySettings {
     double ceiling{-1};
     bool overrideTarget{};
     double targetLUFS{};
+    double bassDB{};
+    double midDB{};
+    double trebleDB{};
+    double width{1};
+    double bassHz{100};
+    double midHz{1000};
+    double trebleHz{8000};
 };
 
 struct ResonaFactoryRender {
@@ -35,6 +42,8 @@ ResonaFactorySession* resonaOpenFactorySession(const char* path, ResonaFactoryIn
 void resonaCloseFactorySession(ResonaFactorySession* session);
 ResonaFactoryRender resonaRenderFactory(const ResonaFactorySession* session, int profile, const char* outputPath);
 std::string resonaValidateFactorySettings(ResonaFactorySettings settings);
+// Combined trim gain in dB at logarithmic frequencies from 20 Hz to min(20 kHz, 0.49 * rate).
+std::vector<double> resonaFactoryEQCurve(ResonaFactorySettings settings, int rate, int count);
 ResonaFactoryRender resonaRenderFactoryConfigured(const ResonaFactorySession* session, int profile,
                                                   const char* outputPath, ResonaFactorySettings settings);
 

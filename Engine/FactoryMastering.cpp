@@ -531,7 +531,38 @@ void colorBody(juce::AudioBuffer<float>& audio, int rate, double loudLevel, cons
     }
 }
 
-void shapeStereo(juce::AudioBuffer<float>& audio, int rate, const FactoryPlan& plan)
+// Keep the low shelf accurate even at 192 kHz. Rendering and display share these coefficients.
+using TrimEQ = juce::dsp::IIR::Coefficients<double>;
+
+std::array<TrimEQ::Ptr, 3> trimFilters(const ResonaFactorySettings& settings, int rate)
+{
+    std::array<TrimEQ::Ptr, 3> filters{};
+    const auto gain = [](double value) { return std::pow(10.0, value / 20.0); };
+    if (settings.bassDB != 0)
+        filters[0] = TrimEQ::makeLowShelf(rate, settings.bassHz, 0.7071, gain(settings.bassDB));
+    if (settings.midDB != 0)
+        filters[1] = TrimEQ::makePeakFilter(rate, settings.midHz, 0.8, gain(settings.midDB));
+    if (settings.trebleDB != 0)
+        filters[2] = TrimEQ::makeHighShelf(rate, std::min(settings.trebleHz, rate * 0.39),
+                                           0.7071, gain(settings.trebleDB));
+    return filters;
+}
+
+void applyTrims(juce::AudioBuffer<float>& audio, int rate, const ResonaFactorySettings& settings)
+{
+    for (const auto& shape : trimFilters(settings, rate)) {
+        if (!shape)
+            continue;
+        for (int channel = 0; channel < audio.getNumChannels(); ++channel) {
+            juce::dsp::IIR::Filter<double> filter(shape);
+            auto* samples = audio.getWritePointer(channel);
+            for (int i = 0; i < audio.getNumSamples(); ++i)
+                samples[i] = static_cast<float>(filter.processSample(samples[i]));
+        }
+    }
+}
+
+void shapeStereo(juce::AudioBuffer<float>& audio, int rate, const FactoryPlan& plan, double width)
 {
     if (audio.getNumChannels() != 2)
         return;
@@ -543,7 +574,9 @@ void shapeStereo(juce::AudioBuffer<float>& audio, int rate, const FactoryPlan& p
     const auto air = plan.airSideGain != 0
         ? MasteringEQ::makeHighShelf(rate, static_cast<float>(std::min(2700.0, rate * 0.39)),
                                      0.7071f, amplitude(plan.airSideGain)) : nullptr;
-    if (plan.upperSide == 1 && !bass && !body && !air)
+    // Scale the side separately so a mono setting leaves the preset shelf ratio well-defined.
+    const auto sideScale = plan.upperSide * width;
+    if (sideScale == 1 && !bass && !body && !air)
         return;
     juce::dsp::IIR::Filter<float> bassFilter, bodyFilter, airFilter;
     if (bass) bassFilter.coefficients = bass;
@@ -554,7 +587,7 @@ void shapeStereo(juce::AudioBuffer<float>& audio, int rate, const FactoryPlan& p
     for (int i = 0; i < audio.getNumSamples(); ++i) {
         const float mid = (left[i] + right[i]) * 0.5f;
         // Change only the Side signal so the center signal survives mono summing.
-        float side = (left[i] - right[i]) * static_cast<float>(0.5 * plan.upperSide);
+        float side = (left[i] - right[i]) * static_cast<float>(0.5 * sideScale);
         if (bass) side = bassFilter.processSample(side);
         if (body) side = bodyFilter.processSample(side);
         if (air) side = airFilter.processSample(side);
@@ -641,9 +674,41 @@ std::string resonaValidateFactorySettings(ResonaFactorySettings settings)
         return "Choose an intensity between 50% and 150%.";
     if (!(settings.ceiling >= -3 && settings.ceiling <= -1))
         return "Choose a peak ceiling between −3 and −1 dBTP.";
-    if (settings.overrideTarget && !(settings.targetLUFS >= -18 && settings.targetLUFS <= -8))
+    if (!std::isfinite(settings.targetLUFS)
+        || (settings.overrideTarget && !(settings.targetLUFS >= -18 && settings.targetLUFS <= -8)))
         return "Choose a loudness target between −18 and −8 LUFS.";
+    for (const auto trim : {settings.bassDB, settings.midDB, settings.trebleDB})
+        if (!(trim >= -6 && trim <= 6))
+            return "Choose EQ gains between −6 and +6 dB.";
+    if (!(settings.width >= 0 && settings.width <= 2))
+        return "Choose a stereo width between 0% and 200%.";
+    if (!(settings.bassHz >= 40 && settings.bassHz <= 300))
+        return "Choose a bass frequency between 40 and 300 Hz.";
+    if (!(settings.midHz >= 350 && settings.midHz <= 3000))
+        return "Choose a mid frequency between 350 and 3000 Hz.";
+    if (!(settings.trebleHz >= 3200 && settings.trebleHz <= 16000))
+        return "Choose a treble frequency between 3200 and 16000 Hz.";
     return {};
+}
+
+std::vector<double> resonaFactoryEQCurve(ResonaFactorySettings settings, int rate, int count)
+{
+    if (rate < 8000 || rate > 192000 || count < 2 || count > 1024
+        || !resonaValidateFactorySettings(settings).empty())
+        return {};
+    const auto filters = trimFilters(settings, rate);
+    const auto upper = std::min(20000.0, rate * 0.49);
+    std::vector<double> curve;
+    curve.reserve(static_cast<size_t>(count));
+    for (int i = 0; i < count; ++i) {
+        const auto frequency = 20.0 * std::pow(upper / 20.0, static_cast<double>(i) / (count - 1));
+        double magnitude = 1;
+        for (const auto& filter : filters)
+            if (filter)
+                magnitude *= filter->getMagnitudeForFrequency(frequency, rate);
+        curve.push_back(20 * std::log10(magnitude));
+    }
+    return curve;
 }
 
 ResonaFactoryRender resonaRenderFactoryConfigured(const ResonaFactorySession* session, int profile,
@@ -679,8 +744,9 @@ ResonaFactoryRender resonaRenderFactoryConfigured(const ResonaFactorySession* se
         addPresence(render, rate, plan);
         colorBody(render, rate, stats.loud, plan);
         shapeAttacks(render, rate, stats.loud, plan);
-        shapeStereo(render, rate, plan);
     }
+    shapeStereo(render, rate, plan, settings.width);
+    applyTrims(render, rate, settings);
 
     const auto prepared = measureMasteringLoudness(render, rate);
     if (!std::isfinite(prepared.integrated) || !std::isfinite(prepared.truePeak)) {
@@ -713,7 +779,7 @@ ResonaFactoryRender resonaRenderFactoryConfigured(const ResonaFactorySession* se
         return result;
     }
     result.quietLift = plan.maxLift;
-    result.highSideScale = render.getNumChannels() == 2 ? plan.upperSide * amplitude(plan.airSideGain) : 1;
+    result.highSideScale = render.getNumChannels() == 2 ? plan.upperSide * amplitude(plan.airSideGain) * settings.width : 1;
     result.error = writeMasteringWav(render, rate, outputPath);
     return result;
 }
