@@ -28,6 +28,7 @@
 		A10101010101010101010109 /* MIDIRegion.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1010101010101010101010A /* MIDIRegion.swift */; };
 		A10101010101010101010117 /* MIDIRegionLoop.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010118 /* MIDIRegionLoop.swift */; };
 		A1010101010101010101011B /* AudioStemRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1010101010101010101011C /* AudioStemRow.swift */; };
+		A10101010101010101010133 /* KeySignatureEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010134 /* KeySignatureEditor.swift */; };
 		A10101010101010101010131 /* MIDIKeySignature.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010132 /* MIDIKeySignature.swift */; };
 		A1010101010101010101012F /* QuantizeInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10101010101010101010130 /* QuantizeInspector.swift */; };
 		A1010101010101010101012D /* MIDIQuantization.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1010101010101010101012E /* MIDIQuantization.swift */; };
@@ -125,6 +126,7 @@
 		A1010101010101010101010A /* MIDIRegion.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIRegion.swift; sourceTree = "<group>"; };
 		A10101010101010101010118 /* MIDIRegionLoop.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIRegionLoop.swift; sourceTree = "<group>"; };
 		A1010101010101010101011C /* AudioStemRow.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AudioStemRow.swift; sourceTree = "<group>"; };
+		A10101010101010101010134 /* KeySignatureEditor.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = KeySignatureEditor.swift; sourceTree = "<group>"; };
 		A10101010101010101010132 /* MIDIKeySignature.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIKeySignature.swift; sourceTree = "<group>"; };
 		A10101010101010101010130 /* QuantizeInspector.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = QuantizeInspector.swift; sourceTree = "<group>"; };
 		A1010101010101010101012E /* MIDIQuantization.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MIDIQuantization.swift; sourceTree = "<group>"; };
@@ -197,6 +199,7 @@
 				A1010101010101010101010A /* MIDIRegion.swift */,
 				A10101010101010101010118 /* MIDIRegionLoop.swift */,
 				A1010101010101010101011C /* AudioStemRow.swift */,
+				A10101010101010101010134 /* KeySignatureEditor.swift */,
 				A10101010101010101010132 /* MIDIKeySignature.swift */,
 				A10101010101010101010130 /* QuantizeInspector.swift */,
 				A1010101010101010101012E /* MIDIQuantization.swift */,
@@ -433,6 +436,7 @@
 				A10101010101010101010109 /* MIDIRegion.swift in Sources */,
 				A10101010101010101010117 /* MIDIRegionLoop.swift in Sources */,
 				A1010101010101010101011B /* AudioStemRow.swift in Sources */,
+				A10101010101010101010133 /* KeySignatureEditor.swift in Sources */,
 				A10101010101010101010131 /* MIDIKeySignature.swift in Sources */,
 				A1010101010101010101012F /* QuantizeInspector.swift in Sources */,
 				A1010101010101010101012D /* MIDIQuantization.swift in Sources */,

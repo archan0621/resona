@@ -84,6 +84,7 @@ struct MIDIEditorView: View {
     @State private var rowHeight = 16.0
     @State private var arrangementSnap = ArrangementSnap.smart
     @State private var quantization = QuantizeSettings()
+    @State private var keyAnalysis: KeyAnalysis?
     @State private var snapTicks = MIDIComposition.gridTicks
     @StateObject private var project = MIDIProjectSession()
     @StateObject private var transport = MIDITransport()
@@ -379,6 +380,18 @@ struct MIDIEditorView: View {
         .onChange(of: workspace.restoration) { _, _ in
             if take != nil { stopPlayback() }
             activate(composition.active)
+        }
+        .sheet(item: $keyAnalysis) { analysis in
+            KeySignatureEditor(analysis: analysis) { key, tick in
+                composition.setKey(key, at: tick)
+            } guide: { key in
+                quantization.pitches.root = key.root
+                quantization.pitches.scale = key.minor ? .minor : .major
+                quantization.guide = true
+                showsInspector = true
+                showsMixer = false
+                isFocused = false
+            }
         }
         .alert("Replace overlapping chords?", isPresented: $confirmChords) {
             Button("Cancel", role: .cancel) { chordProposal = [] }
@@ -681,6 +694,25 @@ struct MIDIEditorView: View {
         return ("CHORD", composition.current.chord(at: transport.tick(bpm: composition.bpm))?.name ?? "—")
     }
 
+    private var keyDisplay: some View {
+        let now = min(transport.tick(bpm: composition.bpm), composition.bars * MIDIComposition.ticksPerBar - 1)
+        let key = composition.key(at: now)
+        return Button {
+            keyAnalysis = KeyAnalysis(song: composition, playhead: transport.tick(bpm: composition.bpm),
+                                      notes: selectedNotes, time: selectedTime, regions: selectedRegions)
+        } label: {
+            VStack(spacing: 1) {
+                Text("KEY").font(.system(size: 9, weight: .semibold))
+                Text(key?.shortName ?? "—").font(.system(size: 16, weight: .medium, design: .rounded))
+            }
+            .frame(width: 38).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).foregroundStyle(accent)
+        .disabled(take != nil || rendering)
+        .accessibilityLabel("Key Signature").accessibilityValue(key?.name ?? "Unset")
+        .help("Analyze MIDI, set a key change or choose a piano roll scale")
+    }
+
     private func positionDisplay(compact: Bool) -> some View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 1) {
@@ -708,6 +740,8 @@ struct MIDIEditorView: View {
             .disabled(take != nil || rendering)
             Divider().frame(height: 28)
             Text("4/4").font(.system(.caption, design: .monospaced)).fixedSize()
+            Divider().frame(height: 28)
+            keyDisplay
             if !compact {
                 let display = harmonyDisplay
                 Divider().frame(height: 28)
@@ -1543,6 +1577,8 @@ struct MIDIEditorView: View {
     private func drawArrangementGrid(in context: inout GraphicsContext, size: CGSize,
                                      view: ArrangementViewport, ruler: Bool) {
         let interval = view.labelInterval
+        let splitRuler = ruler && !composition.keyChanges.isEmpty
+        let labelY = splitRuler ? 8.0 : size.height / 2
         for bar in view.visible {
             let x = view.x(Double(bar))
             let labeled = bar.isMultiple(of: interval)
@@ -1553,7 +1589,7 @@ struct MIDIEditorView: View {
             if ruler && labeled {
                 context.draw(Text("\(bar + 1)").font(.system(size: 10, design: .monospaced))
                     .foregroundColor(.white.opacity(0.8)),
-                             at: CGPoint(x: x + 5, y: size.height / 2), anchor: .leading)
+                             at: CGPoint(x: x + 5, y: labelY), anchor: .leading)
             }
             let step = arrangementSnap.step(barWidth: view.barWidth, division: snapTicks)
             if step < MIDIComposition.ticksPerBeat && view.tickWidth(step) >= 6 {
@@ -1573,9 +1609,21 @@ struct MIDIEditorView: View {
                     if ruler && view.barWidth >= 240 {
                         context.draw(Text("\(bar + 1).\(beat + 1)").font(.system(size: 9, design: .monospaced))
                             .foregroundColor(.white.opacity(0.52)),
-                                     at: CGPoint(x: bx + 3, y: size.height / 2), anchor: .leading)
+                                     at: CGPoint(x: bx + 3, y: labelY), anchor: .leading)
                     }
                 }
+            }
+        }
+        if splitRuler {
+            var lastLabel = -Double.infinity
+            for change in composition.keyChanges {
+                let x = view.xForTick(change.tick)
+                guard x >= 0 && x < size.width else { continue }
+                context.fill(Path(CGRect(x: x, y: 15, width: 2, height: size.height - 15)), with: .color(accent))
+                guard x >= lastLabel + 30 else { continue }
+                context.draw(Text(change.key.shortName).font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(accent), at: CGPoint(x: x + 5, y: 22), anchor: .leading)
+                lastLabel = x
             }
         }
     }
