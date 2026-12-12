@@ -10,6 +10,7 @@ struct MIDIEditorView: View {
     private static let arrangementLaneHeight = 76.0
     @State private var lowestPitch = 48
     @State private var highestPitch = 84
+    @State private var cycle: Range<Int>?
     @State private var recordingTrack: MIDITrack?
     @State private var take: MIDITake?
     @State private var importing = false
@@ -155,7 +156,10 @@ struct MIDIEditorView: View {
             }
             transport.synchronize(from: previous, to: value)
         }
-        .onChange(of: composition.bars) { _, _ in selectedBars = nil }
+        .onChange(of: composition.bars) { _, bars in
+            selectedBars = nil
+            if let cycle, cycle.upperBound > bars * MIDIComposition.ticksPerBar { self.cycle = nil }
+        }
         .onExitCommand {
             selectedNotes.removeAll()
             selectedBars = nil
@@ -216,6 +220,14 @@ struct MIDIEditorView: View {
                 .accessibilityLabel(transport.isPlaying ? "Stop" : "Play")
                 .help(transport.isPlaying ? "Stop (Space)" : "Play (Space)")
                 .disabled((!transport.isPlaying && composition.audibleTracks.isEmpty) || rendering)
+                Button(action: toggleCycle) {
+                    Image(systemName: "repeat").font(.body.weight(.semibold))
+                        .foregroundStyle(cycle == nil ? Color.secondary : .yellow)
+                }
+                .disabled(take != nil || rendering)
+                .accessibilityLabel(cycle == nil ? "Cycle Selection" : "Disable Cycle")
+                .keyboardShortcut("l", modifiers: .command)
+                .help("Cycle selected time, bars or region (⌘L)")
                 Button(action: toggleRecord) {
                     Image(systemName: take == nil ? "record.circle" : "stop.circle.fill")
                         .font(.title2)
@@ -536,6 +548,12 @@ struct MIDIEditorView: View {
             context.fill(selection, with: .color(accent.opacity(0.14)))
             context.stroke(selection, with: .color(accent.opacity(0.75)))
         }
+        if let cycle {
+            let x = Double(cycle.lowerBound) / duration * size.width
+            let width = Double(cycle.count) / duration * size.width
+            context.fill(Path(CGRect(x: x, y: 0, width: width, height: max(3, ruler))),
+                         with: .color(.yellow.opacity(0.35)))
+        }
         if transport.isPlaying {
             let progress = transport.position / composition.duration
             context.fill(Path(CGRect(x: progress * size.width, y: 0, width: 1.5, height: size.height)),
@@ -822,6 +840,11 @@ struct MIDIEditorView: View {
         let outside = CGRect(x: regionX, y: 0, width: max(0, gridWidth - regionX), height: gridHeight)
         context.fill(Path(outside), with: .color(.black.opacity(0.22)))
         context.fill(Path(CGRect(x: 0, y: 0, width: regionX, height: 2)), with: .color(accent.opacity(0.65)))
+        if let cycle {
+            let band = CGRect(x: xPosition(for: cycle.lowerBound), y: 0,
+                              width: xPosition(for: cycle.count), height: Self.rulerHeight)
+            context.fill(Path(band), with: .color(.yellow.opacity(0.35)))
+        }
         if let range = selectedRegionRange {
             let x = xPosition(for: range.lowerBound)
             let width = xPosition(for: range.count)
@@ -972,8 +995,21 @@ struct MIDIEditorView: View {
         }
     }
 
+    private func toggleCycle() {
+        if cycle == nil {
+            cycle = selectedRegionRange ?? selectedBarTicks ?? 0..<regionEndTick
+        } else {
+            cycle = nil
+        }
+        if transport.isPlaying { play() }
+    }
+
     private func toggleRecord() {
         if take != nil { stopPlayback(); return }
+        if cycle != nil {
+            transport.stop()
+            cycle = nil
+        }
         activate(composition.active)
         showsLivePiano = true
         if !transport.isPlaying { play() }
@@ -1012,7 +1048,7 @@ struct MIDIEditorView: View {
     private func play() {
         do {
             errorMessage = nil
-            try transport.play(composition)
+            try transport.play(composition, cycle: cycle)
         } catch { errorMessage = error.localizedDescription }
     }
 

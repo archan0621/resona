@@ -29,6 +29,21 @@ struct MIDITrack: Codable, Equatable, Identifiable, Sendable {
     var instrument: String {
         drums ? "Drum Kit" : Self.voices.first { $0.0 == program }?.1 ?? "GM \(Int(program) + 1)"
     }
+    func clipped(to range: Range<Int>, including ids: Set<UUID>? = nil) -> [MIDINote] {
+        let start = range.lowerBound
+        let end = range.upperBound
+        return notes.compactMap { note -> MIDINote? in
+            if let ids, !ids.contains(note.id) { return nil }
+            let noteStart = max(start, note.startTick)
+            let noteEnd = min(end, note.startTick + note.durationTicks)
+            guard noteStart < noteEnd else { return nil }
+            var excerptNote = note
+            excerptNote.startTick = noteStart - start
+            excerptNote.durationTicks = noteEnd - noteStart
+            return excerptNote
+        }
+    }
+
     var minimumBars: Int {
         let end = notes.map { $0.startTick + $0.durationTicks }.max() ?? 0
         return max(1, (end + MIDIComposition.ticksPerBar - 1) / MIDIComposition.ticksPerBar)
@@ -91,16 +106,7 @@ struct MIDIComposition: Codable, Equatable, Sendable {
         let end = min(bars * Self.ticksPerBar, ticks.upperBound)
         guard start < end else { return nil }
 
-        let excerptNotes = notes.compactMap { note -> MIDINote? in
-            if let ids, !ids.contains(note.id) { return nil }
-            let noteStart = max(start, note.startTick)
-            let noteEnd = min(end, note.startTick + note.durationTicks)
-            guard noteStart < noteEnd else { return nil }
-            var excerptNote = note
-            excerptNote.startTick = noteStart - start
-            excerptNote.durationTicks = noteEnd - noteStart
-            return excerptNote
-        }
+        let excerptNotes = current.clipped(to: start..<end, including: ids)
         guard !excerptNotes.isEmpty else { return nil }
         let excerptBars = (end - start + Self.ticksPerBar - 1) / Self.ticksPerBar
         var result = MIDIComposition(bpm: bpm, bars: excerptBars, notes: excerptNotes)
@@ -225,6 +231,8 @@ final class MIDITransport: ObservableObject {
         }
     }
 
+    private var loopStart: TimeInterval = 0
+    private var loopDuration: TimeInterval?
     private var silentStart: TimeInterval?
     private var clock: TimeInterval {
         if let silentStart { return ProcessInfo.processInfo.systemUptime - silentStart }
@@ -235,15 +243,23 @@ final class MIDITransport: ObservableObject {
         Int((max(0, min(duration, clock)) * Double(bpm * MIDIComposition.ticksPerBeat) / 60).rounded())
     }
 
-    func play(_ composition: MIDIComposition) throws {
+    func play(_ composition: MIDIComposition, cycle: Range<Int>? = nil) throws {
         stop()
+        if let cycle {
+            guard cycle.lowerBound >= 0, cycle.upperBound <= composition.bars * MIDIComposition.ticksPerBar,
+                  !cycle.isEmpty else { throw MIDIComposerError.renderingFailed }
+            let seconds = 60 / Double(composition.bpm * MIDIComposition.ticksPerBeat)
+            loopStart = Double(cycle.lowerBound) * seconds
+            loopDuration = Double(cycle.count) * seconds
+            position = loopStart
+        }
         if composition.audibleTracks.isEmpty {
             duration = composition.duration
             silentStart = ProcessInfo.processInfo.systemUptime
             isPlaying = true
             return
         }
-        let (engine, sequencer, instruments) = try Self.makeGraph(composition)
+        let (engine, sequencer, instruments) = try Self.makeGraph(composition, cycle: cycle)
         self.instruments = instruments
         try engine.start()
         sequencer.prepareToPlay()
@@ -256,11 +272,16 @@ final class MIDITransport: ObservableObject {
 
     func update() {
         guard isPlaying else { return }
+        if let loopDuration {
+            position = loopStart + max(0, clock).truncatingRemainder(dividingBy: loopDuration)
+            return
+        }
         position = min(duration, clock)
         if position >= duration { stop() }
     }
 
     func stop() {
+        loopDuration = nil
         silentStart = nil
         sequencer?.stop()
         engine?.stop()
@@ -309,7 +330,8 @@ final class MIDITransport: ObservableObject {
         }
     }
 
-    nonisolated private static func makeGraph(_ composition: MIDIComposition) throws -> (AVAudioEngine, AVAudioSequencer, [UUID: AVAudioUnitSampler]) {
+    nonisolated static func makeGraph(_ composition: MIDIComposition, cycle: Range<Int>? = nil)
+        throws -> (AVAudioEngine, AVAudioSequencer, [UUID: AVAudioUnitSampler]) {
         var instruments: [UUID: AVAudioUnitSampler] = [:]
         let engine = AVAudioEngine()
         let sequencer = AVAudioSequencer(audioEngine: engine)
@@ -320,12 +342,20 @@ final class MIDITransport: ObservableObject {
             instruments[part.id] = sampler
             let track = sequencer.createAndAppendTrack()
             track.destinationAudioUnit = sampler
-            for note in part.notes {
+            let events = cycle.map { part.clipped(to: $0) } ?? part.notes
+            for note in events {
                 let event = AVMIDINoteEvent(channel: 0, key: UInt32(note.pitch), velocity: UInt32(note.velocity),
                                             duration: Double(note.durationTicks) / ppq)
                 track.addEvent(event, at: Double(note.startTick) / ppq)
             }
-            track.lengthInBeats = Double(composition.bars * 4)
+            if let cycle {
+                track.lengthInBeats = Double(cycle.count) / ppq
+                track.loopRange = AVMakeBeatRange(0, track.lengthInBeats)
+                track.numberOfLoops = AVMusicTrackLoopCount.forever.rawValue
+                track.isLoopingEnabled = true
+            } else {
+                track.lengthInBeats = Double(composition.bars * 4)
+            }
         }
         mix(composition, instruments: instruments)
         return (engine, sequencer, instruments)

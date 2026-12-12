@@ -253,3 +253,68 @@ extension MIDICompositionTests {
         XCTAssertTrue(song.notes.isEmpty)
     }
 }
+
+extension MIDICompositionTests {
+    @MainActor
+    func testCycleUsesClippedEventsAndWrapsBothTracks() throws {
+        var song = MIDIComposition(bpm: 120, bars: 2, notes: [
+            MIDINote(pitch: 60, startTick: 200, durationTicks: 400),
+            MIDINote(pitch: 70, startTick: 960)
+        ])
+        song.tracks.append(MIDITrack(notes: [MIDINote(pitch: 64, startTick: 720, durationTicks: 480)]))
+        let range = 480..<960
+        let (engine, sequence, _) = try MIDITransport.makeGraph(song, cycle: range)
+        defer { engine.stop() }
+        XCTAssertEqual(sequence.tracks.count, 2)
+        var pitches = [UInt32]()
+        var starts = [Double]()
+        var lengths = [Double]()
+        for track in sequence.tracks {
+            XCTAssertTrue(track.isLoopingEnabled)
+            XCTAssertEqual(track.loopRange.length, 1, accuracy: 0.001)
+            track.enumerateEvents(in: AVMakeBeatRange(0, 1)) { event, beat, _ in
+                guard let note = event as? AVMIDINoteEvent else { return }
+                pitches.append(note.key)
+                starts.append(beat.pointee)
+                lengths.append(note.duration)
+            }
+        }
+        XCTAssertEqual(pitches, [60, 64])
+        XCTAssertEqual(starts, [0, 0.5])
+        XCTAssertEqual(lengths, [0.25, 0.5])
+    }
+}
+
+extension MIDICompositionTests {
+    func testCycleRendersRepeatedAttacksAndExcludesOutsideNotes() throws {
+        let song = MIDIComposition(bpm: 120, bars: 2, notes: [
+            MIDINote(pitch: 60, startTick: 960, durationTicks: 60),
+            MIDINote(pitch: 90, startTick: 1920, durationTicks: 960)
+        ])
+        let (engine, sequence, _) = try MIDITransport.makeGraph(song, cycle: 960..<1920)
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2))
+        try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 1024)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1024))
+        try engine.start()
+        defer { sequence.stop(); engine.stop() }
+        sequence.prepareToPlay()
+        try sequence.start()
+        var peaks = Array(repeating: Float(0), count: 12)
+        for _ in 0..<150 {
+            guard engine.manualRenderingSampleTime < 132300 else { break }
+            let first = Int(engine.manualRenderingSampleTime)
+            let status = try engine.renderOffline(1024, to: buffer)
+            if status == .cannotDoInCurrentContext { continue }
+            XCTAssertEqual(status, .success)
+            let samples = try XCTUnwrap(buffer.floatChannelData)[0]
+            for frame in 0..<Int(buffer.frameLength) where first + frame < 132300 {
+                let window = (first + frame) / 11025
+                peaks[window] = max(peaks[window], abs(samples[frame]))
+            }
+        }
+        for attack in [0, 4, 8] {
+            XCTAssertGreaterThan(peaks[attack], 0.001, "Peaks: \(peaks)")
+            XCTAssertLessThan(peaks[attack + 3], peaks[attack] * 0.1)
+        }
+    }
+}
