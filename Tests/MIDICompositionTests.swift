@@ -5,6 +5,87 @@ import XCTest
 @testable import Resona
 
 final class MIDICompositionTests: XCTestCase {
+    func testTempoAndKeyExportSharesOneDeltaClockAndStopsAtCut() throws {
+        var song = MIDIComposition(bars: 1, notes: [.init(pitch: 60, startTick: 0)])
+        song.tempoEvents = [.init(tick: 0, microseconds: 500_001), .init(tick: 360, bpm: 60),
+                            .init(tick: 720, bpm: 120), .init(tick: 960, bpm: 75)]
+        song.setKey(.init(fifths: 2, minor: false), at: 120)
+        song.setKey(.init(fifths: -3, minor: true), at: 360)
+        song.setKey(.init(fifths: 0, minor: false), at: 480)
+        song.setKey(.init(fifths: 4, minor: true), at: 960)
+        let data = song.midiData(endTick: 960)
+        // Compare raw conductor events independently of the metadata reader.
+        let conductor = Data([
+            0, 0xff, 0x51, 3, 7, 0xa1, 0x21,
+            0, 0xff, 0x58, 4, 4, 2, 24, 8,
+            120, 0xff, 0x59, 2, 2, 0,
+            0x81, 0x70, 0xff, 0x51, 3, 0x0f, 0x42, 0x40,
+            0, 0xff, 0x59, 2, 0xfd, 1,
+            120, 0xff, 0x59, 2, 0, 0,
+            0x81, 0x70, 0xff, 0x51, 3, 7, 0xa1, 0x20,
+            0, 0xff, 0x2f, 0
+        ])
+        XCTAssertEqual(data.dropFirst(22).prefix(conductor.count), conductor)
+        let imported = try MIDIComposition.readMIDI(data)
+        XCTAssertEqual(imported.tempoEvents, Array(song.tempoEvents.dropLast()))
+        XCTAssertEqual(imported.keyChanges, Array(song.keyChanges.dropLast()))
+    }
+
+    func testTempoAndKeyChaseAcrossTimeNoteAndRegionExports() throws {
+        let note = MIDINote(pitch: 64, startTick: 360, durationTicks: 720)
+        let block = MIDIRegion(startTick: 360, durationTicks: 720)
+        var song = MIDIComposition(bpm: 90, bars: 1, notes: [note], meter: MIDIMeter(7, 8))
+        song.current.regionLayout = [block]
+        song.tempoEvents = [.init(tick: 240, microseconds: 500_001), .init(tick: 600, bpm: 75),
+                            .init(tick: 1080, bpm: 180)]
+        let minor = MIDIKeySignature(fifths: -1, minor: true)
+        let major = MIDIKeySignature(fifths: 3, minor: false)
+        song.setKey(minor, at: 120)
+        song.setKey(major, at: 720)
+        song.setKey(minor, at: 1080)
+        let notes = try XCTUnwrap(RollNotes(song, ids: [note.id]))
+        let key = RegionKey(track: song.current.id, region: block.id)
+        let group = try XCTUnwrap(MIDIRegionGroup(song, selection: [key]))
+        for selection in [song.excerpt(in: block.ticks), notes.excerpt(in: song), group.excerpt(in: song)] {
+            let excerpt = try XCTUnwrap(selection)
+            let imported = try MIDIComposition.readMIDI(excerpt.midiData(endTick: block.durationTicks))
+            for result in [excerpt, imported] {
+                XCTAssertEqual(result.meter, song.meter)
+                XCTAssertEqual(result.bpm, 120)
+                XCTAssertEqual(result.tempoEvents, [.init(tick: 0, microseconds: 500_001), .init(tick: 240, bpm: 75)])
+                XCTAssertEqual(result.keyChanges, [.init(tick: 0, key: minor), .init(tick: 360, key: major)])
+                XCTAssertEqual(result.notes.first?.startTick, 0)
+                XCTAssertEqual(result.notes.first?.durationTicks, 720)
+                XCTAssertEqual(result.tempoMap.seconds(at: 720),
+                               song.tempoMap.seconds(at: 1080) - song.tempoMap.seconds(at: 360), accuracy: 1e-12)
+            }
+        }
+    }
+
+    @MainActor
+    func testTempoOnlyEditsUndoAndChangingOpeningBPMPreservesLaterEvents() throws {
+        let workspace = MIDIWorkspace(MIDIComposition())
+        let manager = UndoManager()
+        manager.groupsByEvent = false
+        workspace.undoManager = manager
+        let changes: [MIDITempoPoint] = [.init(tick: 0, microseconds: 500_001), .init(tick: 480, bpm: 80)]
+        manager.beginUndoGrouping()
+        workspace.composition.tempoEvents = changes
+        manager.endUndoGrouping()
+        XCTAssertTrue(MIDIProjectSession().hasChanges(workspace.composition))
+        manager.undo()
+        XCTAssertTrue(workspace.composition.tempoEvents.isEmpty)
+        manager.redo()
+        XCTAssertEqual(workspace.composition.tempoEvents, changes)
+        var edited = workspace.composition
+        edited.bpm = 120
+        XCTAssertEqual(edited.tempoEvents, changes)
+        edited.bpm = 90
+        XCTAssertEqual(edited.tempoEvents, [changes[1]])
+        XCTAssertEqual(edited.tempoMap.microseconds(at: 0), 666_667)
+        XCTAssertEqual(try MIDIProject.read(MIDIProject(edited).data()).composition, edited)
+    }
+
     func testTempoMapConvertsAcrossChangesAndNegativeCountIn() {
         let map = MIDITempoMap(bpm: 120, events: [
             .init(tick: 480, bpm: 60), .init(tick: 960, microseconds: 333_337)
@@ -89,6 +170,8 @@ final class MIDICompositionTests: XCTestCase {
         for points in invalid {
             song.tempoEvents = points
             XCTAssertThrowsError(try MIDIProject(song).data())
+            let malformed = try JSONEncoder().encode(song)
+            XCTAssertThrowsError(try JSONDecoder().decode(MIDIComposition.self, from: malformed))
         }
     }
 
