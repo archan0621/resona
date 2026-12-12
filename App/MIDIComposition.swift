@@ -1047,7 +1047,7 @@ struct MIDITake {
         }
     }
 
-    enum Event {
+    enum Event: Equatable, Sendable {
         case press(Int, Int), lift(Int), pedal(Bool)
     }
 

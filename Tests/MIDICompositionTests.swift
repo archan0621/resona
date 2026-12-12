@@ -1,9 +1,80 @@
+import CoreMIDI
 import AVFoundation
 import SwiftUI
 import XCTest
 @testable import Resona
 
 final class MIDICompositionTests: XCTestCase {
+    func testMIDIInputSharedKeysAndPedals() {
+        var keys = MIDIHeldKeys()
+        let usb = MIDIHeldKeys.Origin(source: 1, channel: 2)
+        let other = MIDIHeldKeys.Origin(source: 1, channel: 3)
+        XCTAssertEqual(keys.route(.note(60, 80), from: usb), [.press(60, 80)])
+        XCTAssertEqual(keys.route(.note(60, 91), from: .local), [.press(60, 91)])
+        XCTAssertEqual(keys.route(.note(60, 0), from: usb), [])
+        XCTAssertEqual(keys.route(.pedal(true), from: usb), [.pedal(true)])
+        XCTAssertEqual(keys.route(.pedal(true), from: other), [])
+        XCTAssertEqual(keys.route(.reset, from: usb), [])
+        XCTAssertEqual(keys.release(source: 1), [.pedal(false)])
+        XCTAssertEqual(keys.release(), [.lift(60)])
+        XCTAssertEqual(keys.release(), [])
+    }
+
+    @MainActor
+    func testMIDIInputVirtualSource() async throws {
+        let suite = "MIDIInputTests-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var client = MIDIClientRef()
+        var endpoint = MIDIEndpointRef()
+        XCTAssertEqual(MIDIClientCreateWithBlock(suite as CFString, &client, nil), noErr)
+        defer { MIDIClientDispose(client) }
+        let input = MIDIInput(defaults: defaults)
+        input.start()
+        defer { input.stop() }
+        XCTAssertNil(input.error)
+        XCTAssertEqual(MIDISourceCreateWithProtocol(client, suite as CFString, ._1_0, &endpoint), noErr)
+        let id = endpoint
+        for _ in 0..<100 where !input.connected.contains(id) { try await Task.sleep(for: .milliseconds(20)) }
+        let source = try XCTUnwrap(input.sources.first { $0.id == id })
+        XCTAssertTrue(input.connected.contains(id))
+        input.enable(source, false)
+        XCTAssertFalse(input.connected.contains(id))
+        input.stop()
+        let restored = MIDIInput(defaults: defaults)
+        restored.start()
+        defer { restored.stop() }
+        XCTAssertFalse(restored.connected.contains(id))
+        restored.enable(source, true)
+        XCTAssertTrue(restored.connected.contains(id))
+        var keys = MIDIHeldKeys()
+        var events = [MIDITake.Event]()
+        let subscription = restored.events.sink { event in
+            switch event {
+            case .message(let origin, let action) where origin.source == id:
+                XCTAssertEqual(origin.channel, 3)
+                events += keys.route(action, from: origin)
+            case .disconnect(id):
+                events += keys.release(source: id)
+            default: break
+            }
+        }
+        defer { subscription.cancel() }
+        var list = MIDIEventList()
+        let words = [MIDI1UPNoteOn(0, 3, 60, 87), MIDI1UPControlChange(0, 3, 64, 127),
+                     MIDI1UPNoteOn(0, 3, 60, 0), MIDI1UPControlChange(0, 3, 64, 0),
+                     MIDI1UPNoteOn(0, 3, 67, 110)]
+        let packet = MIDIEventListInit(&list, ._1_0)
+        XCTAssertNotNil(MIDIEventListAdd(&list, MemoryLayout<MIDIEventList>.size, packet, 0, words.count, words))
+        XCTAssertEqual(MIDIReceivedEventList(id, &list), noErr)
+        for _ in 0..<100 where events.count < 5 { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(events, [.press(60, 87), .pedal(true), .lift(60), .pedal(false), .press(67, 110)])
+        XCTAssertEqual(MIDIEndpointDispose(id), noErr)
+        for _ in 0..<100 where restored.connected.contains(id) { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertFalse(restored.connected.contains(id))
+        XCTAssertEqual(events.last, .lift(67))
+    }
+
     func testStoppedFlashbackTimingPedalAndPhraseTimeout() throws {
         var buffer = MIDIFlashback()
         func send(_ event: MIDITake.Event, _ time: Double) {
