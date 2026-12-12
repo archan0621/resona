@@ -2,6 +2,89 @@ import XCTest
 @testable import Resona
 
 final class MIDITimeTransformTests: XCTestCase {
+    func testTempoOperationAveragePreservesElapsedTimeAndFractionalOpening() {
+        var song = MIDIComposition(bpm: 120, bars: 1)
+        song.tempoEvents = [.init(tick: 480, bpm: 90), .init(tick: 1440, bpm: 135)]
+        let before = song.duration
+        XCTAssertTrue(song.applyTempo(.average, in: 0..<960))
+        // Half a second plus two thirds over two quarters, rounded to the nearest microsecond.
+        XCTAssertEqual(song.bpm, 103)
+        XCTAssertEqual(song.tempoEvents, [.init(tick: 0, microseconds: 583333),
+                                         .init(tick: 960, bpm: 90), .init(tick: 1440, bpm: 135)])
+        XCTAssertEqual(song.duration, before, accuracy: 0.000001)
+        XCTAssertTrue(song.applyTempo(.constant(100), in: 0..<song.endTick))
+        XCTAssertEqual(song.bpm, 100)
+        XCTAssertTrue(song.tempoEvents.isEmpty)
+    }
+
+    func testTempoConstantPreservesPartialRampsOutsideSelectionAndUnrelatedHandles() throws {
+        let curve = MIDITempoCurve(bend: 0.75, division: 32)
+        var song = MIDIComposition(bpm: 90, bars: 2)
+        song.tempoEvents = [
+            .init(tick: 960, bpm: 150, curve: curve), .init(tick: 1920, bpm: 120),
+            .init(tick: 2880, bpm: 80, curve: curve), .init(tick: 3600, bpm: 110, curve: curve)
+        ]
+        let before = song
+        let selection = 403..<2255
+        XCTAssertTrue(song.applyTempo(.constant(100), in: selection))
+        for tick in 0..<song.endTick {
+            let expected = selection.contains(tick) ? 600000 : before.tempoMap.microseconds(at: tick)
+            XCTAssertEqual(song.tempoMap.microseconds(at: tick), expected, "Tick \(tick)")
+        }
+        XCTAssertEqual(song.tempoEvents.last, before.tempoEvents.last)
+        XCTAssertEqual(try MIDIProject.read(MIDIProject(song).data()).composition, song)
+    }
+
+    func testTempoRampReturnsToOriginalOrContinuesUntilNextPoint() {
+        let curve = MIDITempoCurve(bend: -0.5, division: 64)
+        var source = MIDIComposition(bpm: 120, bars: 1)
+        source.tempoEvents = [.init(tick: 720, bpm: 105), .init(tick: 960, bpm: 110),
+                              .init(tick: 1440, bpm: 130, curve: curve)]
+        for continuing in [true, false] {
+            var song = source
+            let operation = MIDITempoOperation.ramp(start: 80, end: 160, curve: curve, continueTempo: continuing)
+            XCTAssertTrue(song.applyTempo(operation, in: 480..<960))
+            XCTAssertEqual(song.tempoMap.bpm(at: 479), 120)
+            XCTAssertEqual(song.tempoMap.bpm(at: 480), 80)
+            XCTAssertEqual(song.tempoEvents[1], .init(tick: continuing ? 960 : 959, bpm: 160, curve: curve))
+            XCTAssertEqual(song.tempoMap.bpm(at: 960), continuing ? 160 : 110)
+            XCTAssertEqual(song.tempoMap.bpm(at: 1439), continuing ? 160 : source.tempoMap.bpm(at: 1439))
+            XCTAssertEqual(song.tempoMap.bpm(at: 1440), 130)
+            XCTAssertTrue(song.applyTempo(operation, in: 0..<1920))
+            XCTAssertEqual(song.tempoEvents, [.init(tick: 1919, bpm: 160, curve: curve)])
+        }
+    }
+
+    func testTempoScalePreservesInternalCurveAndRejectsInvalidOutputAtomically() {
+        let curve = MIDITempoCurve(bend: 0.5, division: 16)
+        var song = MIDIComposition(bpm: 80, bars: 1)
+        song.tempoEvents = [.init(tick: 960, bpm: 120, curve: curve), .init(tick: 1440, bpm: 150)]
+        XCTAssertTrue(song.applyTempo(.scale(percent: 125), in: 0..<1200))
+        XCTAssertEqual(song.bpm, 100)
+        XCTAssertEqual(song.tempoEvents, [.init(tick: 960, bpm: 150, curve: curve),
+                                         .init(tick: 1200, bpm: 120), .init(tick: 1440, bpm: 150)])
+        let before = song
+        XCTAssertTrue(song.applyTempo(.scale(percent: 100), in: 20..<1000))
+        XCTAssertFalse(song.applyTempo(.scale(percent: 0), in: 20..<1000))
+        XCTAssertFalse(song.applyTempo(.scale(percent: 800), in: 0..<1200))
+        XCTAssertFalse(song.applyTempo(.average, in: 30..<30))
+        XCTAssertFalse(song.applyTempo(.constant(120), in: -1..<240))
+        XCTAssertFalse(song.applyTempo(.constant(120), in: 0..<1921))
+        XCTAssertFalse(song.applyTempo(.ramp(start: 100, end: 150, curve: curve, continueTempo: false), in: 2..<3))
+        XCTAssertEqual(song, before)
+    }
+
+    func testTempoOperationCannotExtendAudioBeyondLastBar() {
+        var song = MIDIComposition(bpm: 120, bars: 1024)
+        let start = song.endTick - 1920
+        let region = AudioRegion(startTick: start, firstFrame: 0, endFrame: 96000)
+        song.stems = [AudioStem(name: "Guide", bookmark: Data([1]), scoped: false, rate: 48000,
+                                frames: 96000, peaks: Data([0]), regions: [region])]
+        let original = song
+        XCTAssertFalse(song.applyTempo(.constant(240), in: start..<song.endTick))
+        XCTAssertEqual(song, original)
+    }
+
     func testSharedAnchorScalesPositionsLengthsAndMIDIExport() throws {
         let a = MIDINote(pitch: 60, startTick: 120, durationTicks: 240, velocity: 42)
         let b = MIDINote(pitch: 60, startTick: 360, durationTicks: 120, velocity: 99)
