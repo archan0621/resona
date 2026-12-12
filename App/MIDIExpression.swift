@@ -53,17 +53,21 @@ struct MIDIExpression: Equatable, Sendable {
 struct MIDIExpressionControls: View {
     @Binding var expression: MIDIExpression
     private var bend: Int { expression.bend }
+    private let blue = Color(red: 0.49, green: 0.78, blue: 1)
+    private let lilac = Color(red: 0.83, green: 0.72, blue: 1)
+    private let violet = Color(red: 0.35, green: 0.22, blue: 0.61)
+    private let indigo = Color(red: 0.15, green: 0.06, blue: 0.28)
 
     var body: some View {
         HStack(spacing: 12) {
             VStack(spacing: 3) {
-                heading("Pitch Bend", value: bend > 0 ? "+\(bend)" : "\(bend)")
+                heading("Pitch Bend", tint: blue, value: bend > 0 ? "+\(bend)" : "\(bend)")
                 bendStrip
             }
             .frame(width: 145)
             Divider().frame(height: 32)
             VStack(spacing: 3) {
-                heading("Modulation", value: expression.modulation == 0 ? "Off" : "\(expression.modulation)")
+                heading("Modulation", tint: lilac, value: expression.modulation == 0 ? "Off" : "\(expression.modulation)")
                 modulationStrip
             }
         }
@@ -72,11 +76,11 @@ struct MIDIExpressionControls: View {
         .onDisappear { expression.dragBend(nil) }
     }
 
-    private func heading(_ title: String, value: String) -> some View {
+    private func heading(_ title: String, tint: Color, value: String) -> some View {
         HStack {
             Text(title).foregroundStyle(.secondary)
             Spacer()
-            Text(value).monospacedDigit().foregroundStyle(.cyan)
+            Text(value).monospacedDigit().foregroundStyle(tint)
         }
         .font(.system(size: 10, weight: .semibold))
         .accessibilityElement(children: .ignore)
@@ -89,23 +93,14 @@ struct MIDIExpressionControls: View {
             let width = geometry.size.width
             let displacement = CGFloat(bend) / 8192 * (width / 2 - 2)
             ZStack {
-                RoundedRectangle(cornerRadius: 5).fill(.black.opacity(0.32))
-                Rectangle().fill(.cyan.opacity(0.30))
-                    .frame(width: abs(displacement)).offset(x: displacement / 2)
-                Capsule().fill(bend == 0 ? Color.secondary : .cyan)
-                    .frame(width: 3, height: 18).offset(x: displacement)
-                HStack(spacing: 5) {
-                    Text("1")
-                    Image(systemName: "arrow.down")
-                    Spacer()
-                    Image(systemName: "arrow.up")
-                    Text("2")
+                HStack(spacing: 3) {
+                    bendKey("1", direction: "arrow.down", active: bend < 0)
+                    bendKey("2", direction: "arrow.up", active: bend > 0)
                 }
-                .padding(.horizontal, 10)
-                .font(.caption.bold())
+                Capsule().fill(.white)
+                    .frame(width: max(2, abs(displacement)), height: 2)
+                    .offset(x: displacement / 2, y: 8)
             }
-            .clipShape(RoundedRectangle(cornerRadius: 5))
-            .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(.white.opacity(0.14)) }
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { value in
@@ -124,6 +119,26 @@ struct MIDIExpressionControls: View {
         .accessibilityAction(named: "Center") { expression.bend = 0 }
     }
 
+    private func bendKey(_ key: String, direction: String, active: Bool) -> some View {
+        HStack(spacing: 6) {
+            Text(key)
+            Image(systemName: direction)
+        }
+        .font(.caption.bold())
+        .foregroundStyle(active ? Color(red: 0.02, green: 0.12, blue: 0.26) : .white)
+        .frame(maxWidth: .infinity).frame(height: 23)
+        .background(keycap(active ? blue : Color(red: 0.10, green: 0.34, blue: 0.63), active: active))
+    }
+
+    private func keycap(_ color: Color, active: Bool) -> some View {
+        RoundedRectangle(cornerRadius: 5, style: .continuous)
+            .fill(color.gradient)
+            .overlay {
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .strokeBorder(.white.opacity(active ? 0.75 : 0.2), lineWidth: active ? 1 : 0.5)
+            }
+    }
+
     private var modulationStrip: some View {
         HStack(spacing: 3) {
             ForEach(MIDIExpression.amounts.indices, id: \.self) { index in
@@ -135,16 +150,16 @@ struct MIDIExpressionControls: View {
                     HStack(spacing: 5) {
                         Text("\(index + 3)").font(.caption.bold())
                         if index == 0 {
-                            Text("Off").font(.system(size: 9))
+                            Text("Off").font(.system(size: 9, weight: .semibold))
                         } else {
                             Capsule()
-                                .fill(selected ? Color.black.opacity(0.7) : .secondary)
+                                .fill(selected ? indigo : lilac)
                                 .frame(width: 5, height: CGFloat(3 + 2 * index))
                         }
                     }
-                    .foregroundStyle(selected ? Color.black : .primary)
+                    .foregroundStyle(selected ? indigo : .white)
                     .frame(maxWidth: .infinity).frame(height: 23)
-                    .background(selected ? Color.cyan : Color.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 5))
+                    .background(keycap(selected ? lilac : violet, active: selected))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
