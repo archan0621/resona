@@ -109,10 +109,12 @@ struct MIDIVelocityLane: View {
                 let y = padding + height * (1 - fraction)
                 let highlighted = selected.contains(note.id)
                 let alpha = onlySelected && !highlighted ? 0.18 : 1.0
-                let stem = (scope == .track ? Self.color(note.velocity) : tint).opacity(alpha)
+                let muted = song.tracks[layer.index].isSilenced(note)
+                let velocityColor = muted ? Color.gray : Self.color(note.velocity)
+                let stem = (scope == .track || muted ? velocityColor : tint).opacity(alpha)
                 context.fill(Path(CGRect(x: x - 1, y: y, width: 3, height: fraction * height)), with: .color(stem))
                 let handle = Path(ellipseIn: CGRect(x: x - 3.5, y: y - 3.5, width: 7, height: 7))
-                context.fill(handle, with: .color(Self.color(note.velocity).opacity(alpha)))
+                context.fill(handle, with: .color(velocityColor.opacity(alpha)))
                 context.stroke(handle, with: .color(highlighted ? .white : stem), lineWidth: highlighted ? 1.5 : 1)
             }
         }
@@ -196,7 +198,7 @@ struct MIDIControllerLane: View {
     private let inset = 7.0
 
     var body: some View {
-        let points = song.current.playbackControls.filter { $0.kind == kind }
+        let points = song.current.expandedControls.filter { $0.kind == kind }
         let live = recording.filter { $0.kind == kind }
         let current = points.last { Double($0.tick) * scale <= playhead }?.value ?? 0
         HStack(spacing: 0) {

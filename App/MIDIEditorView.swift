@@ -75,7 +75,7 @@ struct MIDIEditorView: View {
     @State private var togglingNote = false
     @State private var selectionBox: CGRect?
     @State private var transform: TransformInput?
-    @State private var eraser: MIDIEraser?
+    @State private var noteStroke: MIDINoteStroke?
     @State private var cutPreview: NoteCut?
     @State private var brush: MIDIBrush?
     @State private var brushPattern: MIDIBrushPattern?
@@ -138,6 +138,56 @@ struct MIDIEditorView: View {
 
     private var regionTicks: Range<Int> {
         focusedRegion?.ticks ?? 0..<(composition.bars * MIDIComposition.ticksPerBar)
+    }
+
+    private var canExportNotes: Bool {
+        !selectedNotes.isEmpty && rollLayers.contains { layer in
+            layer.notes.contains { selectedNotes.contains($0.id) && !composition.tracks[layer.index].isSilenced($0) }
+        }
+    }
+
+    private var muteSummary: (count: Int, allMuted: Bool) {
+        if regionSelected {
+            var count = 0
+            var muted = true
+            for part in composition.tracks where selectedRegions.contains(where: { $0.track == part.id }) {
+                for region in part.regions where selectedRegions.contains(RegionKey(track: part.id, region: region.id)) {
+                    count += 1
+                    muted = muted && region.isMuted
+                }
+            }
+            return (count, count > 0 && muted)
+        }
+        if let selectedTime { return composition.current.muteRangeSummary(selectedTime) }
+        guard !selectedNotes.isEmpty else { return (0, false) }
+        let notes = rollEvents.filter { selectedNotes.contains($0.id) }
+        return (notes.count, !notes.isEmpty && notes.allSatisfy(\.isMuted))
+    }
+
+    private var selectionMuted: Bool { muteSummary.allMuted }
+    private var canMute: Bool {
+        take == nil && !rendering && audioSelection == nil && chordSelection == nil &&
+            noteStroke == nil && drag == nil && brush == nil && placement == nil &&
+            resizingRegionFrom == nil && !editingVelocity && muteSummary.count > 0
+    }
+
+    private func muteSelection(_ muted: Bool) {
+        guard canMute else { return }
+        preview.stop()
+        if regionSelected {
+            composition.setRegionsMuted(selectedRegions, muted: muted)
+        } else if let selectedTime {
+            composition.current.setRangeMuted(selectedTime, muted: muted)
+        } else {
+            composition.setNotesMuted(selectedNotes, muted: muted, across: layered)
+        }
+    }
+
+    private var muteCommand: some View {
+        let title = regionSelected ? "Regions" : "Notes"
+        return Button((selectionMuted ? "Unmute " : "Mute ") + title + "    ⌃M") {
+            muteSelection(!selectionMuted)
+        }.disabled(!canMute)
     }
 
     private func exportSelectedNotes() {
@@ -463,7 +513,7 @@ struct MIDIEditorView: View {
             catch { errorMessage = error.localizedDescription }
         }
         .onChange(of: composition) { previous, value in
-            if eraser == nil && brush == nil && drag == nil && resizingRegionFrom == nil && !editingVelocity && !editingStem && !editingTempo && !editingMixer { checkpoint() }
+            if noteStroke == nil && brush == nil && drag == nil && resizingRegionFrom == nil && !editingVelocity && !editingStem && !editingTempo && !editingMixer { checkpoint() }
             preview.player.apply(value.monitorMix)
             do { try transport.synchronize(from: previous, to: value) }
             catch { errorMessage = error.localizedDescription }
@@ -587,9 +637,9 @@ struct MIDIEditorView: View {
                 Spacer(minLength: 0)
                 Menu {
                     Button("MIDI File…") { exportMIDI(composition, filename: "Resona MIDI") }
-                        .disabled(composition.tracks.allSatisfy { $0.notes.isEmpty && $0.controls.isEmpty })
+                        .disabled(!composition.tracks.contains(where: \.hasExportableMIDI))
                     if !selectedNotes.isEmpty {
-                        Button("Selected Notes as MIDI…", action: exportSelectedNotes)
+                        Button("Selected Notes as MIDI…", action: exportSelectedNotes).disabled(!canExportNotes)
                     }
                     Button("Audio WAV…", action: exportWAV)
                         .disabled(!composition.hasAudibleContent)
@@ -600,9 +650,7 @@ struct MIDIEditorView: View {
                 .help("Export MIDI or WAV")
                 .menuIndicator(.hidden)
                 .fixedSize()
-                .disabled(take != nil || (composition.stems.isEmpty && composition.tracks.allSatisfy {
-                    $0.notes.isEmpty && $0.controls.isEmpty
-                }) || rendering)
+                .disabled(take != nil || (composition.stems.isEmpty && !composition.tracks.contains(where: \.hasExportableMIDI)) || rendering)
                 Button {
                     if showsLivePiano { closeKeyboard() } else { showsLivePiano = true }
                 } label: { Image(systemName: "pianokeys") }
@@ -630,6 +678,17 @@ struct MIDIEditorView: View {
         .background(MIDIKeyInput { event in
             guard !readingAudio else { return false }
             let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+            if event.type == .keyDown, event.keyCode == 46, !(event.window?.firstResponder is NSTextView) {
+                if modifiers == .control, canMute {
+                    if !event.isARepeat { muteSelection(!selectionMuted) }
+                    return true
+                }
+                if modifiers.isEmpty, !showsLivePiano, take == nil, !rendering,
+                   audioSelection == nil, chordSelection == nil {
+                    if !event.isARepeat { composition.current.muted.toggle() }
+                    return true
+                }
+            }
             if event.type == .keyDown, modifiers == .command, event.keyCode == 17 || event.keyCode == 38,
                !(event.window?.firstResponder is NSTextView), canSplice {
                 if !event.isARepeat {
@@ -910,7 +969,7 @@ struct MIDIEditorView: View {
 
     private func arrangementShortcut(_ event: NSEvent, view: ArrangementViewport) -> Bool {
         guard event.type == .keyDown, !(event.window?.firstResponder is NSTextView),
-              placement == nil, resizingRegionFrom == nil, eraser == nil, brush == nil, drag == nil else { return false }
+              placement == nil, resizingRegionFrom == nil, noteStroke == nil, brush == nil, drag == nil else { return false }
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
         if modifiers.isEmpty, chordSelection != nil, event.keyCode == 51 || event.keyCode == 117 {
             if !event.isARepeat && take == nil { deleteSelected() }
@@ -1352,7 +1411,7 @@ struct MIDIEditorView: View {
                         instrumentMenu(index, header: true)
                     }
                     HStack(spacing: 5) {
-                        Toggle("M", isOn: binding.muted).tint(.blue).help("Mute")
+                        Toggle("M", isOn: binding.muted).tint(.blue).help("Mute Track (M)")
                         Toggle("S", isOn: binding.solo).tint(.yellow).help("Solo")
                         Slider(value: binding.volume, in: 0...1, onEditingChanged: workspace.editing)
                             .tint(accent).accessibilityLabel("Volume")
@@ -1454,6 +1513,12 @@ struct MIDIEditorView: View {
                         selectRegions(selectedRegions.symmetricDifference([key]), track: track)
                         return
                     }
+                    if editorTool == .mute && !flags.contains(.option) {
+                        togglingRegion = true
+                        if !selectedRegions.contains(key) { focusRegion(region.id, track: track) }
+                        muteSelection(!selectionMuted)
+                        return
+                    }
                     if !selectedRegions.contains(key) { focusRegion(region.id, track: track) }
                     draggingRegions = regionGroup
                 }
@@ -1531,7 +1596,8 @@ struct MIDIEditorView: View {
                 .contentShape(Rectangle())
                 .gesture(regionDrag(region, track: track, view: view, step: step))
                 .accessibilityLabel("Region at \(beatPosition(region.startTick)), \(beatLength(region.durationTicks))")
-                .help("Shift-click to toggle · Drag to move · Option-drag to copy")
+                .accessibilityValue(region.isMuted ? "Muted" : "Unmuted")
+                .help(editorTool == .mute ? "Click to mute or unmute this region" : "Shift-click to toggle · Drag to move · Option-drag to copy")
             if active && selectedRegions.count <= 1 {
                 HStack(spacing: 0) {
                     if region.loopPeriod == nil {
@@ -1603,6 +1669,7 @@ struct MIDIEditorView: View {
         if selectedRegions.count > 1,
            selectedRegions.contains(RegionKey(track: composition.tracks[track].id, region: region.id)),
            let group = regionGroup {
+            muteCommand
             Button("Toggle Region Loops") { composition.toggleLoops(selectedRegions) }
             Button("Duplicate Selected Regions") { editPhrase(.repeatNotes) }
                 .disabled(!group.canPlace(in: composition, delta: group.ticks.count, rows: 0, copy: true))
@@ -1628,6 +1695,10 @@ struct MIDIEditorView: View {
     private func singleRegionActions(_ region: MIDIRegion, track: Int) -> some View {
         let part = composition.tracks[track]
         let destination = region.endTick..<(region.endTick + region.durationTicks)
+        Button(region.isMuted ? "Unmute Region    ⌃M" : "Mute Region    ⌃M") {
+            focusRegion(region.id, track: track)
+            muteSelection(!region.isMuted)
+        }
         separationMenu([RegionKey(track: part.id, region: region.id)])
         transformMenu(.init(regions: [RegionKey(track: part.id, region: region.id)]))
         Button(region.loopPeriod == nil ? "Loop Region" : "Remove Loop") {
@@ -1683,7 +1754,7 @@ struct MIDIEditorView: View {
                 exportMIDI(excerpt, filename: "Resona MIDI Region", endTick: region.durationTicks)
             }
         }
-        .disabled(rendering || (!part.notes.contains { region.ticks.contains($0.startTick) } &&
+        .disabled(rendering || region.isMuted || (!part.notes.contains { !$0.isMuted && region.ticks.contains($0.startTick) } &&
                                 !part.controls.contains { region.ticks.contains($0.tick) }))
         timeActions(track)
         Divider()
@@ -1770,7 +1841,9 @@ struct MIDIEditorView: View {
             let path = Path(roundedRect: rect, cornerRadius: 5)
             let focused = selectedRegions.contains(RegionKey(track: part.id, region: block.id))
             let index = composition.tracks.firstIndex { $0.id == part.id } ?? 0
-            let color = layered ? rollColor(index) : (part.muted ? Color.gray : Color(red: 0.28, green: 0.83, blue: 0.47))
+            let trackColor = layered ? rollColor(index) : Color(red: 0.28, green: 0.83, blue: 0.47)
+            let trackMuted = part.muted || (composition.soloing && !part.solo)
+            let color = block.isMuted || trackMuted ? Color.gray : trackColor
             context.fill(path, with: .color(color.opacity(focused ? 0.57 : 0.33)))
             context.stroke(path, with: .color(focused ? .white : color.opacity(0.75)))
             if let period = block.loopPeriod {
@@ -1795,8 +1868,9 @@ struct MIDIEditorView: View {
             let left = max(0, rect.minX)
             let visibleWidth = min(size.width, rect.maxX) - left
             if visibleWidth > 48 {
-                let label = Text(part.title).font(.system(size: 10, weight: .semibold))
-                context.draw(label.foregroundColor(.white), in: CGRect(x: left + 6, y: rect.minY + 3,
+                let label = Text((block.isMuted ? "• " : "") + part.title).font(.system(size: 10, weight: .semibold))
+                let ink: Color = block.isMuted ? .white.opacity(0.64) : (trackMuted ? trackColor : .white)
+                context.draw(label.foregroundColor(ink), in: CGRect(x: left + 6, y: rect.minY + 3,
                                                                       width: visibleWidth - 18, height: 13))
             }
         }
@@ -1818,7 +1892,7 @@ struct MIDIEditorView: View {
             guard x < size.width, x + width > 0 else { continue }
             let y = laneHeight - 15 - Double(note.pitch - low) / Double(spread) * (laneHeight - 44)
             context.fill(Path(CGRect(x: x, y: y, width: max(1, width), height: 2)),
-                         with: .color(.white.opacity(0.85)))
+                         with: .color(.white.opacity(part.isSilenced(note) ? 0.28 : 0.85)))
         }
     }
 
@@ -1874,6 +1948,12 @@ struct MIDIEditorView: View {
                 .foregroundStyle(.secondary)
             Text(inspectorTitle)
                 .font(.headline)
+            if regionSelected || !selectedNotes.isEmpty || selectedTime != nil {
+                Toggle("Mute", isOn: Binding(get: { selectionMuted }, set: muteSelection))
+                    .disabled(!canMute)
+                    .accessibilityLabel(regionSelected ? "Mute Regions" : "Mute Notes")
+                    .help("Mute or unmute selection (⌃M)")
+            }
             if showsVelocity {
                 Picker("MIDI Parameter", selection: $laneParameter) {
                     ForEach(MIDILaneParameter.allCases, id: \.self) { item in
@@ -2072,6 +2152,7 @@ struct MIDIEditorView: View {
                     .accessibilityLabel("Brush Tool").tag(EditorTool.brush)
                 Image(systemName: "rectangle.dashed").accessibilityLabel("Select Notes").tag(EditorTool.select)
                 Image(systemName: "dial.low").accessibilityLabel("Velocity Tool").tag(EditorTool.velocity)
+                Image(systemName: "speaker.slash").accessibilityLabel("Mute Tool").tag(EditorTool.mute)
                 Image(systemName: "eraser").accessibilityLabel("Eraser Tool").tag(EditorTool.eraser)
                 Image(systemName: "scissors").accessibilityLabel("Scissors Tool").tag(EditorTool.scissors)
                 Image(systemName: "link").accessibilityLabel("Glue Tool").tag(EditorTool.glue)
@@ -2079,7 +2160,7 @@ struct MIDIEditorView: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             .fixedSize()
-            .help("Draw · Brush · Select · Velocity (⌃⌘ drag) · Eraser · Scissors · Glue")
+            .help("Draw · Brush · Select · Velocity (⌃⌘ drag) · Mute · Eraser · Scissors · Glue")
             Button {
                 audition.toggle()
                 if !audition { preview.close() }
@@ -2142,7 +2223,7 @@ struct MIDIEditorView: View {
     }
 
     private var canQuantize: Bool {
-        take == nil && !rendering && eraser == nil && brush == nil && drag == nil && audioSelection == nil && chordSelection == nil &&
+        take == nil && !rendering && noteStroke == nil && brush == nil && drag == nil && audioSelection == nil && chordSelection == nil &&
             (!selectedNotes.isEmpty || selectedTime != nil || regionSelected)
     }
 
@@ -2271,7 +2352,7 @@ struct MIDIEditorView: View {
                         } action: { offset in scrollX = offset }
                         .contentShape(Rectangle())
                         .gesture(noteGesture)
-                        .onDisappear { cutPreview = nil; finishBrush(); finishErasing() }
+                        .onDisappear { cutPreview = nil; finishBrush(); finishNoteStroke() }
                         .simultaneousGesture(SpatialTapGesture(count: 2).onEnded { tap in
                             guard layered, editorTool == .select else { return }
                             if let note = note(at: tap.location), previousScope == nil,
@@ -2304,7 +2385,7 @@ struct MIDIEditorView: View {
         Divider()
         timeActions(composition.active, includeTransform: false)
         Button("Export Selected Notes as MIDI…", action: exportSelectedNotes)
-            .disabled(selectedNotes.isEmpty || rendering)
+            .disabled(!canExportNotes || rendering)
     }
 
     private var brushHelp: String {
@@ -2317,6 +2398,7 @@ struct MIDIEditorView: View {
     private var toolHelp: String {
         switch editorTool {
         case .brush: brushHelp
+        case .mute: "Click or drag to mute or unmute · ⌃M toggles the selection"
         case .eraser: "Drag to erase · Click a selected note to erase the selection"
         case .scissors: "Drag to split · ⌥ divide repeatedly · ⌃ bypass snap"
         case .glue: "Click to join the next note of the same pitch · Click a selection to join each voice"
@@ -2350,6 +2432,7 @@ struct MIDIEditorView: View {
         }
         if let take { return "Recording · \(take.notes.count) notes · \(take.controls.count) controller events" }
         if let ticks = selectedTime {
+            if selectionMuted { return "\(muteSummary.count) muted in range" }
             let unit = MIDIComposition.ticksPerBar
             if ticks.lowerBound.isMultiple(of: unit), ticks.upperBound.isMultiple(of: unit) {
                 let first = ticks.lowerBound / unit + 1
@@ -2357,6 +2440,11 @@ struct MIDIEditorView: View {
                 return first == last ? "Bar \(first) selected" : "Bars \(first)–\(last) selected"
             }
             return "\(beatPosition(ticks.lowerBound)) · \(beatLength(ticks.count)) selected"
+        }
+        if selectionMuted {
+            let count = muteSummary.count
+            let name = regionSelected ? (count == 1 ? "region" : "regions") : (count == 1 ? "note" : "notes")
+            return "\(count) \(name) muted"
         }
         if layered && !selectedNotes.isEmpty {
             let count = rollLayers.reduce(0) { total, layer in
@@ -2395,7 +2483,8 @@ struct MIDIEditorView: View {
 
     private func previewSelection() {
         guard audition else { return }
-        let notes = composition.notes.filter { selectedNotes.contains($0.id) }
+        let notes = composition.notes.filter { selectedNotes.contains($0.id) && !composition.current.isSilenced($0) }
+        guard !notes.isEmpty else { preview.stop(); return }
         do { try preview.play(notes, on: composition.current, mix: composition.monitorMix) }
         catch { errorMessage = error.localizedDescription }
     }
@@ -2515,13 +2604,25 @@ struct MIDIEditorView: View {
                     context.fill(Path(CGRect(x: x, y: 0, width: 1, height: gridHeight)), with: .color(color.opacity(0.65)))
                 }
             }
+            let part = composition.tracks[layer.index]
             for note in layer.repeats() {
                 let rect = noteRect(note).insetBy(dx: 0, dy: 2)
-                context.fill(Path(roundedRect: rect, cornerRadius: 3), with: .color(color.opacity(0.32)))
+                context.fill(Path(roundedRect: rect, cornerRadius: 3), with: .color((part.isSilenced(note) ? Color.gray : color).opacity(0.32)))
             }
             for note in layer.notes {
                 var rectangle = noteRect(note).insetBy(dx: 0, dy: 2)
                 rectangle.size.width = max(2, rectangle.width - 1)
+                if part.isSilenced(note) {
+                    let path = Path(roundedRect: rectangle, cornerRadius: 3)
+                    let selected = selectedNotes.contains(note.id)
+                    context.fill(path, with: .color(.gray.opacity(selected ? 0.52 : 0.25)))
+                    context.stroke(path, with: .color(selected ? .white : .gray), lineWidth: selected ? 1.5 : 1)
+                    if note.isMuted && rectangle.width >= 9 {
+                        context.fill(Path(ellipseIn: CGRect(x: rectangle.minX + 3, y: rectangle.midY - 1.5,
+                                                            width: 3, height: 3)), with: .color(.white.opacity(0.85)))
+                    }
+                    continue
+                }
                 let intensity = 0.45 + Double(note.velocity) / 127 * 0.5
                 let colorByVelocity = (showsVelocity && laneParameter == .velocity) || editorTool == .velocity || velocityDrag != nil
                 let base = colorByVelocity ? MIDIVelocityLane.color(note.velocity) : color.opacity(intensity)
@@ -2691,7 +2792,7 @@ struct MIDIEditorView: View {
             Button("Time Transform…") { beginTransform(.time, selection: selection) }
             Button("Humanize…") { beginTransform(.humanize, selection: selection) }
         }
-        .disabled(take != nil || rendering || editingVelocity || eraser != nil || brush != nil ||
+        .disabled(take != nil || rendering || editingVelocity || noteStroke != nil || brush != nil ||
                   drag != nil || cutPreview != nil ||
                   (selection.notes.isEmpty && selection.regions.isEmpty && selection.time == nil))
     }
@@ -2767,21 +2868,24 @@ struct MIDIEditorView: View {
         splice(.join)
     }
 
-    private func eraseNotes(at point: CGPoint) {
-        if eraser == nil {
+    private func applyNoteStroke(at point: CGPoint) {
+        if noteStroke == nil {
             workspace.editing(true)
-            eraser = MIDIEraser(composition, scope: rollScope, selection: selectedNotes)
+            preview.stop()
+            noteStroke = MIDINoteStroke(composition, scope: rollScope, selection: selectedNotes,
+                                        action: editorTool == .mute ? .mute : .erase)
         }
         let tick = Int(floor(point.x / beatWidth * Double(MIDIComposition.ticksPerBeat)))
         let pitch = Double(highestPitch) + 0.5 - point.y / rowHeight
-        if let removed = eraser?.erase(&composition, tick: tick, pitch: pitch), !removed.isEmpty {
-            setNoteSelection(selectedNotes.subtracting(removed))
+        if let hits = noteStroke?.apply(&composition, tick: tick, pitch: pitch), !hits.isEmpty {
+            if noteStroke?.action == .erase { setNoteSelection(selectedNotes.subtracting(hits)) }
+            else if !hits.isSubset(of: selectedNotes) { setNoteSelection(hits) }
         }
     }
 
-    private func finishErasing() {
-        guard eraser != nil else { return }
-        eraser = nil
+    private func finishNoteStroke() {
+        guard noteStroke != nil else { return }
+        noteStroke = nil
         workspace.editing(false)
         checkpoint()
     }
@@ -2791,8 +2895,8 @@ struct MIDIEditorView: View {
             .onChanged { value in
                 if togglingNote { return }
                 let modifiers = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags
-                if eraser != nil {
-                    eraseNotes(at: value.location)
+                if noteStroke != nil {
+                    applyNoteStroke(at: value.location)
                     return
                 }
                 if let cut = cutPreview {
@@ -2819,8 +2923,8 @@ struct MIDIEditorView: View {
                         adjustVelocity(edit, translation: value.translation.height, flags: modifiers)
                         return
                     }
-                    if editorTool == .eraser {
-                        eraseNotes(at: value.startLocation)
+                    if editorTool == .eraser || editorTool == .mute {
+                        applyNoteStroke(at: value.startLocation)
                         return
                     }
                     if editorTool == .scissors || editorTool == .glue {
@@ -2898,9 +3002,9 @@ struct MIDIEditorView: View {
                 }
             }
             .onEnded { value in
-                if eraser != nil {
-                    eraseNotes(at: value.location)
-                    finishErasing()
+                if noteStroke != nil {
+                    applyNoteStroke(at: value.location)
+                    finishNoteStroke()
                     return
                 }
                 if let cut = cutPreview {
@@ -3055,6 +3159,7 @@ struct MIDIEditorView: View {
             Button("Paste at Playhead    ⌘V") { editPhrase(.paste) }.disabled(clipboard == nil && regionClipboard == nil && rollClipboard == nil)
             Button(regionSelected ? "Repeat Regions    ⌘R" : "Repeat Notes    ⌘R") { editPhrase(.repeatNotes) }.disabled(empty)
             Divider()
+            muteCommand
             transformMenu(QuantizeSelection(notes: selectedNotes, time: selectedTime, regions: selectedRegions))
             Menu("Split & Join") {
                 Button("Split Notes at Playhead    ⌘T") { splice(.split(at: transport.tick(bpm: composition.bpm))) }
@@ -3099,7 +3204,7 @@ struct MIDIEditorView: View {
     }
 
     private var canSelectVoice: Bool {
-        take == nil && !rendering && eraser == nil && brush == nil && drag == nil && !editingVelocity && audioSelection == nil &&
+        take == nil && !rendering && noteStroke == nil && brush == nil && drag == nil && !editingVelocity && audioSelection == nil &&
             chordSelection == nil && !rollEvents.isEmpty
     }
 
@@ -3140,6 +3245,15 @@ struct MIDIEditorView: View {
             let pitches = Set(rollEvents.filter { selectedNotes.contains($0.id) }.map(\.pitch))
             setNoteSelection(Set(rollEvents.filter { pitches.contains($0.pitch) }.map(\.id)))
         }.disabled(selectedNotes.isEmpty)
+        Button("Muted Notes") {
+            setNoteSelection(Set(scopedNotes.filter(\.isMuted).map(\.id)))
+        }.disabled(!scopedNotes.contains(where: \.isMuted))
+        Button("Muted Regions") {
+            let keys = composition.tracks.flatMap { part in
+                part.regions.filter(\.isMuted).map { RegionKey(track: part.id, region: $0.id) }
+            }
+            selectRegions(Set(keys), track: composition.active)
+        }.disabled(!composition.tracks.contains { $0.regionLayout?.contains(where: \.isMuted) == true })
         Button("Invert Selection") {
             setNoteSelection(Set(scopedNotes.map(\.id)).subtracting(selectedNotes))
         }
@@ -3228,13 +3342,13 @@ struct MIDIEditorView: View {
     }
 
     private func invertSelection(up: Bool) {
-        guard take == nil, !rendering, eraser == nil, brush == nil, drag == nil else { return }
+        guard take == nil, !rendering, noteStroke == nil, brush == nil, drag == nil else { return }
         if composition.current.invert(selectedNotes, up: up) { previewSelection() }
         else { NSSound.beep() }
     }
 
     private func transpose(_ semitones: Int) {
-        guard take == nil, !rendering, eraser == nil, brush == nil, drag == nil, !editingVelocity else { return }
+        guard take == nil, !rendering, noteStroke == nil, brush == nil, drag == nil, !editingVelocity else { return }
         if composition.transposeRoll(selectedNotes, by: semitones) {
             previewSelection()
         } else {
@@ -3243,7 +3357,7 @@ struct MIDIEditorView: View {
     }
 
     private func editPhrase(_ action: PhraseAction) {
-        guard take == nil, !rendering, eraser == nil, brush == nil, drag == nil, !editingVelocity else { return }
+        guard take == nil, !rendering, noteStroke == nil, brush == nil, drag == nil, !editingVelocity else { return }
         if action == .paste, let group = regionClipboard {
             let rows = composition.current.id == copiedFromTrack ? 0 : composition.active - group.firstTrack
             placeRegions(group, delta: transport.tick(bpm: composition.bpm) - group.ticks.lowerBound,
@@ -3520,6 +3634,7 @@ private enum EditorTool: Hashable {
     case select
     case velocity
     case eraser
+    case mute
     case scissors
     case glue
 }
