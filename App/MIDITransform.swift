@@ -25,7 +25,8 @@ struct MIDITransformLoop {
             var part = track
             part.accompaniment = nil
             part.regionLayout = nil
-            part.notes = events
+            part.notes = events.filter { !track.isSilenced($0) }
+            part.controls = track.playbackControls
             part.muted = false
             part.solo = false
             return part

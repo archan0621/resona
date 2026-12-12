@@ -15,6 +15,17 @@ struct MIDINote: Codable, Equatable, Identifiable, Sendable {
     var velocity: Int = 96
     var originalPitch: Int?
     var originalTick: Int?
+    var muted: Bool?
+    var isMuted: Bool {
+        get { muted == true }
+        set { muted = newValue ? true : nil }
+    }
+
+    func matchesExceptMute(_ other: MIDINote) -> Bool {
+        var copy = self
+        copy.muted = other.muted
+        return copy == other
+    }
 
     static func name(_ pitch: Int) -> String {
         let names = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"]
@@ -26,7 +37,9 @@ struct MIDITrack: Codable, Equatable, Identifiable, Sendable {
     var id = UUID()
     var notes: [MIDINote] = [] {
         didSet {
-            if accompaniment != nil && notes != oldValue { accompaniment = nil }
+            if accompaniment != nil && !notes.elementsEqual(oldValue, by: { $0.matchesExceptMute($1) }) {
+                accompaniment = nil
+            }
             reconcileRegions()
         }
     }
@@ -70,11 +83,12 @@ struct MIDITrack: Codable, Equatable, Identifiable, Sendable {
     }
     var instrument: String { voice?.name ?? (drums ? "Drum Kit" : "GM \(Int(program) + 1)") }
 
-    func clipped(to range: Range<Int>, including ids: Set<UUID>? = nil) -> [MIDINote] {
+    func clipped(to range: Range<Int>, including ids: Set<UUID>? = nil, includeMuted: Bool = false) -> [MIDINote] {
         let start = range.lowerBound
         let end = range.upperBound
-        return (ids == nil ? playbackNotes : notes).compactMap { note -> MIDINote? in
-            if let ids, !ids.contains(note.id) { return nil }
+        let events = ids != nil ? notes : (includeMuted ? expandedNotes : playbackNotes)
+        return events.compactMap { note -> MIDINote? in
+            if let ids, !ids.contains(note.id) || (!includeMuted && isSilenced(note)) { return nil }
             let noteStart = max(start, note.startTick)
             let noteEnd = min(end, note.startTick + note.durationTicks)
             guard noteStart < noteEnd else { return nil }
@@ -90,6 +104,14 @@ struct MIDITrack: Codable, Equatable, Identifiable, Sendable {
         return max(1, (end + MIDIComposition.ticksPerBar - 1) / MIDIComposition.ticksPerBar)
     }
     var length: Int { max(minimumBars, regions.last?.range.upperBound ?? 1) }
+
+    var hasPlayingNotes: Bool {
+        notes.contains { !isSilenced($0) }
+    }
+
+    var hasExportableMIDI: Bool {
+        hasPlayingNotes || (!controls.isEmpty && !playbackControls.isEmpty)
+    }
 }
 
 struct MIDIComposition: Codable, Equatable, Sendable {
@@ -155,7 +177,7 @@ struct MIDIComposition: Codable, Equatable, Sendable {
     var resolvedRegionBars: Int { min(bars, current.length) }
     var audibleTracks: [MIDITrack] {
         let soloing = self.soloing
-        return tracks.filter { !$0.muted && (!soloing || $0.solo) && !$0.notes.isEmpty }
+        return tracks.filter { !$0.muted && (!soloing || $0.solo) && $0.hasPlayingNotes }
     }
     mutating func resizeRegion(to requestedBars: Int) {
         if let first = current.regions.first {
@@ -189,7 +211,7 @@ struct MIDIComposition: Codable, Equatable, Sendable {
     }
 
     func midiData(endTick: Int? = nil) -> Data {
-        let parts = tracks.filter { !$0.notes.isEmpty || !$0.controls.isEmpty }
+        let parts = tracks.filter(\.hasExportableMIDI)
         let output = parts.isEmpty ? [current] : parts
         var data = Data("MThd".utf8)
         data.append(bigEndian: 6, bytes: 4)

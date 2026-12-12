@@ -8,7 +8,8 @@ struct MIDIProject: Codable, Equatable {
     let composition: MIDIComposition
 
     init(_ song: MIDIComposition) {
-        if song.tracks.contains(where: { !$0.controls.isEmpty }) { version = 8 }
+        if Self.hasEventMutes(song) { version = 9 }
+        else if song.tracks.contains(where: { !$0.controls.isEmpty }) { version = 8 }
         else if !song.keyChanges.isEmpty { version = 7 }
         else if song.tracks.contains(where: { $0.performance != nil }) { version = 6 }
         else if song.tracks.contains(where: { $0.accompaniment != nil }) { version = 5 }
@@ -39,6 +40,12 @@ struct MIDIProject: Codable, Equatable {
         return project
     }
 
+    private static func hasEventMutes(_ song: MIDIComposition) -> Bool {
+        song.tracks.contains { track in
+            track.regionLayout?.contains(where: \.isMuted) == true || track.notes.contains(where: \.isMuted)
+        }
+    }
+
     fileprivate func validate() throws {
         let legacy = composition.stems.isEmpty ? version == 1 : (2...3).contains(version)
         let linked = composition.tracks.contains { $0.accompaniment != nil }
@@ -46,7 +53,8 @@ struct MIDIProject: Codable, Equatable {
         let compatible = linked ? version == linkedVersion : (composition.chords.isEmpty ? legacy : version == 4)
         let hasControls = composition.tracks.contains { !$0.controls.isEmpty }
         let earlier = composition.keyChanges.isEmpty ? compatible : version == 7
-        guard hasControls ? version == 8 : earlier else { throw Failure.unsupported }
+        let supported = hasControls ? version == 8 : earlier
+        guard Self.hasEventMutes(composition) ? version == 9 : supported else { throw Failure.unsupported }
         let song = composition
         guard song.outputEQ?.valid != false, (0...1).contains(song.outputVolume), (4...999).contains(song.bpm), (1...1024).contains(song.bars),
               Set(song.stems.map(\.id) + song.tracks.map(\.id)).count == song.stems.count + song.tracks.count,

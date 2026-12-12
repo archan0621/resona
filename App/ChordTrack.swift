@@ -323,12 +323,21 @@ extension MIDITrack {
     mutating func perform(_ map: PerformanceMap, over blocks: [ChordBlock]) {
         guard !drums, map.valid(limit: 1024 * MIDIComposition.ticksPerBar) else { return }
         let regionID = regionLayout?.first?.id ?? UUID()
+        let mutedRegion = regionLayout?.first?.isMuted == true
+        // Generated notes receive new identities. Keep mutes on unchanged
+        // attacks when the user edits another chord or switches playing style.
+        let mutedAttacks = Dictionary(grouping: notes.filter(\.isMuted), by: \.startTick)
         regionLayout = nil
         regionBars = nil
-        notes = map.events(for: blocks)
+        notes = map.events(for: blocks).map { event in
+            var note = event
+            note.isMuted = mutedAttacks[event.startTick]?.contains { $0.pitch == event.pitch } == true
+            return note
+        }
         if let first = blocks.first, let last = blocks.last {
             regionLayout = [MIDIRegion(id: regionID, startTick: first.startTick,
                                        durationTicks: last.endTick - first.startTick)]
+            regionLayout?[0].isMuted = mutedRegion
         } else {
             regionLayout = []
         }
