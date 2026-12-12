@@ -83,6 +83,7 @@ struct MIDIEditorView: View {
     @State private var beatWidth = 36.0
     @State private var rowHeight = 16.0
     @State private var arrangementSnap = ArrangementSnap.smart
+    @State private var quantization = QuantizeSettings()
     @State private var snapTicks = MIDIComposition.gridTicks
     @StateObject private var project = MIDIProjectSession()
     @StateObject private var transport = MIDITransport()
@@ -1694,6 +1695,10 @@ struct MIDIEditorView: View {
             Text(inspectorTitle)
                 .font(.headline)
             Divider()
+            if composition.current.accompaniment == nil {
+                quantizeInspector
+                Divider()
+            }
             Stepper("Bars  \(composition.bars)", value: $workspace.composition.bars, in: minimumBars...1024)
             LabeledContent("Time signature", value: "4/4")
             instrumentMenu(composition.active)
@@ -1714,6 +1719,7 @@ struct MIDIEditorView: View {
                     composition.current.accompaniment = nil
                 }
                 .disabled(take != nil || rendering)
+                quantizeInspector
             }
             Slider(value: $workspace.composition.current.pan, in: -1...1) { Text("Pan") } onEditingChanged: { workspace.editing($0) }
             Button("Center Pan") { composition.current.pan = 0 }.controlSize(.small)
@@ -1818,19 +1824,12 @@ struct MIDIEditorView: View {
             .help("Show note velocity (⌥⌘V)")
             Spacer(minLength: 0)
             Button("Quantize", action: quantizeSelected)
-                .disabled(selectedNotes.isEmpty || rendering)
-                .help("Align selected notes to the snap grid")
+                .disabled(!canQuantize)
+                .help("Apply the inspector’s timing grid, strength and swing")
             Text("Snap")
                 .foregroundStyle(.secondary)
             Picker("Snap", selection: $snapTicks) {
-                Text("1/4").tag(480)
-                Text("1/8").tag(240)
-                Text("1/16").tag(120)
-                Text("1/32").tag(60)
-                Text("1/64").tag(30)
-                Text("1/4T").tag(320)
-                Text("1/8T").tag(160)
-                Text("1/16T").tag(80)
+                NoteDivisions()
             }
             .labelsHidden()
             .frame(width: 67)
@@ -1856,8 +1855,38 @@ struct MIDIEditorView: View {
         .help(label)
     }
 
+    private var canQuantize: Bool {
+        take == nil && !rendering && drag == nil && audioSelection == nil && chordSelection == nil &&
+            (!selectedNotes.isEmpty || selectedTime != nil || regionSelected)
+    }
+
+    private var pitchedSelection: Bool {
+        if !regionSelected { return !composition.current.drums }
+        return composition.tracks.contains { part in
+            !part.drums && selectedRegions.contains { $0.track == part.id }
+        }
+    }
+
+    private var quantizeInspector: some View {
+        QuantizeInspector(settings: $quantization, snap: snapTicks, canEdit: canQuantize,
+                          pitched: pitchedSelection, apply: applyCorrection)
+    }
+
+    private func applyCorrection(_ correction: NoteCorrection) {
+        guard canQuantize else { return }
+        let selection = QuantizeSelection(notes: selectedNotes, time: selectedTime, regions: selectedRegions)
+        let changed = composition.correct(correction, selection: selection)
+        if case .pitch = correction, changed > 0, !transport.isPlaying, selectedNotes.count == 1 {
+            previewSelection()
+        }
+    }
+
     private func quantizeSelected() {
-        composition.quantize(selectedNotes, step: snapTicks)
+        applyCorrection(.time(quantization.timing(snap: snapTicks)))
+    }
+
+    private var scaleGuide: Bool {
+        !composition.current.drums && quantization.guide
     }
 
     private var centerPitch: Int {
@@ -2051,6 +2080,9 @@ struct MIDIEditorView: View {
                         Rectangle().fill(Color(red: 0.12, green: 0.13, blue: 0.14))
                             .frame(width: 29)
                     }
+                    if scaleGuide && pitch % 12 == quantization.pitches.root {
+                        Circle().fill(accent).frame(width: 6, height: 6).padding(.trailing, 40)
+                    }
                     if preview.pitches.contains(pitch) {
                         Rectangle().fill(accent)
                     }
@@ -2093,6 +2125,10 @@ struct MIDIEditorView: View {
                 context.fill(Path(rectangle), with: .color(.black.opacity(0.22)))
             } else if pitch % 12 == 0 {
                 context.fill(Path(rectangle), with: .color(.white.opacity(0.035)))
+            }
+            if scaleGuide && quantization.pitches.contains(pitch) {
+                let root = pitch % 12 == quantization.pitches.root
+                context.fill(Path(rectangle), with: .color(accent.opacity(root ? 0.20 : 0.07)))
             }
             context.stroke(Path(CGRect(x: 0, y: y, width: gridWidth, height: 0.5)),
                            with: .color(.white.opacity(0.08)))
@@ -2277,8 +2313,8 @@ struct MIDIEditorView: View {
                             resizing: point.x >= rect.maxX - min(8, rect.width / 3),
                             copying: (NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags).contains(.option))
         } else {
-            let pitch = max(lowestPitch, min(highestPitch,
-                highestPitch - Int(point.y / rowHeight)))
+            let row = max(lowestPitch, min(highestPitch, highestPitch - Int(point.y / rowHeight)))
+            let pitch = quantization.snapNew && !composition.current.drums ? quantization.pitches.nearest(row) : row
             let maxStep = composition.bars * 4 * MIDIComposition.ticksPerBeat / snapTicks - 1
             let step = max(0, min(maxStep, Int(point.x / beatWidth *
                 Double(MIDIComposition.ticksPerBeat) / Double(snapTicks))))
@@ -2318,6 +2354,15 @@ struct MIDIEditorView: View {
             Button("Paste at Playhead    ⌘V") { editPhrase(.paste) }.disabled(clipboard == nil && regionClipboard == nil)
             Button(regionSelected ? "Repeat Regions    ⌘R" : "Repeat Notes    ⌘R") { editPhrase(.repeatNotes) }.disabled(empty)
             Divider()
+            Menu("Quantize") {
+                Button("Apply Timing", action: quantizeSelected)
+                Button("Restore Original Timing") { applyCorrection(.time(nil)) }
+                Divider()
+                let scale = quantization.pitches
+                Button("Apply \(ScaleQuantizer.roots[scale.root]) \(scale.scale.rawValue)") { applyCorrection(.pitch(scale)) }
+                    .disabled(!pitchedSelection)
+                Button("Restore Original Pitch") { applyCorrection(.pitch(nil)) }.disabled(!pitchedSelection)
+            }.disabled(!canQuantize)
             Menu("Transpose") {
                 Button("Up a Semitone    ⌥↑") { transpose(1) }
                 Button("Down a Semitone    ⌥↓") { transpose(-1) }
