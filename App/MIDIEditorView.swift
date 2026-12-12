@@ -76,6 +76,7 @@ struct MIDIEditorView: View {
     @State private var selectionBox: CGRect?
     @State private var transform: TransformInput?
     @State private var noteStroke: MIDINoteStroke?
+    @State private var extendingMuteStroke = false
     @State private var cutPreview: NoteCut?
     @State private var brush: MIDIBrush?
     @State private var brushPattern: MIDIBrushPattern?
@@ -184,7 +185,7 @@ struct MIDIEditorView: View {
     }
 
     private var muteCommand: some View {
-        let title = regionSelected ? "Regions" : "Notes"
+        let title = regionSelected ? "Regions" : (selectedTime == nil ? "Notes" : "Notes in Range")
         return Button((selectionMuted ? "Unmute " : "Mute ") + title + "    ⌃M") {
             muteSelection(!selectionMuted)
         }.disabled(!canMute)
@@ -1576,8 +1577,9 @@ struct MIDIEditorView: View {
     }
 
     @ViewBuilder
-    private func timeActions(_ index: Int, includeTransform: Bool = true) -> some View {
+    private func timeActions(_ index: Int, includeSharedCommands: Bool = true) -> some View {
         if composition.active == index, let ticks = selectedTime {
+            if includeSharedCommands { muteCommand }
             Button("Create MIDI Region") {
                 let id = composition.current.createRegion(ticks: ticks, limit: composition.bars)
                 focusRegion(id, track: index)
@@ -1594,7 +1596,7 @@ struct MIDIEditorView: View {
                 focusRegion(id, track: index)
             }
             .disabled(!composition.current.regions.contains { $0.startTick < ticks.lowerBound && $0.endTick > ticks.lowerBound })
-            if includeTransform {
+            if includeSharedCommands {
                 transformMenu(.init(time: ticks), title: "Transform Selected Range")
             }
             let excerpt = composition.excerpt(in: ticks)
@@ -1715,7 +1717,8 @@ struct MIDIEditorView: View {
     private func singleRegionActions(_ region: MIDIRegion, track: Int) -> some View {
         let part = composition.tracks[track]
         let destination = region.endTick..<(region.endTick + region.durationTicks)
-        Button(region.isMuted ? "Unmute Region    ⌃M" : "Mute Region    ⌃M") {
+        let isTarget = selectedRegions == [RegionKey(track: part.id, region: region.id)]
+        Button((region.isMuted ? "Unmute Region" : "Mute Region") + (isTarget ? "    ⌃M" : "")) {
             focusRegion(region.id, track: track)
             muteSelection(!region.isMuted)
         }
@@ -2403,7 +2406,7 @@ struct MIDIEditorView: View {
     private var noteExportMenu: some View {
         phraseMenu
         Divider()
-        timeActions(composition.active, includeTransform: false)
+        timeActions(composition.active, includeSharedCommands: false)
         Button("Export Selected Notes as MIDI…", action: exportSelectedNotes)
             .disabled(!canExportNotes || rendering)
     }
@@ -2898,14 +2901,21 @@ struct MIDIEditorView: View {
         let tick = Int(floor(point.x / beatWidth * Double(MIDIComposition.ticksPerBeat)))
         let pitch = Double(highestPitch) + 0.5 - point.y / rowHeight
         if let hits = noteStroke?.apply(&composition, tick: tick, pitch: pitch), !hits.isEmpty {
-            if noteStroke?.action == .erase { setNoteSelection(selectedNotes.subtracting(hits)) }
-            else if !hits.isSubset(of: selectedNotes) { setNoteSelection(hits) }
+            if noteStroke?.action == .erase {
+                setNoteSelection(selectedNotes.subtracting(hits))
+            } else if extendingMuteStroke {
+                selectedNotes.formUnion(hits)
+            } else {
+                setNoteSelection(hits)
+                extendingMuteStroke = true
+            }
         }
     }
 
     private func finishNoteStroke() {
         guard noteStroke != nil else { return }
         noteStroke = nil
+        extendingMuteStroke = false
         workspace.editing(false)
         checkpoint()
     }
@@ -3196,7 +3206,15 @@ struct MIDIEditorView: View {
             if brushPattern != nil {
                 Button("Reset Brush Pattern") { brushPattern = nil }
             }
-            Menu("Select") { noteSelectionMenu }.disabled(!canSelectVoice)
+            Menu("Select") {
+                noteSelectionMenu.disabled(!canSelectVoice)
+                Button("Muted Regions") {
+                    let keys = composition.tracks.flatMap { part in
+                        part.regions.filter(\.isMuted).map { RegionKey(track: part.id, region: $0.id) }
+                    }
+                    selectRegions(Set(keys), track: composition.active)
+                }.disabled(!composition.tracks.contains { $0.regionLayout?.contains(where: \.isMuted) == true })
+            }.disabled(!canChangeSelection)
             separationMenu(selectedRegions)
             Menu("Trim") { trimMenu }.disabled(!canQuantize)
             Menu("Quantize") {
@@ -3224,10 +3242,12 @@ struct MIDIEditorView: View {
         return composition.current.noteScope(time: selectedTime, regions: selectedRegions)
     }
 
-    private var canSelectVoice: Bool {
+    private var canChangeSelection: Bool {
         take == nil && !rendering && noteStroke == nil && brush == nil && drag == nil && !editingVelocity && audioSelection == nil &&
-            chordSelection == nil && !rollEvents.isEmpty
+            chordSelection == nil
     }
+
+    private var canSelectVoice: Bool { canChangeSelection && !rollEvents.isEmpty }
 
     private func setNoteSelection(_ ids: Set<UUID>) {
         selectedTime = nil
@@ -3269,12 +3289,6 @@ struct MIDIEditorView: View {
         Button("Muted Notes") {
             setNoteSelection(Set(scopedNotes.filter(\.isMuted).map(\.id)))
         }.disabled(!scopedNotes.contains(where: \.isMuted))
-        Button("Muted Regions") {
-            let keys = composition.tracks.flatMap { part in
-                part.regions.filter(\.isMuted).map { RegionKey(track: part.id, region: $0.id) }
-            }
-            selectRegions(Set(keys), track: composition.active)
-        }.disabled(!composition.tracks.contains { $0.regionLayout?.contains(where: \.isMuted) == true })
         Button("Invert Selection") {
             setNoteSelection(Set(scopedNotes.map(\.id)).subtracting(selectedNotes))
         }
