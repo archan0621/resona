@@ -2520,3 +2520,68 @@ extension MIDICompositionTests {
         }
     }
 }
+
+extension MIDICompositionTests {
+    private func harmonyFixture(_ chords: [[Int]], rate: Double) throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2))
+        let file = try AVAudioFile(forWriting: url, settings: format.settings)
+        let frames = UInt32(rate / 2)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
+        buffer.frameLength = frames
+        let channels = try XCTUnwrap(buffer.floatChannelData)
+        for chord in chords {
+            for i in 0..<Int(frames) {
+                var sample = 0.0
+                for pitch in chord {
+                    let hz = 440 * pow(2, Double(pitch - 69) / 12)
+                    let phase = 2 * Double.pi * hz * Double(i) / rate
+                    sample += 0.13 * sin(phase) + 0.04 * sin(3 * phase)
+                }
+                channels[0][i] = Float(sample)
+                channels[1][i] = -Float(sample)
+            }
+            try file.write(from: buffer)
+        }
+        return url
+    }
+
+    func testAudioHarmonyRespectsTrimsGapsPhaseAndOffsets() throws {
+        for rate in [44100.0, 48000, 96000] {
+            let url = try harmonyFixture([[62,66,69], [60,64,67], [60,64,67], [], [65,69,72],
+                                          [55,59,62,65], [60,64,67], [62,66,69]], rate: rate)
+            defer { try? FileManager.default.removeItem(at: url) }
+            let stem = try AudioStem.read(url, at: 0)
+            let region = AudioRegion(startTick: 2017, firstFrame: Int64(rate / 2), endFrame: Int64(rate * 3.5))
+            let result = try AudioHarmony.analyze(stem, region: region, bpm: 120)
+            XCTAssertEqual(result.chords.map(\.chord.name), ["C", "F", "G7", "C"])
+            XCTAssertEqual(result.chords.map(\.startTick), [2017, 3457, 3937, 4417])
+            XCTAssertEqual(result.chords.map(\.durationTicks), [960, 480, 480, 480])
+            XCTAssertEqual(result.keys.first?.key.name, "C Major")
+            XCTAssertEqual(try stem.open().length, Int64(rate * 4))
+        }
+    }
+
+    func testAudioHarmonyRejectsSingleNotesAndSilence() throws {
+        let url = try harmonyFixture([[], [60], [60], []], rate: 44100)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let stem = try AudioStem.read(url, at: 960)
+        let result = try AudioHarmony.analyze(stem, region: stem.regions[0], bpm: 120)
+        XCTAssertTrue(result.chords.isEmpty)
+        XCTAssertTrue(result.keys.isEmpty)
+    }
+
+    func testAudioHarmonyFindsChordsInBouncedPiano() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var song = MIDIComposition(bars: 2)
+        let blocks = try XCTUnwrap(ChordBlock.progression("C Am F G", startingAt: 0, length: 960))
+        song.current = song.chordInstrument(blocks)
+        try MIDITransport.renderWAV(song, to: url)
+        let stem = try AudioStem.read(url, at: 0)
+        let result = try AudioHarmony.analyze(stem, region: stem.regions[0], bpm: 120)
+        XCTAssertEqual(result.chords.map(\.chord.name), ["C", "Am", "F", "G"])
+        let names = blocks.map { block in result.chords.first { $0.ticks.contains(block.startTick + 360) }?.chord.name }
+        XCTAssertEqual(names, ["C", "Am", "F", "G"], "\(result.chords.map { ($0.startTick, $0.chord.name) })")
+    }
+}

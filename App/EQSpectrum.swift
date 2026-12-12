@@ -139,6 +139,32 @@ final class SpectrumFFT {
         }
     }
 
+    /// Combine channel powers after the transform so opposite phases cannot cancel.
+    func power(_ buffer: AVAudioPCMBuffer, decimation: Int) -> [Float] {
+        guard let channels = buffer.floatChannelData else { return [] }
+        let frames = Int(buffer.frameLength)
+        let count = min(size, frames / decimation)
+        let offset = (size - count) / 2
+        for i in 0..<size {
+            left[i] = 0
+            right[i] = 0
+        }
+        let rightIndex = min(1, Int(buffer.format.channelCount) - 1)
+        for i in 0..<count {
+            var l: Float = 0, r: Float = 0
+            for j in 0..<decimation {
+                let index = (i * decimation + j) * buffer.stride
+                l += channels[0][index]
+                r += channels[rightIndex][index]
+            }
+            left[offset + i] = l / Float(decimation)
+            right[offset + i] = r / Float(decimation)
+        }
+        transform(&left, power: &leftPower)
+        transform(&right, power: &rightPower)
+        return vDSP.maximum(leftPower, rightPower)
+    }
+
     func measure(_ capture: SpectrumCapture) -> SpectrumFrame? {
         guard let rate = capture.read(left: &left, right: &right), rate > 0 else { return nil }
         transform(&left, power: &leftPower)
