@@ -387,7 +387,37 @@ struct PlaybackWindow {
         track.addEvent(event, at: Double(padding + note.startTick) / ppq)
     }
 
+    // Chase values from before the window. A looping sequence must also
+    // restore neutral controllers if a change first occurs mid-cycle.
+    private func controls(_ part: MIDITrack) -> [MIDIControlPoint] {
+        var points = part.clippedControls(to: range)
+        guard looping else { return points }
+        for kind in [MIDIControlPoint.Kind.bend, .modulation] {
+            if let first = points.first(where: { $0.kind == kind }), first.tick > 0 {
+                points.insert(MIDIControlPoint(tick: 0, kind: kind, value: 0), at: 0)
+            }
+        }
+        return points
+    }
+
+    private func add(_ point: MIDIControlPoint, to track: AVMusicTrack) {
+        guard point.kind.range.contains(point.value) else { return }
+        let beat = Double(padding + point.tick) / ppq
+        // Channel 1 carries held notes started by a live edit.
+        for channel: UInt32 in [0, 1] {
+            switch point.kind {
+            case .bend:
+                let event = AVMIDIPitchBendEvent(channel: channel, value: UInt32(point.value + 8192))
+                track.addEvent(event, at: beat)
+            case .modulation:
+                let event = AVMIDIControlChangeEvent(channel: channel, messageType: .modWheel, value: UInt32(point.value))
+                track.addEvent(event, at: beat)
+            }
+        }
+    }
+
     func write(_ part: MIDITrack, to track: AVMusicTrack) {
+        for point in controls(part) { add(point, to: track) }
         for note in part.clipped(to: range) { add(note, to: track) }
         track.lengthInBeats = length
         if looping {
@@ -398,23 +428,56 @@ struct PlaybackWindow {
     }
 
     // Compare sounding values, since regenerating accompaniment and expanding loops assign new IDs.
-    func replace(_ before: MIDITrack, with after: MIDITrack, on track: AVMusicTrack) {
-        let old = Dictionary(grouping: before.clipped(to: range), by: \.startTick)
-        let new = Dictionary(grouping: after.clipped(to: range), by: \.startTick)
+    func replace(_ before: MIDITrack, with after: MIDITrack, on track: AVMusicTrack,
+                 previousWindow: PlaybackWindow? = nil) {
+        let prior = previousWindow ?? self
+        // Avoid expanding every looped note during a controller-only drag.
+        let timelineChanged = prior.range != range || before.loopedRegions != after.loopedRegions
+        let notesChanged = timelineChanged || before.notes != after.notes
+        let controlsChanged = timelineChanged || before.controls != after.controls
+        let old = Dictionary(grouping: notesChanged ? before.clipped(to: prior.range) : [], by: \.startTick)
+        let new = Dictionary(grouping: notesChanged ? after.clipped(to: range) : [], by: \.startTick)
         let changed = Set(old.keys).union(new.keys).filter { tick in
             guard let a = old[tick], let b = new[tick] else { return true }
             return !a.elementsEqual(b) { $0.pitch == $1.pitch && $0.durationTicks == $1.durationTicks && $0.velocity == $1.velocity }
         }
-        guard let first = changed.min(), let last = changed.max() else { return }
-        let span = AVMakeBeatRange(max(0, Double(first + padding) - 0.5) / ppq, Double(last - first + 1) / ppq)
-        // Clearing an empty music track raises an exception. Only remove actual onsets.
-        track.enumerateEvents(in: span) { _, beat, remove in
-            let tick = Int((beat.pointee * ppq).rounded()) - padding
-            if changed.contains(tick) { remove.pointee = true }
+        let oldControls = Dictionary(grouping: controlsChanged ? prior.controls(before) : [], by: \.tick)
+        let newControls = Dictionary(grouping: controlsChanged ? controls(after) : [], by: \.tick)
+        let edited = Set(oldControls.keys).union(newControls.keys).filter { oldControls[$0] != newControls[$0] }
+        let affected = changed.union(edited)
+        if let first = affected.min(), let last = affected.max() {
+            let span = AVMakeBeatRange(max(0, Double(first + padding) - 0.5) / ppq, Double(last - first + 1) / ppq)
+            // Clearing an empty music track raises an exception. Never remove
+            // unrelated note-ons when editing a controller at the same tick.
+            track.enumerateEvents(in: span) { event, beat, remove in
+                let tick = Int((beat.pointee * ppq).rounded()) - padding
+                if event is AVMIDINoteEvent {
+                    if changed.contains(tick) { remove.pointee = true }
+                } else if edited.contains(tick), event is AVMIDIPitchBendEvent || event is AVMIDIControlChangeEvent {
+                    remove.pointee = true
+                }
+            }
+            for tick in edited.sorted() {
+                for point in newControls[tick] ?? [] { add(point, to: track) }
+            }
+            for tick in changed.sorted() {
+                for note in new[tick] ?? [] { add(note, to: track) }
+            }
         }
-        for tick in changed.sorted() {
-            for note in new[tick] ?? [] { add(note, to: track) }
+        if prior.length != length { track.lengthInBeats = length }
+    }
+
+    func expression(_ part: MIDITrack, at tick: Int) -> MIDIExpression {
+        // Rounding a playhead immediately before a wrap can yield the exclusive end.
+        let at = looping && tick == range.upperBound ? range.lowerBound : max(range.lowerBound, min(tick, range.upperBound - 1))
+        var value = MIDIExpression()
+        for point in part.clippedControls(to: at..<(at + 1)) {
+            switch point.kind {
+            case .bend: value.bend = point.value
+            case .modulation: value.modulation = point.value
+            }
         }
+        return value
     }
 
     func held(_ part: MIDITrack, at tick: Int) -> [Int: MIDINote] {
@@ -452,6 +515,7 @@ final class MIDITransport: ObservableObject {
             return
         }
         guard var window, let sequencer, let engine else { return }
+        let previousWindow = window
         let end = song.bars * MIDIComposition.ticksPerBar
         if resize {
             let current = tick(bpm: old.bpm)
@@ -514,12 +578,21 @@ final class MIDITransport: ObservableObject {
                     try join(after, in: song, window: window, engine: engine, clock: sequencer)
                     continue
                 }
-                if before.program != after.program || before.drums != after.drums || before.variation != after.variation {
+                let voiceChanged = before.program != after.program || before.drums != after.drums || before.variation != after.variation
+                if voiceChanged {
                     sampler.sendController(120, withValue: 0, onChannel: 0)
                     try loadVoice(after, into: sampler)
                 }
-                if before.notes != after.notes || before.loopedRegions != after.loopedRegions {
-                    window.replace(before, with: after, on: track)
+                let timelineChanged = previousWindow.range != window.range || before.loopedRegions != after.loopedRegions
+                let notesChanged = timelineChanged || before.notes != after.notes
+                let controlsChanged = timelineChanged || before.controls != after.controls
+                if notesChanged || controlsChanged {
+                    window.replace(before, with: after, on: track, previousWindow: previousWindow)
+                }
+                if controlsChanged || voiceChanged {
+                    chaseControls(after, sampler: sampler, window: window, bpm: song.bpm)
+                }
+                if notesChanged {
                     chase(before, after, sampler: sampler, window: window, bpm: song.bpm)
                 }
             }
@@ -554,6 +627,7 @@ final class MIDITransport: ObservableObject {
         addedSequences[part.id] = sequence
         instruments[part.id] = sampler
         musicTracks[part.id] = track
+        chaseControls(part, sampler: sampler, window: window, bpm: song.bpm)
         chase(MIDITrack(), part, sampler: sampler, window: window, bpm: song.bpm)
     }
 
@@ -592,6 +666,14 @@ final class MIDITransport: ObservableObject {
         StemPlayer.mix(next, song: song)
         let at = AVAudioTime(hostTime: mach_absolute_time())
         for player in next { player.node.play(at: at) }
+    }
+
+    private func chaseControls(_ part: MIDITrack, sampler: AVAudioUnitSampler, window: PlaybackWindow, bpm: Int) {
+        let value = window.expression(part, at: tick(bpm: bpm))
+        for channel: UInt8 in [0, 1] {
+            sampler.sendPitchBend(value.pitchBendValue, onChannel: channel)
+            sampler.sendController(1, withValue: UInt8(value.modulation), onChannel: channel)
+        }
     }
 
     /// Start newly held notes on a separate channel so the previous sequence's pending

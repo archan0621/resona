@@ -68,3 +68,110 @@ final class AuditionMixTests: XCTestCase {
         return url
     }
 }
+
+extension AuditionMixTests {
+    private func events(_ track: AVMusicTrack) -> [String] {
+        var result = [String]()
+        track.enumerateEvents(in: AVMakeBeatRange(0, 16)) { event, beat, _ in
+            let tick = Int((beat.pointee * 480).rounded())
+            if let bend = event as? AVMIDIPitchBendEvent {
+                result.append("\(tick) bend \(bend.channel) \(bend.value)")
+            } else if let cc = event as? AVMIDIControlChangeEvent {
+                result.append("\(tick) cc\(cc.messageType.rawValue) \(cc.channel) \(cc.value)")
+            } else if let note = event as? AVMIDINoteEvent {
+                result.append("\(tick) note \(note.key) \(note.velocity)")
+            }
+        }
+        return result.sorted()
+    }
+
+    func testControlChaseCycleWrapAndSelectiveRefresh() throws {
+        let engine = AVAudioEngine()
+        let sequence = AVAudioSequencer(audioEngine: engine)
+        let track = sequence.createAndAppendTrack()
+        let window = PlaybackWindow(end: 3840, start: 480, cycle: 480..<960, leadInBeats: 0)
+        var part = MIDITrack(notes: [MIDINote(pitch: 69, startTick: 480), MIDINote(pitch: 72, startTick: 720)])
+        part.controls = [.init(tick: 120, kind: .bend, value: -256),
+                         .init(tick: 720, kind: .modulation, value: 75),
+                         .init(tick: 840, kind: .bend, value: 8191),
+                         .init(tick: 960, kind: .modulation, value: 9)]
+        window.write(part, to: track)
+        XCTAssertTrue(track.isLoopingEnabled)
+        XCTAssertEqual(track.loopRange.length, 1)
+        let initial = events(track)
+        XCTAssertEqual(initial, ["0 bend 0 7936", "0 bend 1 7936", "0 cc1 0 0", "0 cc1 1 0",
+                                 "0 note 69 96", "240 cc1 0 75", "240 cc1 1 75", "240 note 72 96",
+                                 "360 bend 0 16383", "360 bend 1 16383"].sorted())
+        XCTAssertEqual(window.expression(part, at: 480), MIDIExpression(bend: -256))
+        XCTAssertEqual(window.expression(part, at: 840), MIDIExpression(bend: 8191, modulation: 75))
+        XCTAssertEqual(window.expression(part, at: 960), MIDIExpression(bend: -256))
+        var notesOnly = part
+        notesOnly.controls = []
+        window.replace(part, with: notesOnly, on: track)
+        XCTAssertEqual(events(track), ["0 note 69 96", "240 note 72 96"])
+        window.replace(notesOnly, with: part, on: track)
+        XCTAssertEqual(events(track), initial)
+        var updated = part
+        updated.notes[1].velocity = 44
+        window.replace(part, with: updated, on: track)
+        XCTAssertEqual(events(track), initial.map { $0 == "240 note 72 96" ? "240 note 72 44" : $0 })
+    }
+
+    func testControllerSeekAndCountInOffsets() {
+        let engine = AVAudioEngine()
+        let sequence = AVAudioSequencer(audioEngine: engine)
+        var part = MIDITrack()
+        part.controls = [.init(tick: 0, kind: .modulation, value: 120),
+                         .init(tick: 240, kind: .bend, value: -8192),
+                         .init(tick: 480, kind: .bend, value: 0)]
+        let seek = PlaybackWindow(end: 1920, start: 300, cycle: nil, leadInBeats: 0)
+        let track = sequence.createAndAppendTrack()
+        seek.write(part, to: track)
+        XCTAssertEqual(events(track), ["0 bend 0 0", "0 bend 1 0", "0 cc1 0 120", "0 cc1 1 120",
+                                       "180 bend 0 8192", "180 bend 1 8192"])
+        let countIn = PlaybackWindow(end: 1920, start: 0, cycle: nil, leadInBeats: 1)
+        let padded = sequence.createAndAppendTrack()
+        countIn.write(part, to: padded)
+        XCTAssertEqual(events(padded), ["480 cc1 0 120", "480 cc1 1 120", "720 bend 0 0", "720 bend 1 0",
+                                        "960 bend 0 8192", "960 bend 1 8192"])
+    }
+
+    func testWAVPitchBendChangesASustainedNoteAndReturnsToCenter() throws {
+        var song = MIDIComposition(bars: 1, notes: [MIDINote(pitch: 69, startTick: 0, durationTicks: 1680)])
+        song.current.program = 80
+        song.current.controls = [.init(tick: 480, kind: .bend, value: 8191),
+                                 .init(tick: 960, kind: .bend, value: 0)]
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MIDITransport.renderWAV(song, to: url)
+        let file = try AVAudioFile(forReading: url)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 8192))
+        // Measure the strongest frequency around A4, away from each wheel transition.
+        func peak(at frame: AVAudioFramePosition) throws -> Int {
+            file.framePosition = frame
+            try file.read(into: buffer)
+            let samples = try XCTUnwrap(buffer.floatChannelData)[0]
+            var strongest = 0.0
+            var frequency = 0
+            for hz in 380...540 {
+                let coefficient = 2 * cos(2 * Double.pi * Double(hz) / file.processingFormat.sampleRate)
+                var recent = 0.0
+                var prior = 0.0
+                for i in 0..<Int(buffer.frameLength) {
+                    let next = Double(samples[i]) + coefficient * recent - prior
+                    prior = recent
+                    recent = next
+                }
+                let power = recent * recent + prior * prior - coefficient * recent * prior
+                if power > strongest { strongest = power; frequency = hz }
+            }
+            return frequency
+        }
+        let before = try peak(at: 8000)
+        let bent = try peak(at: 30000)
+        let after = try peak(at: 52000)
+        XCTAssertTrue((425...455).contains(before), "Expected A4, measured \(before) Hz")
+        XCTAssertGreaterThan(bent, before + 20)
+        XCTAssertLessThanOrEqual(abs(after - before), 4)
+    }
+}
