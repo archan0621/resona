@@ -178,6 +178,7 @@ extension MIDIComposition {
             track.notes = notes.sorted { $0.startTick < $1.startTick }
             result.tracks[index] = track
         }
+        guard result.hasSafeLoopExpansion else { return nil }
         result.active = group.firstTrack + rows
         self = result
         return selection

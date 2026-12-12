@@ -30,6 +30,53 @@ extension MIDIRegion {
 extension MIDITrack {
     var loopedRegions: [MIDIRegion] { regionLayout?.filter { $0.loopPeriod != nil } ?? [] }
 
+    // Count only generated events. A long recording without loops has no expansion cost.
+    // Check bounds before any addition because project data can still be unvalidated.
+    fileprivate func fitsLoopBudget(_ remaining: inout Int) -> Bool {
+        guard let layout = regionLayout, layout.contains(where: { $0.loopPeriod != nil }) else { return true }
+        let limit = 1024 * meter.barTicks
+        var previous = 0
+        for block in layout {
+            guard block.startTick >= previous, block.startTick < limit, block.durationTicks > 0,
+                  block.durationTicks <= limit - block.startTick else { return false }
+            if let period = block.loopPeriod, period <= 0 || period >= block.durationTicks { return false }
+            previous = block.endTick
+        }
+        func loop(at tick: Int) -> MIDIRegion? {
+            var lo = 0
+            var hi = layout.count
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if layout[mid].endTick <= tick { lo = mid + 1 } else { hi = mid }
+            }
+            guard lo < layout.count, layout[lo].loopPeriod != nil, layout[lo].startTick <= tick else { return nil }
+            return layout[lo]
+        }
+        for note in notes {
+            guard let block = loop(at: note.startTick) else { continue }
+            // A note in the repeat portion would force reconciliation to flatten it.
+            guard note.startTick < block.sourceEnd else { return false }
+            remaining -= (block.endTick - 1 - note.startTick) / block.sourceLength
+            if remaining < 0 { return false }
+        }
+        var lastBlock: UUID?
+        var lanes = Set<MIDIControlPoint.Kind>()
+        for point in controls {
+            guard let block = loop(at: point.tick), point.tick < block.sourceEnd else { continue }
+            if lastBlock != block.id {
+                lastBlock = block.id
+                lanes.removeAll(keepingCapacity: true)
+            }
+            remaining -= (block.endTick - 1 - point.tick) / block.sourceLength
+            // A lane without a downbeat event may need one reset per pass.
+            if lanes.insert(point.kind).inserted && point.tick != block.startTick {
+                remaining -= (block.durationTicks - 1) / block.sourceLength
+            }
+            if remaining < 0 { return false }
+        }
+        return true
+    }
+
     func loopNotes(in range: Range<Int>? = nil) -> [MIDINote] {
         let loops = loopedRegions
         guard !loops.isEmpty else { return [] }
@@ -85,17 +132,23 @@ extension MIDITrack {
         return events
     }
 
-    mutating func setLoop(_ id: UUID, until requested: Int?, limit: Int) {
+    @discardableResult
+    mutating func setLoop(_ id: UUID, until requested: Int?, limit: Int) -> Bool {
         var layout = regions
-        guard let index = layout.firstIndex(where: { $0.id == id }) else { return }
+        guard (1...1024).contains(limit), let index = layout.firstIndex(where: { $0.id == id }) else { return false }
         let region = layout[index]
         let next = index + 1 < layout.count ? layout[index + 1].startTick : limit * meter.barTicks
         let end = max(region.sourceEnd, min(next, requested ?? region.sourceEnd))
-        moveControlResets(at: region.endTick, to: end)
         layout[index].loopPeriod = end > region.sourceEnd ? region.sourceLength : nil
         layout[index].durationTicks = end - region.startTick
-        regionLayout = layout
-        if end == region.sourceEnd { reconcileRegions() }
+        var candidate = self
+        candidate.moveControlResets(at: region.endTick, to: end)
+        candidate.regionLayout = layout
+        var remaining = MIDIComposition.loopEventLimit
+        guard candidate.fitsLoopBudget(&remaining) else { return false }
+        if end == region.sourceEnd { candidate.reconcileRegions() }
+        self = candidate
+        return true
     }
 
     /// Materialize only this loop, leaving other linked regions intact.
@@ -122,15 +175,33 @@ extension MIDITrack {
 }
 
 extension MIDIComposition {
-    mutating func toggleLoops(_ selection: Set<RegionKey>) {
-        guard let group = MIDIRegionGroup(self, selection: selection) else { return }
-        let disable = group.lanes.flatMap(\.regions).allSatisfy { $0.loopPeriod != nil }
-        let target = disable ? nil : endTick
-        for lane in group.lanes {
-            for region in lane.regions {
-                tracks[lane.index].setLoop(region.id, until: target, limit: bars)
+    static let loopEventLimit = 500_000
+
+    var hasSafeLoopExpansion: Bool {
+        var remaining = Self.loopEventLimit
+        return tracks.allSatisfy { $0.fitsLoopBudget(&remaining) }
+    }
+
+    @discardableResult
+    mutating func toggleLoops(_ selection: Set<RegionKey>) -> Bool {
+        guard !selection.isEmpty else { return false }
+        var selected = [(Int, MIDIRegion)]()
+        let ids = Set(selection.map(\.track))
+        for (index, track) in tracks.enumerated() where ids.contains(track.id) {
+            for block in track.regions where selection.contains(RegionKey(track: track.id, region: block.id)) {
+                selected.append((index, block))
             }
         }
+        guard selected.count == selection.count else { return false }
+        let disable = selected.allSatisfy { $0.1.loopPeriod != nil }
+        let target = disable ? nil : endTick
+        var candidate = self
+        for (index, region) in selected {
+            guard candidate.tracks[index].setLoop(region.id, until: target, limit: bars) else { return false }
+        }
+        guard candidate.hasSafeLoopExpansion else { return false }
+        self = candidate
+        return true
     }
 }
 

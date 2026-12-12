@@ -64,7 +64,8 @@ struct MIDIProject: Codable, Equatable {
               song.tracks.indices.contains(song.active), song.tracks.count < 65535,
               Set(song.tracks.map(\.id)).count == song.tracks.count else { throw Failure.invalid }
         let end = song.endTick
-        guard KeyChange.valid(song.keyChanges, limit: end), ChordBlock.valid(song.chords, limit: end) else { throw Failure.invalid }
+        guard KeyChange.valid(song.keyChanges, limit: end), ChordBlock.valid(song.chords, limit: end),
+              song.hasSafeLoopExpansion else { throw Failure.invalid }
         let audioIDs = song.stems.flatMap { $0.regions.map(\.id) }
         guard Set(audioIDs).count == audioIDs.count else { throw Failure.invalid }
         for track in song.tracks {

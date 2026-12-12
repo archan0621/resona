@@ -578,3 +578,78 @@ extension ArrangementMeterTests {
         }
     }
 }
+
+extension ArrangementMeterTests {
+    func testLoopBudgetRejectsExcessBeforeMovingResetsOrChangingLayout() {
+        let block = MIDIRegion(startTick: 0, durationTicks: 1)
+        var part = MIDITrack(notes: [MIDINote(pitch: 60, startTick: 0, durationTicks: 1)],
+                             regionLayout: [block])
+        part.controls = [.init(tick: 1, kind: .bend, value: 0)]
+        let original = part
+        let exact = MIDIComposition.loopEventLimit + 1
+        XCTAssertFalse(part.setLoop(block.id, until: exact + 1, limit: 1024))
+        XCTAssertEqual(part, original)
+        XCTAssertTrue(part.setLoop(block.id, until: exact, limit: 1024))
+        XCTAssertEqual(part.regions.first?.endTick, exact)
+        XCTAssertEqual(part.controls.first?.tick, exact)
+        XCTAssertTrue(part.setLoop(block.id, until: nil, limit: 1024))
+        XCTAssertEqual(part, original)
+    }
+
+    func testProjectRejectsExcessiveLoopsAndInvalidBoundsWithoutExpanding() throws {
+        var song = MIDIComposition(bars: 1024, meter: MIDIMeter(16, 2))
+        var block = MIDIRegion(startTick: 0, durationTicks: song.endTick)
+        block.loopPeriod = 1
+        song.notes = [MIDINote(pitch: 60, startTick: 0, durationTicks: 1)]
+        song.current.regionLayout = [block]
+        XCTAssertFalse(song.hasSafeLoopExpansion)
+        XCTAssertThrowsError(try MIDIProject(song).data())
+        let invalid = try JSONEncoder().encode(MIDIProject(song))
+        XCTAssertThrowsError(try MIDIProject.read(invalid))
+        block.startTick = Int.max
+        song.current.regionLayout = [block]
+        XCTAssertFalse(song.hasSafeLoopExpansion)
+        block.startTick = 0
+        block.loopPeriod = 0
+        song.current.regionLayout = [block]
+        XCTAssertFalse(song.hasSafeLoopExpansion)
+    }
+
+    func testLoopBudgetCountsControllerResetsAndAcceptsNormalLongProject() throws {
+        var song = MIDIComposition(bars: 1024, meter: MIDIMeter(16, 2))
+        let block = MIDIRegion(startTick: 0, durationTicks: 48)
+        song.current.regionLayout = [block]
+        song.current.controls = [.init(tick: 10, kind: .modulation, value: 90)]
+        let original = song
+        XCTAssertFalse(song.current.setLoop(block.id, until: song.endTick, limit: song.bars))
+        XCTAssertEqual(song, original)
+
+        song.current.resizeRegion(block.id, bars: 1, limit: song.bars)
+        XCTAssertTrue(song.current.setLoop(block.id, until: song.endTick, limit: song.bars))
+        XCTAssertEqual(song.current.playbackControls.count, 2047)
+        XCTAssertEqual(song.current.playbackControls.last?.tick, 1023 * song.meter.barTicks + 10)
+        XCTAssertEqual(try MIDIProject.read(MIDIProject(song).data()).composition, song)
+    }
+
+    func testCombinedLoopBudgetRejectsToggleAndCopyAtomically() throws {
+        var song = MIDIComposition(bars: 1024, meter: MIDIMeter(16, 2))
+        let block = MIDIRegion(startTick: 0, durationTicks: 48)
+        song.notes = [MIDINote(pitch: 60, startTick: 0, durationTicks: 48)]
+        song.current.regionLayout = [block]
+        var other = song.current
+        other.id = UUID()
+        other.regionLayout = [MIDIRegion(startTick: 0, durationTicks: 48)]
+        song.tracks.append(other)
+        let first = RegionKey(track: song.current.id, region: block.id)
+        let second = RegionKey(track: other.id, region: other.regions[0].id)
+        let original = song
+        XCTAssertFalse(song.toggleLoops([first, second]))
+        XCTAssertEqual(song, original)
+        XCTAssertTrue(song.toggleLoops([first]))
+        song.tracks[1] = MIDITrack()
+        let group = try XCTUnwrap(MIDIRegionGroup(song, selection: [first]))
+        let looped = song
+        XCTAssertNil(song.placeGroup(group, delta: 0, rows: 1, copy: true))
+        XCTAssertEqual(song, looped)
+    }
+}
