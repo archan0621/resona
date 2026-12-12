@@ -55,7 +55,7 @@ struct MIDIStepRhythmControls: View {
         HStack(spacing: 4) {
             Picker("Step Length", selection: $rhythm.base) {
                 ForEach(MIDIStepRhythm.bases, id: \.self) { ticks in
-                    Text(ticks == 1920 ? "1 Bar" : "1/\(1920 / ticks)").tag(ticks)
+                    Text(ticks == 1920 ? "Whole Note" : "1/\(1920 / ticks)").tag(ticks)
                 }
             }
             .labelsHidden().frame(width: 62)
