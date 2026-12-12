@@ -93,6 +93,7 @@ struct MIDIEditorView: View {
     @StateObject private var transport = MIDITransport()
     @StateObject private var preview = MIDINotePreview()
     @State private var piano = MIDILivePiano()
+    @StateObject private var midiInput = MIDIInput()
     @AppStorage("resona.midi.audition") private var audition = true
     @AppStorage("resona.midi.velocityLane") private var showsVelocity = false
     @State private var scrollX = 0.0
@@ -342,14 +343,11 @@ struct MIDIEditorView: View {
                     .disabled(take != nil)
                 }
             }
-            if showsLivePiano {
-                LivePianoView(accent: accent, panel: panel, part: composition.current, piano: piano,
-                              mix: composition.monitorMix, input: $inputNotes,
-                              canStep: !transport.isPlaying && take == nil && !rendering,
-                              insert: insertStep, receive: capture) {
-                    closeKeyboard()
-                }
-            }
+            LivePianoView(accent: accent, panel: panel, part: composition.current,
+                          visible: showsLivePiano, midi: midiInput, piano: piano,
+                          mix: composition.monitorMix, input: $inputNotes,
+                          canStep: !transport.isPlaying && take == nil && !rendering,
+                          insert: insertStep, receive: capture, dismiss: closeKeyboard)
             if let errorMessage {
                 Label(errorMessage, systemImage: "exclamationmark.circle")
                     .foregroundStyle(.red)
@@ -379,6 +377,7 @@ struct MIDIEditorView: View {
         .onAppear {
             workspace.undoManager = undoManager
             restoreDraft()
+            midiInput.start()
             showsChords = !composition.chords.isEmpty
             activate(composition.active)
         }
@@ -454,7 +453,7 @@ struct MIDIEditorView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
             preview.stop()
         }
-        .onDisappear { workspace.editing(false); stopPlayback(); preview.close() }
+        .onDisappear { workspace.editing(false); stopPlayback(); midiInput.stop(); preview.close() }
         .onDeleteCommand { if take == nil { deleteSelected() } }
         .fileExporter(isPresented: $exportingMIDI, item: midiExport,
                       contentTypes: [.midi], defaultFilename: midiExport?.filename ?? "Resona MIDI") { result in
@@ -555,7 +554,8 @@ struct MIDIEditorView: View {
                 .tint(showsLivePiano ? accent : nil)
                 .keyboardShortcut("k", modifiers: .command)
                 .accessibilityLabel("Piano")
-                .help("Play the selected instrument with the computer keyboard (⌘K)")
+                .help("Play the selected instrument (⌘K) · Right-click for MIDI inputs")
+                .contextMenu { MIDIInputOptions(midi: midiInput) }
                 Button {
                     if showsMixer { showsMixer = false; showsInspector = true; isFocused = false }
                     else { showsInspector.toggle() }
@@ -575,6 +575,11 @@ struct MIDIEditorView: View {
         .background(MIDIKeyInput { event in
             guard !readingAudio else { return false }
             let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+            if event.type == .keyDown, event.keyCode == 15, modifiers == .shift,
+               !(event.window?.firstResponder is NSTextView) {
+                if !event.isARepeat { recallPerformance() }
+                return true
+            }
             if event.type == .keyDown, !(event.window?.firstResponder is NSTextView),
                modifiers == .option || modifiers == [.option, .shift],
                event.keyCode == 125 || event.keyCode == 126, !selectedNotes.isEmpty {
@@ -641,7 +646,6 @@ struct MIDIEditorView: View {
                     .foregroundStyle(canRecall ? Color.red : Color.secondary)
             }
             .accessibilityLabel("Flashback Capture")
-            .keyboardShortcut("r", modifiers: .shift)
             .help("Flashback Capture (⇧R) · Restore recent MIDI notes · Right-click for timing")
             .disabled(!canRecall)
             .contextMenu {

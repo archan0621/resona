@@ -6,6 +6,10 @@ struct LivePianoView: View {
     let panel: Color
     let part: MIDITrack
 
+    let visible: Bool
+    let midi: MIDIInput
+    @State private var held = MIDIHeldKeys()
+    @State private var prepared = false
     let piano: MIDILivePiano
     let mix: InstrumentMix
     @Binding var input: ChordInput
@@ -38,9 +42,62 @@ struct LivePianoView: View {
     private var basePitch: Int { 60 + octaveShift * 12 }
 
     var body: some View {
+        VStack(spacing: 0) {
+            if visible { keyboardPanel }
+            else { Color.clear.frame(height: 0).accessibilityHidden(true) }
+        }
+        .onReceive(midi.events) { event in
+            switch event {
+            case .message(let origin, let action):
+                guard NSApp.isActive, NSApp.keyWindow?.attachedSheet == nil else { return }
+                switch action {
+                case .note(_, 1...), .pedal(true): guard prepareIfNeeded() else { return }
+                default: break
+                }
+                if case .reset = action { step.cancel() }
+                play(held.route(action, from: origin))
+            case .disconnect(let source):
+                step.cancel()
+                play(held.release(source: source))
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
+            releaseAll()
+        }
+        .onChange(of: canStep) { if !canStep { autoStep = false } }
+        .onChange(of: autoStep) { step.cancel() }
+        .onChange(of: visible) {
+            if visible { _ = prepareIfNeeded() }
+            else {
+                autoStep = false
+                step.cancel()
+                play(held.release(source: 0))
+                heldKeys.removeAll()
+                mousePitch = nil
+                sustain = false
+            }
+        }
+        .onAppear(perform: prepareInstrument)
+        .onChange(of: part.id) { prepareInstrument() }
+        .onChange(of: part.voice?.id) { prepareInstrument() }
+        .onChange(of: mix) { piano.apply(mix) }
+        .onDisappear {
+            releaseAll()
+            piano.close()
+            prepared = false
+        }
+    }
+
+    private var keyboardPanel: some View {
         VStack(spacing: 9) {
             HStack(spacing: 12) {
-                Label(part.instrument, systemImage: "pianokeys").font(.headline)
+                Label(part.instrument, systemImage: "pianokeys").font(.headline).lineLimit(1)
+                Menu { MIDIInputOptions(midi: midi) } label: {
+                    Label("MIDI In", systemImage: "cable.connector")
+                }
+                .fixedSize()
+                .accessibilityLabel("MIDI Inputs")
+                .help("Choose external MIDI ports")
                 if !part.drums, !input.velocities.isEmpty {
                     Text(input.label).font(.headline).foregroundStyle(accent)
                         .lineLimit(1).accessibilityLabel("Live Chord").accessibilityValue(input.label)
@@ -85,19 +142,6 @@ struct LivePianoView: View {
         .background(panel)
         .overlay(alignment: .top) { Rectangle().fill(accent.opacity(0.4)).frame(height: 1) }
         .background(MIDIKeyInput(handle: handleKey))
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
-            releaseAll()
-        }
-        .onChange(of: canStep) { if !canStep { autoStep = false } }
-        .onChange(of: autoStep) { step.cancel() }
-        .onAppear(perform: prepareInstrument)
-        .onChange(of: part.id) { prepareInstrument() }
-        .onChange(of: part.voice?.id) { prepareInstrument() }
-        .onChange(of: mix) { piano.apply(mix) }
-        .onDisappear {
-            releaseAll()
-            piano.close()
-        }
     }
 
     private var stepControls: some View {
@@ -154,10 +198,21 @@ struct LivePianoView: View {
         releaseAll()
         soundingTrack = part.id
         piano.close()
+        prepared = false
+        if visible { _ = prepareIfNeeded() }
+    }
+
+    private func prepareIfNeeded() -> Bool {
+        if prepared { return true }
         do {
             try piano.prepare(part, mix: mix)
+            prepared = true
             audioError = nil
-        } catch { audioError = error.localizedDescription }
+            return true
+        } catch {
+            audioError = error.localizedDescription
+            return false
+        }
     }
 
     private var keyboard: some View {
@@ -255,36 +310,39 @@ struct LivePianoView: View {
         return true
     }
 
+    @discardableResult
+    private func play(_ events: [MIDITake.Event]) -> Bool {
+        for event in events {
+            switch event {
+            case .press(let pitch, let velocity):
+                do { try piano.noteOn(UInt8(pitch), velocity: UInt8(velocity)) }
+                catch { audioError = error.localizedDescription; return false }
+            case .lift(let pitch): piano.noteOff(UInt8(pitch))
+            case .pedal(let down): piano.setSustain(down)
+            }
+            send(event)
+        }
+        return true
+    }
+
     private func sound(_ pitch: UInt8) -> Bool {
         if mousePitch == pitch || heldKeys.values.contains(pitch) { return true }
-        do {
-            try piano.noteOn(pitch, velocity: UInt8(velocity))
-            send(.pedal(sustain))
-            send(.press(Int(pitch), velocity))
-            piano.setSustain(sustain)
-            audioError = nil
-            return true
-        } catch {
-            audioError = error.localizedDescription
-            return false
-        }
+        guard prepareIfNeeded() else { return false }
+        return play(held.route(.note(pitch, UInt8(velocity)), from: .local))
     }
 
     private func lift(_ pitch: UInt8) {
-        piano.noteOff(pitch)
-        send(.lift(Int(pitch)))
+        play(held.route(.note(pitch, 0), from: .local))
     }
 
     private func toggleSustain() {
         sustain.toggle()
-        send(.pedal(sustain))
-        piano.setSustain(sustain)
+        play(held.route(.pedal(sustain), from: .local))
     }
 
     private func releaseAll() {
         step.cancel()
-        for pitch in Set(heldKeys.values).union(mousePitch.map { [$0] } ?? []) { lift(pitch) }
-        send(.pedal(false))
+        play(held.release())
         piano.silence()
         heldKeys.removeAll()
         mousePitch = nil
@@ -323,5 +381,22 @@ struct MIDIKeyInput: NSViewRepresentable {
         var handle: (NSEvent) -> Bool
 
         init(handle: @escaping (NSEvent) -> Bool) { self.handle = handle }
+    }
+}
+
+struct MIDIInputOptions: View {
+    @ObservedObject var midi: MIDIInput
+
+    var body: some View {
+        Section("MIDI Inputs") {
+            if let error = midi.error { Text(error) }
+            if midi.sources.isEmpty { Text("No MIDI devices connected") }
+            ForEach(midi.sources) { source in
+                Toggle(source.name, isOn: Binding(
+                    get: { midi.connected.contains(source.id) },
+                    set: { midi.enable(source, $0) }))
+            }
+            Button("Refresh MIDI Inputs") { midi.start() }
+        }
     }
 }
