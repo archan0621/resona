@@ -2981,3 +2981,58 @@ extension MIDICompositionTests {
         XCTAssertEqual(workspace.composition.tracks[1].notes.first?.velocity, 1)
     }
 }
+
+extension MIDICompositionTests {
+    func testBrushInterpolatesBothDirectionsAndLocksPitch() throws {
+        var song = MIDIComposition(bars: 2, notes: [])
+        var brush = try XCTUnwrap(MIDIBrush(song, scope: .track, tick: 490, pitch: 60,
+                                            timing: .init(step: 120), scale: .init(), pattern: nil))
+        brush.paint(&song, tick: 0, pitch: 64, shift: false)
+        XCTAssertEqual(song.notes.map(\.startTick), [480, 360, 240, 120, 0])
+        XCTAssertEqual(song.notes.map(\.pitch), [60, 62, 62, 64, 64])
+        brush.paint(&song, tick: 600, pitch: 75, shift: true)
+        brush.paint(&song, tick: 960, pitch: 80, shift: false)
+        XCTAssertEqual(song.notes.suffix(4).map(\.pitch), [60, 60, 60, 60])
+        XCTAssertEqual(brush.ids.count, 9)
+        XCTAssertEqual(Set(song.notes.map(\.startTick)).count, 9)
+        let midi = try MIDIComposition.readMIDI(song.midiData())
+        XCTAssertEqual(midi.notes.count, 9)
+        XCTAssertEqual(midi.notes.map(\.durationTicks), Array(repeating: 120, count: 9))
+    }
+
+    func testBrushPatternKeepsChordsRestsAndDynamicsInSelectedRegion() throws {
+        let pattern = try XCTUnwrap(MIDIBrushPattern([
+            MIDINote(pitch: 67, startTick: 120, durationTicks: 120, velocity: 72),
+            MIDINote(pitch: 60, startTick: 120, durationTicks: 240, velocity: 90),
+            MIDINote(pitch: 64, startTick: 360, durationTicks: 120, velocity: 65)
+        ], step: 120))
+        var song = MIDIComposition(bars: 2, notes: [])
+        let block = MIDIRegion(startTick: 480, durationTicks: 410)
+        song.current.regionLayout = [block]
+        let scope = RollScope.regions([RegionKey(track: song.current.id, region: block.id)])
+        let grid = TimeQuantizer(step: 60)
+        XCTAssertNil(MIDIBrush(song, scope: scope, tick: 0, pitch: 72, timing: grid, scale: nil, pattern: pattern))
+        var brush = try XCTUnwrap(MIDIBrush(song, scope: scope, tick: 480, pitch: 72,
+                                            timing: grid, scale: nil, pattern: pattern))
+        brush.paint(&song, tick: 1200, pitch: 72, shift: false)
+        XCTAssertEqual(song.notes.map(\.startTick), [480, 480, 600, 660, 660, 780, 840, 840])
+        XCTAssertEqual(song.notes.prefix(3).map(\.pitch), [79, 72, 76])
+        XCTAssertEqual(song.notes.prefix(3).map(\.velocity), [72, 90, 65])
+        XCTAssertEqual(song.notes.map(\.durationTicks), [60, 120, 60, 60, 120, 60, 50, 50])
+        XCTAssertEqual(song.current.regions, [block])
+    }
+
+    func testBrushDrumSwingAndExistingNotes() throws {
+        let hit = MIDINote(pitch: 37, startTick: 0, durationTicks: 100, velocity: 115)
+        var song = MIDIComposition(notes: [hit])
+        song.current.drums = true
+        var brush = try XCTUnwrap(MIDIBrush(song, scope: .track, tick: 0, pitch: 37,
+                                            timing: .init(step: 120, swing: 60), scale: .init(), pattern: nil))
+        brush.paint(&song, tick: 360, pitch: 37, shift: false)
+        XCTAssertEqual(song.notes.first, hit)
+        XCTAssertEqual(song.notes.map(\.startTick), [0, 144, 240, 384])
+        XCTAssertEqual(song.notes.map(\.durationTicks), [100, 96, 144, 96])
+        XCTAssertEqual(song.notes.map(\.pitch), [37, 37, 37, 37])
+        XCTAssertFalse(brush.ids.contains(hit.id))
+    }
+}
