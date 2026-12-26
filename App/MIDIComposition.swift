@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import Foundation
 
 struct MIDINote: Codable, Equatable, Identifiable, Sendable {
@@ -1362,6 +1363,7 @@ extension MIDIComposition {
 
 @MainActor
 final class MIDILivePiano {
+    let activity = MIDIActivityStream()
     private var graph: (engine: AVAudioEngine, sampler: AVAudioUnitSampler)?
 
     private(set) var levels = MixerLevels()
@@ -1402,43 +1404,56 @@ final class MIDILivePiano {
         }
         if let previous = pendingReleases.removeValue(forKey: pitch) {
             previous.cancel()
-            graph.sampler.stopNote(pitch, onChannel: 0)
+            release(pitch)
         }
         // Several crossed keys can arrive in one mouse event, before the next
         // audio render. Keep those attacks audible without retiming MIDI capture.
         minimumReleases[pitch] = pointer ? .now.advanced(by: .milliseconds(45)) : nil
         graph.sampler.startNote(pitch, withVelocity: velocity, onChannel: 0)
+        activity.send(.note(pitch, velocity))
+    }
+
+    private func release(_ pitch: UInt8) {
+        guard let graph else { return }
+        graph.sampler.stopNote(pitch, onChannel: 0)
+        activity.send(.note(pitch, 0))
     }
 
     func noteOff(_ pitch: UInt8) {
         guard let deadline = minimumReleases.removeValue(forKey: pitch), deadline > .now else {
-            graph?.sampler.stopNote(pitch, onChannel: 0)
+            release(pitch)
             return
         }
         pendingReleases[pitch] = Task { [weak self] in
             try? await Task.sleep(until: deadline, clock: .continuous)
             guard !Task.isCancelled, let self else { return }
-            graph?.sampler.stopNote(pitch, onChannel: 0)
+            release(pitch)
             pendingReleases[pitch] = nil
         }
     }
 
     func setSustain(_ enabled: Bool) {
+        let previous = expression[.sustain]
         expression[.sustain] = enabled ? 127 : 0
-        graph?.sampler.sendController(64, withValue: UInt8(expression[.sustain]), onChannel: 0)
+        guard let graph else { return }
+        graph.sampler.sendController(64, withValue: UInt8(expression[.sustain]), onChannel: 0)
+        if previous != expression[.sustain] { activity.send(.pedal(enabled)) }
     }
 
     func setExpression(_ value: MIDIExpression) {
         // Pedal ownership is merged separately across hardware and typing keys.
         let pedal = expression[.sustain]
+        let previousBend = expression.bend
         for kind in MIDIControlPoint.Kind.allCases where kind != .bend && kind != .sustain {
-            if value[kind] != kind.neutral || value[kind] != expression[kind] {
-                graph?.sampler.sendController(UInt8(kind.rawValue), withValue: UInt8(value[kind]), onChannel: 0)
+            if let graph, value[kind] != kind.neutral || value[kind] != expression[kind] {
+                graph.sampler.sendController(UInt8(kind.rawValue), withValue: UInt8(value[kind]), onChannel: 0)
+                if value[kind] != expression[kind] { activity.send(.controller(kind, value[kind])) }
             }
         }
         expression = value
         expression[.sustain] = pedal
         graph?.sampler.sendPitchBend(value.pitchBendValue, onChannel: 0)
+        if graph != nil, previousBend != value.bend { activity.send(.pitchBend(value.bend)) }
     }
 
     func silence() {
@@ -1448,6 +1463,7 @@ final class MIDILivePiano {
         setExpression(MIDIExpression())
         setSustain(false)
         graph?.sampler.sendController(120, withValue: 0, onChannel: 0)
+        if graph != nil { activity.send(.reset) }
     }
 
     func close() {
