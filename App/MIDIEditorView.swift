@@ -184,6 +184,7 @@ struct MIDIEditorView: View {
         sidePane = sidePane == pane ? nil : pane
     }
     @State private var showsMixer = false
+    @State private var stepEditor = false
     @State private var editingMixer = false
     @State private var eqTarget: EQTarget?
     @State private var showsInspector = true
@@ -934,7 +935,30 @@ struct MIDIEditorView: View {
                       editing: editMixer, activate: activate, openEQ: { eqTarget = $0 }) { showsMixer = false }
                 .id(projectID)
         } else {
-            editorArea
+            VStack(spacing: 0) {
+                Picker("Editor", selection: $stepEditor) {
+                    Text("Piano Roll").tag(false)
+                    Text("Step Sequencer").tag(true)
+                }
+                .pickerStyle(.segmented).labelsHidden().frame(width: 312, height: 36)
+                .frame(maxWidth: .infinity).background(panel)
+                Divider()
+                if stepEditor {
+                    StepSequencerView(song: $workspace.composition, tick: transport.tick(bpm: composition.bpm),
+                                      playing: transport.isPlaying, audition: { previewKey($0, held: false) },
+                                      editing: { began in
+                        workspace.editing(began)
+                        if !began {
+                            selectedNotes.formIntersection(composition.notes.map(\.id))
+                            checkpoint()
+                        }
+                    })
+                    .id(projectID)
+                    .disabled(rendering)
+                } else {
+                    editorArea
+                }
+            }
         }
     }
 
@@ -983,10 +1007,10 @@ struct MIDIEditorView: View {
                     .accessibilityLabel("Instrument Library")
                     .help("Instrument Library (Y when the keyboard is closed)")
                 Button {
-                    if showsMixer { showsMixer = false; showsInspector = true; isFocused = false }
+                    if showsMixer || stepEditor { showsMixer = false; stepEditor = false; showsInspector = true; isFocused = false }
                     else { showsInspector.toggle() }
                 } label: { Image(systemName: "sidebar.left") }
-                    .tint(showsInspector && !showsMixer ? .blue : nil)
+                    .tint(showsInspector && !showsMixer && !stepEditor ? .blue : nil)
                     .accessibilityLabel("Inspector")
                     .help("Toggle Inspector")
                 if geometry.size.width >= 900 { paneButton(.help, "questionmark.circle", "Quick Help") }
@@ -4735,7 +4759,8 @@ private extension MIDIEditorView {
         add("notesPad", "Project and Track Note Pads", "View", "메모 노트") { togglePane(.notes) }
         add("mediaBrowser", "File Browser", "View", "미디어 파일 탐색기") { togglePane(.files) }
         add("library", "Instrument Library", "View", "악기 라이브러리 음원 soundfont sf2", "Y") { showsLibrary.toggle() }
-        add("roll", "Show Piano Roll", "View", "피아노 롤 음표 편집") { showsMixer = false }
+        add("roll", "Show Piano Roll", "View", "피아노 롤 음표 편집") { showsMixer = false; stepEditor = false }
+        add("stepEditor", "Show Step Sequencer", "View", "스텝 시퀀서 드럼 패턴") { showsMixer = false; stepEditor = true }
         add("focus", "Focus Editor", "View", "전체 화면 확대 집중") { isFocused.toggle() }
         add("tempo", "Tempo Operations", "Arrangement", "템포 편집 속도 bpm", action: openTempoOperations)
         add("chords", "Toggle Chord Track", "Arrangement", "코드 진행 화음", "G") {
