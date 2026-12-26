@@ -22,6 +22,7 @@ struct AudioStemRow: View {
     @State private var origin = CGPoint.zero
     @State private var dragStart: AudioRegion?
     @State private var edit = AudioRegion.Edit.move
+    @State private var editingEnvelope: AudioRegion?
     private let blue = Color(red: 0.24, green: 0.65, blue: 1)
     private var grid: AudioFrameGrid { AudioFrameGrid(rate: stem.rate, tempoMap: tempoMap) }
 
@@ -74,6 +75,14 @@ struct AudioStemRow: View {
         }
         .frame(height: height)
         .contextMenu { trackActions }
+        .sheet(item: $editingEnvelope) { original in
+            AudioEnvelopeEditor(name: stem.name, rate: stem.rate, region: original) { result in
+                if let index = stem.regions.firstIndex(of: original) {
+                    stem.regions[index] = result
+                    select(result.id)
+                }
+            }
+        }
         .overlay(alignment: .bottom) { Divider() }
     }
 
@@ -130,6 +139,7 @@ struct AudioStemRow: View {
                 if dropped { analyze(original) }
             })
         .contextMenu {
+            Button("Region Gain & Fades…") { editingEnvelope = part }
             Button("Analyze Chords & Key…") { analyze(part) }
             Divider()
             Button("Split at Playhead    ⌘T") { perform(part.id, .split(playhead)) }
@@ -159,7 +169,10 @@ struct AudioStemRow: View {
         let color = stem.muted ? Color.gray : blue
         context.fill(outline, with: .color(color.opacity(selection == part.id ? 0.65 : 0.32)))
         context.stroke(outline, with: .color(selection == part.id ? .white : color), lineWidth: selection == part.id ? 2 : 1)
-        let title = dragStart?.id == part.id ? position(part) : stem.name
+        let gain = part.envelope?.gainDB ?? 0
+        let multiplier = pow(10.0, Double(gain) / 20)
+        let label = gain == 0 ? stem.name : String(format: "%+.1f dB · ", gain) + stem.name
+        let title = dragStart?.id == part.id ? position(part) : label
         if visible.width > 32 {
             context.draw(Text(title).font(.system(size: 10, weight: .semibold)).foregroundColor(.white),
                          in: CGRect(x: visible.minX + 5, y: rect.minY + 3, width: visible.width - 10, height: 14))
@@ -174,6 +187,8 @@ struct AudioStemRow: View {
             return min(Double(part.endFrame), max(Double(part.firstFrame), frame)) / framesPerPeak
         }
         var waveform = Path()
+        var curve = Path()
+        let fading = part.fadeFrames(leading: true) > 0 || part.fadeFrames(leading: false) > 0
         var previous = bin(visible.minX)
         for x in stride(from: visible.minX, to: visible.maxX, by: 1) {
             let first = Int(previous)
@@ -181,11 +196,18 @@ struct AudioStemRow: View {
             let end = min(stem.peaks.count, Int(ceil(previous)))
             guard first < end else { continue }
             let peak = Double(stem.peaks[first..<end].max() ?? 0) / 255
-            let amplitude = max(0.5, peak * (rect.height - 22) / 2)
+            let frame = min(part.endFrame - 1, Int64(bin(x) * framesPerPeak))
+            let factor = Double(part.envelope?.factor(at: frame) ?? 1)
+            let amplitude = max(0.5, min(1, peak * factor * multiplier) * (rect.height - 22) / 2)
+            if fading {
+                let point = CGPoint(x: x, y: rect.maxY - 3 - factor * (rect.height - 20))
+                if curve.isEmpty { curve.move(to: point) } else { curve.addLine(to: point) }
+            }
             waveform.move(to: CGPoint(x: x, y: center - amplitude))
             waveform.addLine(to: CGPoint(x: x, y: center + amplitude))
         }
         context.stroke(waveform, with: .color(.white.opacity(stem.muted ? 0.38 : 0.88)), lineWidth: 1)
+        if fading { context.stroke(curve, with: .color(.yellow.opacity(0.9)), lineWidth: 1.4) }
         if rect.width > 12 {
             for x in [rect.minX + 3, rect.maxX - 5] {
                 let grip = CGRect(x: x, y: rect.maxY - 15, width: 2, height: 12)
@@ -197,6 +219,7 @@ struct AudioStemRow: View {
     @ViewBuilder
     private var trackActions: some View {
         if let region = stem.regions.first(where: { $0.id == selection }) ?? (stem.regions.count == 1 ? stem.regions.first : nil) {
+            Button("Region Gain & Fades…") { editingEnvelope = region }
             Button("Analyze Selected Audio…") { analyze(region) }
         }
         actions
@@ -213,5 +236,77 @@ struct AudioStemRow: View {
         Button("Relink Audio File…", action: relink)
         Divider()
         Button("Remove Audio Track", role: .destructive, action: remove)
+    }
+}
+
+private struct AudioEnvelopeEditor: View {
+    let name: String
+    let rate: Double
+    @State var region: AudioRegion
+    let apply: (AudioRegion) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    private var limit: Double {
+        min(10, Double(min(region.visibleFrames, AudioEnvelope.maximumFrames)) / rate)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Region Gain & Fades").font(.title2.bold())
+            Text(name).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+            Canvas { context, size in
+                var path = Path()
+                for x in 0...Int(size.width) {
+                    let progress = Double(x) / max(1, size.width)
+                    let frame = region.firstFrame + Int64((Double(region.visibleFrames - 1) * progress).rounded())
+                    let factor = Double(region.envelope?.factor(at: frame) ?? 1)
+                    let point = CGPoint(x: Double(x), y: size.height * (1 - factor))
+                    if x == 0 { path.move(to: point) } else { path.addLine(to: point) }
+                }
+                context.stroke(path, with: .color(.mint), lineWidth: 2)
+                path.addLine(to: CGPoint(x: size.width, y: size.height))
+                path.addLine(to: CGPoint(x: 0, y: size.height))
+                path.closeSubpath()
+                context.fill(path, with: .color(.mint.opacity(0.15)))
+            }.frame(height: 62).padding(8).background(.black.opacity(0.22), in: RoundedRectangle(cornerRadius: 6))
+            Grid(horizontalSpacing: 10, verticalSpacing: 10) {
+                GridRow {
+                    Text("Gain").gridColumnAlignment(.leading)
+                    Slider(value: Binding(
+                        get: { region.envelope?.gainDB ?? 0 },
+                        set: { value in
+                            var envelope = region.envelope ?? AudioEnvelope()
+                            envelope.gainDB = value
+                            region.envelope = envelope == AudioEnvelope() ? nil : envelope
+                        }), in: -60...12, step: 0.5).accessibilityLabel("Region gain")
+                    Text(String(format: "%+.1f dB", region.envelope?.gainDB ?? 0)).gridColumnAlignment(.trailing)
+                }
+                fade(leading: true)
+                fade(leading: false)
+            }.monospacedDigit()
+            Text("Linear fades follow the source audio. Overlapping fades combine.")
+                .font(.caption).foregroundStyle(.secondary)
+            Divider()
+            HStack {
+                Button("Reset") { region.envelope = nil }
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Apply") { apply(region); dismiss() }.keyboardShortcut(.defaultAction)
+            }
+        }
+        .tint(.mint).padding(22).frame(width: 460).environment(\.colorScheme, .dark)
+    }
+
+    private func fade(leading: Bool) -> some View {
+        let title = leading ? "Fade in" : "Fade out"
+        let seconds = Double(region.fadeFrames(leading: leading)) / rate
+        return GridRow {
+            Text(title)
+            Slider(value: Binding(get: { sqrt(min(1, seconds / limit)) }, set: { value in
+                region.setFade(leading: leading, frames: Int64((value * value * limit * rate).rounded()))
+            }), in: 0...1).accessibilityLabel(title)
+                .accessibilityValue(String(format: "%.3f seconds", seconds))
+            Text(String(format: "%.3f s", seconds))
+        }
     }
 }

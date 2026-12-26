@@ -1,0 +1,103 @@
+import AVFoundation
+import XCTest
+@testable import Resona
+
+final class AudioEnvelopeTests: XCTestCase {
+    private func temporaryWAV() -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return url
+    }
+
+    private func fixture() throws -> MIDIComposition {
+        let url = temporaryWAV()
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2))
+        let pcm = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 44100))
+        pcm.frameLength = pcm.frameCapacity
+        let samples = try XCTUnwrap(pcm.floatChannelData)
+        samples[0].update(repeating: 0.25, count: 44100)
+        samples[1].update(repeating: -0.125, count: 44100)
+        try autoreleasepool {
+            let file = try AVAudioFile(forWriting: url, settings: format.settings)
+            try file.write(from: pcm)
+        }
+        var song = MIDIComposition(bpm: 120, bars: 1)
+        var stem = try AudioStem.read(url, at: 0)
+        stem.regions[0].envelope = AudioEnvelope(gainDB: 6, fadeIn: 0..<11025, fadeOut: 33075..<44100)
+        try song.addStems([stem])
+        return song
+    }
+
+    func testGainAndFadesReachSelectedBounceAtOriginalSourceOffsets() throws {
+        let song = try fixture()
+        let output = temporaryWAV()
+        try MIDITransport.renderWAV(song, to: output, range: 120..<960, tail: false, floatingPoint: true)
+        let file = try AVAudioFile(forReading: output)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 44100))
+        try file.read(into: buffer)
+        let channels = try XCTUnwrap(buffer.floatChannelData)
+        let firstFrame = 5513
+        XCTAssertEqual(Int(buffer.frameLength), 44100 - firstFrame)
+        guard Int(buffer.frameLength) >= 44100 - firstFrame else { return }
+        let level = Float(pow(10.0, 6.0 / 20)) * 0.25
+        for (position, gain) in [(5513, Float(0.5)), (11025, 1), (16000, 1), (33074, 1), (38588, 0.5), (44099, 0)] {
+            XCTAssertEqual(channels[0][position - firstFrame], level * gain, accuracy: 0.001)
+            XCTAssertEqual(channels[1][position - firstFrame], -level * gain / 2, accuracy: 0.001)
+        }
+    }
+
+    func testSeekIntoFadeInBufferedAndStreamedCycles() throws {
+        let song = try fixture()
+        for end in [960, 2880] {
+            let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2))
+            let engine = AVAudioEngine()
+            let attached = try StemPlayer.attach(to: engine, song: song, cycle: 0..<end, elapsedTicks: 120)
+            let player = try XCTUnwrap(attached.first)
+            defer { engine.stop() }
+            try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 512)
+            try engine.start()
+            player.node.play()
+            let pcm = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 512))
+            let left = try XCTUnwrap(pcm.floatChannelData)[0]
+            let level = Float(pow(10.0, 6.0 / 20)) * 0.25
+            let length = 44100 * end / 960
+            let envelope = try XCTUnwrap(song.stems[0].regions[0].envelope)
+            for block in 0..<(length / 512 + 4) {
+                XCTAssertEqual(try engine.renderOffline(512, to: pcm), .success)
+                let offset = (5513 + block * 512) % length
+                let expected = offset < 44100 ? level * envelope.factor(at: Int64(offset)) : 0
+                XCTAssertEqual(left[0], expected, accuracy: 0.001)
+            }
+        }
+    }
+
+    func testSplitPreservesFadeAndEditingOnlyOneSideSeparatesDecoders() throws {
+        var song = try fixture()
+        let original = song.stems[0].regions[0]
+        try song.editAudio(original.id, .split(120))
+        XCTAssertEqual(song.stems[0].playbackRegions(bpm: 120), [original])
+        XCTAssertEqual(song.stems[0].regions[1].envelope?.factor(at: 5513) ?? -1, 0.5, accuracy: 0.001)
+        song.stems[0].regions[1].envelope?.gainDB = -3
+        XCTAssertEqual(song.stems[0].playbackRegions(bpm: 120).count, 2)
+        let restored = try MIDIProject.read(MIDIProject(song).data())
+        XCTAssertEqual(restored.composition, song)
+        song.stems[0].regions[0].envelope?.gainDB = 13
+        XCTAssertThrowsError(try MIDIProject(song).data())
+        song.stems[0].regions[0].envelope = AudioEnvelope(fadeIn: 0..<44101)
+        XCTAssertThrowsError(try MIDIProject(song).data())
+    }
+
+    func testTrimmingReanchorsFadesAndDuplicateKeepsEnvelope() throws {
+        var song = try fixture()
+        let part = song.stems[0].regions[0]
+        let grid = AudioFrameGrid(rate: 44100, tempoMap: song.tempoMap)
+        let trimmed = part.edited(.left, by: 480, grid: grid, frames: 44100, bars: 1, minimum: 60)
+        XCTAssertEqual(trimmed.envelope?.fadeIn, 22050..<33075)
+        XCTAssertEqual(trimmed.envelope?.fadeOut, 33075..<44100)
+        song.stems[0].regions[0] = trimmed
+        try song.editAudio(part.id, .duplicate)
+        XCTAssertEqual(song.stems[0].regions.last?.envelope, trimmed.envelope)
+        try song.editAudio(part.id, .restore)
+        XCTAssertEqual(song.stems[0].regions.first, part)
+    }
+}

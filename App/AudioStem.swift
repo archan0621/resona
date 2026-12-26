@@ -101,6 +101,7 @@ struct AudioStem: Codable, Equatable, Identifiable, Sendable {
         let limit = meter.tick(atBar: bars)
         return regions.allSatisfy {
             $0.firstFrame >= 0 && $0.endFrame <= frames && $0.firstFrame < $0.endFrame &&
+            $0.envelope?.isValid(frames: frames) != false &&
             (0..<limit).contains($0.startTick) && $0.startTick <= limit - $0.duration(grid)
         }
     }
@@ -118,7 +119,7 @@ struct AudioStem: Codable, Equatable, Identifiable, Sendable {
         let grid = AudioFrameGrid(rate: rate, tempoMap: tempoMap)
         var result = [AudioRegion]()
         for region in regions.sorted(by: { $0.startTick < $1.startTick }) {
-            if let last = result.last, last.endFrame == region.firstFrame,
+            if let last = result.last, last.endFrame == region.firstFrame, last.envelope == region.envelope,
                last.frame(at: region.startTick, grid: grid) == region.firstFrame {
                 result[result.count - 1].endFrame = region.endFrame
             } else {
@@ -192,12 +193,63 @@ struct AudioFrameGrid {
     }
 }
 
+/// Source-frame anchors preserve the sound of an existing fade across splits, seeks and loops.
+struct AudioEnvelope: Codable, Equatable, Sendable {
+    var gainDB: Float = 0
+    var fadeIn: Range<Int64>?
+    var fadeOut: Range<Int64>?
+
+    // Only fade edges are decoded ahead of playback. Keep their memory bounded at high rates.
+    static let maximumFrames: Int64 = 960_000
+
+    func isValid(frames: Int64) -> Bool {
+        guard (-60...12).contains(gainDB) else { return false }
+        return [fadeIn, fadeOut].compactMap { $0 }.allSatisfy {
+            $0.lowerBound >= 0 && $0.upperBound <= frames && !$0.isEmpty &&
+            $0.upperBound - $0.lowerBound <= Self.maximumFrames
+        }
+    }
+
+    func factor(at frame: Int64) -> Float {
+        var amplitude: Float = 1
+        if let fadeIn, frame < fadeIn.upperBound {
+            amplitude *= Float(max(0, frame - fadeIn.lowerBound)) / Float(max(1, fadeIn.count - 1))
+        }
+        if let fadeOut, frame >= fadeOut.lowerBound {
+            amplitude *= Float(max(0, fadeOut.upperBound - 1 - frame)) / Float(max(1, fadeOut.count - 1))
+        }
+        return amplitude
+    }
+
+    func apply(to buffer: AVAudioPCMBuffer, at start: Int64) {
+        guard let channels = buffer.floatChannelData, fadeIn != nil || fadeOut != nil else { return }
+        for i in 0..<Int(buffer.frameLength) {
+            let value = factor(at: start + Int64(i))
+            for c in 0..<Int(buffer.format.channelCount) { channels[c][i] *= value }
+        }
+    }
+}
+
 struct AudioRegion: Codable, Equatable, Identifiable, Sendable {
     var id = UUID()
     var startTick: Int
     var firstFrame: Int64
     var endFrame: Int64
+    var envelope: AudioEnvelope?
     var visibleFrames: Int64 { endFrame - firstFrame }
+
+    func fadeFrames(leading: Bool) -> Int64 {
+        let range = leading ? envelope?.fadeIn : envelope?.fadeOut
+        return Int64(range?.clamped(to: firstFrame..<endFrame).count ?? 0)
+    }
+
+    mutating func setFade(leading: Bool, frames: Int64) {
+        var value = envelope ?? AudioEnvelope()
+        let size = min(visibleFrames, AudioEnvelope.maximumFrames, max(0, frames))
+        if leading { value.fadeIn = size > 0 ? firstFrame..<(firstFrame + size) : nil }
+        else { value.fadeOut = size > 0 ? (endFrame - size)..<endFrame : nil }
+        envelope = value == AudioEnvelope() ? nil : value
+    }
 
     func duration(_ scale: Double) -> Int { duration(AudioFrameGrid(framesPerTick: scale)) }
 
@@ -242,6 +294,10 @@ struct AudioRegion: Codable, Equatable, Identifiable, Sendable {
             result.endFrame = min(frames, frame(at: startTick + length, grid: grid))
         }
         guard result.firstFrame < result.endFrame, result.startTick + result.duration(grid) <= limit else { return self }
+        if edit != .move, result != self {
+            result.setFade(leading: true, frames: fadeFrames(leading: true))
+            result.setFade(leading: false, frames: fadeFrames(leading: false))
+        }
         return result
     }
 }
@@ -301,6 +357,9 @@ extension MIDIComposition {
             part.startTick = part.untrimmedStart(grid)
             part.firstFrame = 0
             part.endFrame = stem.frames
+            for leading in [true, false] {
+                part.setFade(leading: leading, frames: stem.regions[index].fadeFrames(leading: leading))
+            }
             stem.regions[index] = part
         case .delete:
             stem.regions.remove(at: index)
@@ -326,7 +385,15 @@ extension MIDIComposition {
                 let end = part.endFrame == old.frames ? replacement.frames :
                     min(replacement.frames, Int64((Double(part.endFrame) * ratio).rounded()))
                 guard start < end else { throw AudioStem.Failure.unsupported(replacement.name) }
-                return AudioRegion(id: part.id, startTick: part.startTick, firstFrame: start, endFrame: end)
+                var result = AudioRegion(id: part.id, startTick: part.startTick, firstFrame: start, endFrame: end)
+                result.envelope = part.envelope
+                if ratio != 1 || replacement.frames != old.frames {
+                    for leading in [true, false] {
+                        let length = Double(part.fadeFrames(leading: leading)) * ratio
+                        result.setFade(leading: leading, frames: Int64(length.rounded()))
+                    }
+                }
+                return result
             }
             replacement.volume = old.volume
             replacement.pan = old.pan
@@ -357,6 +424,14 @@ final class StemPlayer {
     let cycleFrames: Double?
     private var scheduled = 0
     private let phase: Int64
+    private var trim: AVAudioUnitEQ?
+    private var edges: [(frames: Range<Int64>, buffer: AVAudioPCMBuffer)] = []
+    private var initialEdge: (frame: Int64, buffer: AVAudioPCMBuffer)?
+
+    func detach(from engine: AVAudioEngine) {
+        engine.detach(node)
+        if let trim { engine.detach(trim) }
+    }
 
     init?(_ stem: AudioStem, region: AudioRegion, in engine: AVAudioEngine, tempoMap: MIDITempoMap, origin: Int, end: Int, loop: Bool, levels: MixerLevels?, elapsedTicks: Double) throws {
         let grid = AudioFrameGrid(rate: stem.rate, tempoMap: tempoMap)
@@ -377,8 +452,20 @@ final class StemPlayer {
         self.count = UInt32(count)
         self.file = try stem.open()
         self.cycleFrames = loop && length > stem.rate * 2 ? length : nil
+        let format = file.processingFormat
+        let destination = levels?.destination(stem.id, in: engine) ?? engine.mainMixerNode
         engine.attach(node)
-        engine.connect(node, to: levels?.destination(stem.id, in: engine) ?? engine.mainMixerNode, format: file.processingFormat)
+        if let gain = region.envelope?.gainDB, gain != 0 {
+            let unit = AVAudioUnitEQ(numberOfBands: 1)
+            unit.bands[0].bypass = true
+            unit.globalGain = gain
+            engine.attach(unit)
+            engine.connect(node, to: unit, format: format)
+            engine.connect(unit, to: destination, format: format)
+            trim = unit
+        } else {
+            engine.connect(node, to: destination, format: format)
+        }
         if loop && cycleFrames == nil {
             guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: UInt32(limit)),
                   let segment = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: self.count),
@@ -387,6 +474,7 @@ final class StemPlayer {
             }
             file.framePosition = offset
             try file.read(into: segment, frameCount: self.count)
+            region.envelope?.apply(to: segment, at: offset)
             buffer.frameLength = buffer.frameCapacity
             for channel in 0..<Int(file.processingFormat.channelCount) {
                 channels[channel].update(repeating: 0, count: Int(limit))
@@ -400,10 +488,47 @@ final class StemPlayer {
             }
             node.scheduleBuffer(buffer, at: nil, options: .loops)
         } else {
+            if let envelope = region.envelope {
+                do { try prepareEdges(envelope) }
+                catch { detach(from: engine); throw error }
+            }
             enqueue()
             if loop { enqueue() }
         }
         node.prepare(withFrameCount: 4096)
+    }
+
+    /// Leave the body streamed from disk and reuse the processed edge buffers for long cycles.
+    private func prepareEdges(_ envelope: AudioEnvelope) throws {
+        let span = offset..<(offset + Int64(count))
+        let ranges = [envelope.fadeIn, envelope.fadeOut].compactMap { $0?.clamped(to: span) }
+            .filter { !$0.isEmpty }.sorted { $0.lowerBound < $1.lowerBound }
+        var cursor = offset
+        func read(_ range: Range<Int64>) throws -> AVAudioPCMBuffer {
+            let size = AVAudioFrameCount(range.count)
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: size) else {
+                throw MIDIComposerError.renderingFailed
+            }
+            file.framePosition = range.lowerBound
+            try file.read(into: buffer, frameCount: size)
+            guard buffer.frameLength == size else { throw MIDIComposerError.renderingFailed }
+            envelope.apply(to: buffer, at: range.lowerBound)
+            return buffer
+        }
+        let seek = offset + max(0, phase - delay)
+        for range in ranges {
+            guard range.upperBound > cursor else { continue }
+            let portion = max(cursor, range.lowerBound)..<range.upperBound
+            if cycleFrames != nil || seek <= portion.lowerBound {
+                edges.append((portion, try read(portion)))
+            }
+            if portion.contains(seek), seek > portion.lowerBound {
+                let clipped = seek..<portion.upperBound
+                if cycleFrames != nil { initialEdge = (seek, try read(clipped)) }
+                else { edges.append((clipped, try read(clipped))) }
+            }
+            cursor = portion.upperBound
+        }
     }
 
     private func enqueue() {
@@ -411,8 +536,25 @@ final class StemPlayer {
         scheduled += 1
         let skip = max(0, -frame)
         guard skip < count else { return }
-        node.scheduleSegment(file, startingFrame: offset + skip, frameCount: count - UInt32(skip),
-                             at: AVAudioTime(sampleTime: max(0, frame), atRate: rate))
+        var cursor = offset + skip
+        func time() -> AVAudioTime { AVAudioTime(sampleTime: frame + cursor - offset, atRate: rate) }
+        func stream(to end: Int64) {
+            if cursor < end {
+                node.scheduleSegment(file, startingFrame: cursor, frameCount: UInt32(end - cursor), at: time())
+                cursor = end
+            }
+        }
+        for edge in edges where cursor < edge.frames.upperBound {
+            stream(to: edge.frames.lowerBound)
+            if let initialEdge, initialEdge.frame == cursor {
+                node.scheduleBuffer(initialEdge.buffer, at: time(), options: [])
+                self.initialEdge = nil
+            } else {
+                node.scheduleBuffer(edge.buffer, at: time(), options: [])
+            }
+            cursor = edge.frames.upperBound
+        }
+        stream(to: offset + Int64(count))
     }
 
     func refill() {
