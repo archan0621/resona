@@ -34,6 +34,11 @@ enum MIDIPitchSplit {
     ]
     private static let families = ["Kick", "Snares & Claps", "Hi-Hats", "Toms", "Cymbals", "Percussion"]
 
+    static func drumName(_ pitch: Int) -> String? {
+        guard (35...81).contains(pitch) else { return nil }
+        return drums[pitch - 35]
+    }
+
     private func group(_ note: MIDINote) -> Int {
         switch self {
         case .individual: return note.pitch
@@ -57,8 +62,8 @@ enum MIDIPitchSplit {
             return (key == 0 ? "Below " : "From ") + MIDINote.name(at)
         case .individual:
             let pitch = MIDINote.name(key)
-            guard drums, Self.drums.indices.contains(key - 35) else { return pitch }
-            return Self.drums[key - 35] + " (" + pitch + ")"
+            guard drums, let voice = Self.drumName(key) else { return pitch }
+            return voice + " (" + pitch + ")"
         }
     }
 
