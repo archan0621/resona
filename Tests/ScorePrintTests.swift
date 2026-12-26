@@ -4,6 +4,32 @@ import XCTest
 
 final class ScorePrintTests: XCTestCase {
     @MainActor
+    func testScorePreviewAttachment() throws {
+        let beat = MIDIComposition.ticksPerBeat
+        let bar = MIDIComposition.ticksPerBar
+        var song = MIDIComposition(bars: 3, notes: [
+            .init(pitch: 57, startTick: 0, durationTicks: beat * 2),
+            .init(pitch: 62, startTick: 0, durationTicks: beat),
+            .init(pitch: 66, startTick: 0, durationTicks: beat),
+            .init(pitch: 69, startTick: 0, durationTicks: beat),
+            .init(pitch: 65, startTick: beat * 2, durationTicks: beat / 2),
+            .init(pitch: 73, startTick: bar - beat, durationTicks: beat * 2),
+            .init(pitch: 58, startTick: bar + beat, durationTicks: beat),
+            .init(pitch: 76, startTick: bar + beat * 2, durationTicks: beat / 2),
+            .init(pitch: 57, startTick: bar * 2 + beat, durationTicks: beat * 2)
+        ])
+        song.tracks[0].name = "Piano"
+        let data = try ScorePrint.pdfData(song: song, title: "Score Preview", bars: 0..<3, preferFlats: false)
+        let attachment = XCTAttachment(data: data, uniformTypeIdentifier: "com.adobe.pdf")
+        attachment.name = "Score Preview.pdf"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        let document = try XCTUnwrap(PDFDocument(data: data))
+        XCTAssertEqual(document.pageCount, 1)
+        XCTAssertNotNil(document.page(at: 0))
+    }
+
+    @MainActor
     func testPaginationUsesOnlyCurrentTrackAndKeepsTiedNotesAtRangeBoundary() throws {
         let length = MIDIComposition.ticksPerBar
         let held = MIDINote(pitch: 60, startTick: length - 10, durationTicks: 150)
