@@ -271,6 +271,39 @@ struct ProjectActions: FocusedValueKey {
     let importMIDI: () -> Void
     let insertMIDI: () -> Void
     let importAudio: () -> Void
+    let templates: () -> Void
+    let openCollected: () -> Void
+    let openRecent: (URL) -> Void
+    let previous: (() -> Void)?
+    let health: () -> Void
+    let collect: () -> Void
+}
+
+struct ProjectOpenMenu: View {
+    let actions: ProjectActions?
+
+    var body: some View {
+        Button("Project Templates…") { actions?.templates() }
+        let recent = NSDocumentController.shared.recentDocumentURLs.filter { $0.pathExtension.lowercased() == "resona" }
+        Menu("Open Recent") {
+            ForEach(recent, id: \.self) { url in
+                Button(url.lastPathComponent + "  —  " + url.deletingLastPathComponent().lastPathComponent) {
+                    actions?.openRecent(url)
+                }
+            }
+        }.disabled(recent.isEmpty)
+        Button("Open Collected Project…") { actions?.openCollected() }
+        Button("Previous Saves…") { actions?.previous?() }.disabled(actions?.previous == nil)
+    }
+}
+
+struct ProjectMediaMenu: View {
+    let actions: ProjectActions?
+
+    var body: some View {
+        Button("Project Health…") { actions?.health() }
+        Button("Collect Project and Media…") { actions?.collect() }
+    }
 }
 
 extension FocusedValues {
@@ -290,11 +323,13 @@ struct ProjectCommands: Commands {
                 .disabled(actions == nil)
             Button("Open Project…") { actions?.open() }
                 .keyboardShortcut("o").disabled(actions == nil)
+            ProjectOpenMenu(actions: actions).disabled(actions == nil)
             Divider()
             Button("Save Project") { actions?.save() }
                 .keyboardShortcut("s").disabled(actions == nil)
             Button("Save Project As…") { actions?.saveAs() }
                 .keyboardShortcut("s", modifiers: [.command, .shift]).disabled(actions == nil)
+            ProjectMediaMenu(actions: actions).disabled(actions == nil)
             Divider()
             Button("Import MIDI…") { actions?.importMIDI() }
                 .keyboardShortcut("i").disabled(actions == nil)

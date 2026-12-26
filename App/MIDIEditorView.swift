@@ -288,7 +288,10 @@ struct MIDIEditorView: View {
     private var projectActions: ProjectActions {
         ProjectActions(new: newProject, open: openProject, save: { _ = saveProject() },
                        saveAs: { _ = saveProject(asCopy: true) }, importMIDI: { importing = true }, insertMIDI: insertMIDI,
-                       importAudio: { chooseAudio() })
+                       importAudio: { chooseAudio() }, templates: { templates = true },
+                       openCollected: { chooseCollection(open: true) }, openRecent: openDocument,
+                       previous: project.url == nil ? nil : { previousSaves = true },
+                       health: { stopPlayback(); checkingMedia = true }, collect: { chooseCollection(open: false) })
     }
 
     private func confirmReplacement() -> Bool {
@@ -405,21 +408,12 @@ struct MIDIEditorView: View {
     private var projectMenu: some View {
         Menu {
             Button("New MIDI Project…", action: newProject)
-            Button("Open Collected Project…") { chooseCollection(open: true) }
-            Button("Project Templates…") { templates = true }
             Button("Open Project…", action: openProject)
-            let recent = NSDocumentController.shared.recentDocumentURLs.filter { $0.pathExtension.lowercased() == "resona" }
-            Menu("Open Recent") {
-                ForEach(recent, id: \.self) { url in
-                    Button(url.lastPathComponent + "  —  " + url.deletingLastPathComponent().lastPathComponent) { openDocument(url) }
-                }
-            }.disabled(recent.isEmpty)
-            Button("Previous Saves…") { previousSaves = true }.disabled(project.url == nil)
+            ProjectOpenMenu(actions: projectActions)
             Divider()
             Button("Save Project") { _ = saveProject() }
             Button("Save Project As…") { _ = saveProject(asCopy: true) }
-            Button("Project Health…") { stopPlayback(); checkingMedia = true }
-            Button("Collect Project and Media…") { chooseCollection(open: false) }
+            ProjectMediaMenu(actions: projectActions)
             Divider()
             Button("Import MIDI…") { importing = true }
             Button("Import MIDI at Playhead…", action: insertMIDI)
