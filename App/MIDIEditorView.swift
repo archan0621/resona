@@ -190,7 +190,7 @@ struct MIDIEditorView: View {
     }
     @State private var showsMixer = false
     private enum EditorPane: String, CaseIterable {
-        case roll = "Piano Roll", score = "Score", steps = "Step Sequencer"
+        case roll = "Piano Roll", score = "Score", steps = "Step Sequencer", session = "Session Player"
     }
     @State private var editorPane = EditorPane.roll
     @AppStorage("resona.score.flats") private var scoreFlats = false
@@ -1003,7 +1003,7 @@ struct MIDIEditorView: View {
                 Picker("Editor", selection: $editorPane) {
                     ForEach(EditorPane.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
-                .pickerStyle(.segmented).labelsHidden().frame(width: 420, height: 36)
+                .pickerStyle(.segmented).labelsHidden().frame(width: 560, height: 36)
                 .frame(maxWidth: .infinity).background(panel)
                 Divider()
                 if editorPane == .score {
@@ -1013,6 +1013,12 @@ struct MIDIEditorView: View {
                                 seek: goToPosition, remove: deleteScoreNotes, output: outputScore, flats: $scoreFlats)
                         .id(projectID)
                         .disabled(rendering)
+                } else if editorPane == .session {
+                    SessionEditor(song: composition, selection: selectedTime ?? regionGroup?.ticks ?? cycle,
+                                  tick: transport.tick(bpm: composition.bpm), playing: transport.isPlaying,
+                                  showChords: { showsChords = true }, commit: commitSession)
+                        .id(projectID)
+                        .disabled(rendering || take != nil)
                 } else if editorPane == .steps {
                     StepSequencerView(song: $workspace.composition, tick: transport.tick(bpm: composition.bpm),
                                       playing: transport.isPlaying, audition: { previewKey($0, held: false) },
@@ -1030,6 +1036,17 @@ struct MIDIEditorView: View {
                 }
             }
         }
+    }
+
+    private func commitSession(_ arrangement: SessionArrangement, notes: [MIDINote], replace: Bool) {
+        guard !rendering, take == nil else { return }
+        var next = composition
+        guard next.commitSession(arrangement, notes: notes, replace: replace) else {
+            errorMessage = "Could not apply this performance. Check the selected range and track."
+            return
+        }
+        composition = next
+        focusRegion(next.current.regions.first?.id, track: next.active)
     }
 
     private var editorArea: some View {
@@ -2114,6 +2131,7 @@ struct MIDIEditorView: View {
                     Button("Reset Track Header Width") { preferredHeaderWidth = TrackHeaderLayout.standard }
                     Button("Show Piano Roll") { editorPane = .roll; showsMixer = false }
                     Button("Show Score") { editorPane = .score; showsMixer = false }
+                    Button("Show Session Player") { editorPane = .session; showsMixer = false }
                     Button("Show Step Sequencer") { editorPane = .steps; showsMixer = false }
                 }
             }
@@ -4978,6 +4996,7 @@ private extension MIDIEditorView {
                 outputScore(type, bars: 0..<composition.bars)
             }
         }
+        add("sessionPlayer", "Show Session Player", "View", "세션 반주 드럼 베이스 건반 drummer bass keys") { showsMixer = false; editorPane = .session }
         add("stepEditor", "Show Step Sequencer", "View", "스텝 시퀀서 드럼 패턴") { showsMixer = false; editorPane = .steps }
         add("focus", "Focus Editor", "View", "전체 화면 확대 집중") { isFocused.toggle() }
         add("tempo", "Tempo Operations", "Arrangement", "템포 편집 속도 bpm", action: openTempoOperations)
