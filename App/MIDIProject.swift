@@ -269,6 +269,7 @@ struct ProjectActions: FocusedValueKey {
     let save: () -> Void
     let saveAs: () -> Void
     let importMIDI: () -> Void
+    let insertMIDI: () -> Void
     let importAudio: () -> Void
 }
 
@@ -297,6 +298,8 @@ struct ProjectCommands: Commands {
             Divider()
             Button("Import MIDI…") { actions?.importMIDI() }
                 .keyboardShortcut("i").disabled(actions == nil)
+            Button("Import MIDI at Playhead…") { actions?.insertMIDI() }
+                .keyboardShortcut("i", modifiers: [.command, .option]).disabled(actions == nil)
             Button("Import Audio Files…") { actions?.importAudio() }
                 .keyboardShortcut("i", modifiers: [.command, .shift]).disabled(actions == nil)
         }

@@ -274,7 +274,7 @@ struct MIDIEditorView: View {
 
     private var projectActions: ProjectActions {
         ProjectActions(new: newProject, open: openProject, save: { _ = saveProject() },
-                       saveAs: { _ = saveProject(asCopy: true) }, importMIDI: { importing = true },
+                       saveAs: { _ = saveProject(asCopy: true) }, importMIDI: { importing = true }, insertMIDI: insertMIDI,
                        importAudio: { chooseAudio() })
     }
 
@@ -405,6 +405,7 @@ struct MIDIEditorView: View {
             Button("Save Project As…") { _ = saveProject(asCopy: true) }
             Divider()
             Button("Import MIDI…") { importing = true }
+            Button("Import MIDI at Playhead…", action: insertMIDI)
             Button("Import Audio Files…") { chooseAudio() }
         } label: {
             Label(project.title + (project.hasChanges(composition) ? " •" : ""), systemImage: "folder")
@@ -446,6 +447,30 @@ struct MIDIEditorView: View {
                 }
             } catch { errorMessage = error.localizedDescription }
         }
+    }
+
+    private func insertMIDI() {
+        guard take == nil, !rendering, !readingAudio else { return }
+        stopPlayback()
+        let tick = transport.tick(bpm: composition.bpm)
+        let panel = NSOpenPanel()
+        panel.title = "Import MIDI at Playhead"
+        panel.message = "Add new tracks at \(composition.meter.position(tick)) using this project’s tempo and meter."
+        panel.allowedContentTypes = [.midi]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let imported = try MIDIComposition.readMIDI(Data(contentsOf: url))
+            let first = composition.tracks.count
+            let keys = try composition.insertMIDITracks(imported, at: tick)
+            selectRegions(keys, track: first)
+            cycle = nil
+            isFocused = false
+            showsMixer = false
+            tempoImportNotice = UUID()
+            errorMessage = nil
+        } catch { errorMessage = error.localizedDescription }
     }
 
     private func importFile(_ url: URL) {
@@ -803,6 +828,7 @@ struct MIDIEditorView: View {
                 if !compact {
                     Menu {
                         Button("Import MIDI…") { importing = true }
+                        Button("Import MIDI at Playhead…", action: insertMIDI)
                         Button("Import Audio Files…") { chooseAudio() }
                     } label: {
                         Image(systemName: "square.and.arrow.down")
