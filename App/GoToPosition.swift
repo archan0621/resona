@@ -172,7 +172,7 @@ struct GoToPositionSheet: View {
             .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
             .padding(10).background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
             HStack {
-                Text("\(song.bars) bars").font(.callout).foregroundStyle(.secondary)
+                Text(song.bars == 1 ? "1 bar" : "\(song.bars) bars").font(.callout).foregroundStyle(.secondary)
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Go") {
