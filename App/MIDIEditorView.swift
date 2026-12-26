@@ -28,6 +28,8 @@ struct MIDIEditorView: View {
     private static let arrangementRulerHeight = 30.0
     @State private var laneHeight = 76.0
     @State private var arrangementZoom = 0.0
+    @State private var showsPosition = false
+    @State private var rollDestination: Int?
     @State private var arrangementStart = 0.0
     @State private var followsPlayhead = false
     @State private var zoomRecall: (range: Range<Int>, previous: ArrangementViewport)?
@@ -327,6 +329,7 @@ struct MIDIEditorView: View {
 
     private func loadProject(_ song: MIDIComposition) {
         projectID = UUID()
+        rollDestination = nil
         regionSolo.reset()
         rollScope = .track
         rollClipboard = nil
@@ -677,6 +680,9 @@ struct MIDIEditorView: View {
 
     private var projectDialogs: some View {
         projectFiles
+        .sheet(isPresented: $showsPosition) {
+            GoToPositionSheet(song: composition, tick: signatureCursor, go: goToPosition)
+        }
         .sheet(isPresented: $checkingMedia) {
             ProjectHealthSheet(song: composition) { updated in composition = updated }
         }
@@ -1308,7 +1314,8 @@ struct MIDIEditorView: View {
 
     private func positionDisplay(compact: Bool) -> some View {
         HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 1) {
+            Button { showsPosition = true } label: {
+                VStack(alignment: .leading, spacing: 1) {
                 Text(transport.remainingBeats > 0 ? "COUNT IN" : take == nil ? "BAR / BEAT" : "● REC")
                     .font(.system(size: 9, weight: .semibold))
                 Text(transport.remainingBeats > 0 ? "\(transport.remainingBeats)" : playheadLabel)
@@ -1317,6 +1324,13 @@ struct MIDIEditorView: View {
             .lineLimit(1).minimumScaleFactor(0.72)
             .frame(width: 82, alignment: .leading)
             .foregroundStyle(take == nil ? accent : Color.red)
+            .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Go to Position").accessibilityValue(playheadLabel)
+            .disabled(take != nil || rendering)
+            .help("Go to Position (⌥⌘G) · Bar, beat, time or marker")
+            .keyboardShortcut("g", modifiers: [.command, .option])
             Divider().frame(height: 28)
             tempoControl
                 .disabled(take != nil || rendering)
@@ -3077,9 +3091,18 @@ struct MIDIEditorView: View {
         ScrollView(.vertical) {
             HStack(alignment: .top, spacing: 0) {
                 pitchLabels
+                ScrollViewReader { timeline in
                 ScrollView(.horizontal) {
                     Canvas { context, _ in drawGrid(in: &context) }
                         .frame(width: gridWidth, height: gridHeight)
+                        .overlay(alignment: .leading) {
+                            if let tick = rollDestination {
+                                HStack(spacing: 0) {
+                                    Color.clear.frame(width: xPosition(for: tick))
+                                    Color.clear.frame(width: 1).id(tick)
+                                }.allowsHitTesting(false)
+                            }
+                        }
                         .onGeometryChange(for: CGFloat.self) { geometry in
                             -geometry.frame(in: .named("pianoRollTime")).minX
                         } action: { offset in scrollX = offset }
@@ -3106,6 +3129,12 @@ struct MIDIEditorView: View {
                         }
                 }
                 .coordinateSpace(name: "pianoRollTime")
+                .onChange(of: rollDestination, initial: true) { _, target in
+                    guard let target else { return }
+                    timeline.scrollTo(target, anchor: .center)
+                    rollDestination = nil
+                }
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -4309,6 +4338,14 @@ struct MIDIEditorView: View {
         flashbacks[source] = nil
         composition = song
         focusRegion(region, track: song.active)
+    }
+
+    private func goToPosition(_ tick: Int) {
+        seek(to: tick)
+        let view = ArrangementViewport(bars: composition.bars, width: 1, zoom: arrangementZoom,
+                                       start: arrangementStart, meter: composition.meter)
+        navigate(view.scrolled(to: view.unit(atTick: tick) - view.span * 0.25))
+        rollDestination = tick
     }
 
     private func seek(to tick: Int) {
