@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 
 struct MIDIEditorView: View {
     @ObservedObject var handoff: MasterHandoff
+    @State private var templates = false
     @State private var previousSaves = false
     @State private var projectID = UUID()
     @State private var exportFormat: TrackExport.Format?
@@ -400,6 +401,7 @@ struct MIDIEditorView: View {
     private var projectMenu: some View {
         Menu {
             Button("New MIDI Project…", action: newProject)
+            Button("Project Templates…") { templates = true }
             Button("Open Project…", action: openProject)
             let recent = NSDocumentController.shared.recentDocumentURLs.filter { $0.pathExtension.lowercased() == "resona" }
             Menu("Open Recent") {
@@ -627,6 +629,9 @@ struct MIDIEditorView: View {
 
     private var projectDialogs: some View {
         projectView
+        .sheet(isPresented: $templates) {
+            ProjectTemplatesSheet(song: composition, apply: openCopy)
+        }
         .sheet(isPresented: $previousSaves) {
             if let file = project.url { PreviousSavesSheet(file: file, openCopy: openCopy) }
         }
