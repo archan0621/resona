@@ -181,12 +181,37 @@ extension AudioStem {
     }
 
     private func measure(_ region: AudioRegion, threshold: Float?) async throws -> Measurement {
+        try await scan(region, into: Measurement()) { result, buffer, offset, channels in
+            if threshold == nil { region.envelope?.apply(to: buffer, at: offset) }
+            for c in 0..<Int(buffer.format.channelCount) {
+                let samples = channels[c]
+                for frame in 0..<Int(buffer.frameLength) {
+                    let value = abs(samples[frame])
+                    guard value.isFinite else { throw NormalizationError.invalidAudio }
+                    if let threshold {
+                        if value >= threshold {
+                            let position = offset + Int64(frame)
+                            result.first = min(result.first, position)
+                            result.end = max(result.end, position + 1)
+                        }
+                    } else {
+                        result.peak = max(result.peak, value)
+                    }
+                }
+            }
+        }
+    }
+
+    private func scan<Result: Sendable>(_ region: AudioRegion, into initial: Result,
+        read: @Sendable @escaping (inout Result, AVAudioPCMBuffer, Int64,
+                                  UnsafePointer<UnsafeMutablePointer<Float>>) throws -> Void
+    ) async throws -> Result {
         try Task.checkCancellation()
         guard region.firstFrame >= 0, region.firstFrame < region.endFrame,
               region.endFrame <= frames, region.envelope?.isValid(frames: frames) != false else {
             throw NormalizationError.invalidAudio
         }
-        let work = Task.detached(priority: .userInitiated) { () throws -> Measurement in
+        let work = Task.detached(priority: .userInitiated) { () throws -> Result in
             try Task.checkCancellation()
             let file = try open()
             let format = file.processingFormat
@@ -194,29 +219,13 @@ extension AudioStem {
                   let channels = buffer.floatChannelData else { throw NormalizationError.invalidAudio }
             var offset = region.firstFrame
             file.framePosition = offset
-            var result = Measurement()
+            var result = initial
             while offset < region.endFrame {
                 try Task.checkCancellation()
                 let count = min(region.endFrame - offset, Int64(buffer.frameCapacity))
                 try file.read(into: buffer, frameCount: AVAudioFrameCount(count))
                 guard buffer.frameLength > 0 else { throw NormalizationError.invalidAudio }
-                if threshold == nil { region.envelope?.apply(to: buffer, at: offset) }
-                for c in 0..<Int(format.channelCount) {
-                    let samples = channels[c]
-                    for frame in 0..<Int(buffer.frameLength) {
-                        let value = abs(samples[frame])
-                        guard value.isFinite else { throw NormalizationError.invalidAudio }
-                        if let threshold {
-                            if value >= threshold {
-                                let position = offset + Int64(frame)
-                                result.first = min(result.first, position)
-                                result.end = max(result.end, position + 1)
-                            }
-                        } else {
-                            result.peak = max(result.peak, value)
-                        }
-                    }
-                }
+                try read(&result, buffer, offset, channels)
                 offset += Int64(buffer.frameLength)
             }
             return result
@@ -703,5 +712,103 @@ final class StemPlayer {
             player.node.volume = stem.includedInMix(soloing: soloing) ? stem.volume : 0
             player.node.pan = stem.pan
         }
+    }
+}
+
+extension AudioStem {
+    struct Transient: Sendable {
+        let frame: Int64
+        let peak: Float
+        let previous: Float
+    }
+
+    private struct TransientDetector: Sendable {
+        var events = [Transient]()
+        var remaining = 0
+        var held: Float = 0
+        var peak: Float = 0
+        var onset: Int64?
+
+        // Compare each 4 ms window with a decaying peak from earlier windows.
+        // Keep the first rising sample, so the attack belongs to the new slice.
+        mutating func observe(_ value: Float, at frame: Int64, window: Int, final: Bool) throws {
+            if remaining == 0 { remaining = window }
+            if onset == nil, value >= 0.001, value > held * 1.4 { onset = frame }
+            peak = max(peak, value)
+            remaining -= 1
+            guard remaining == 0 || final else { return }
+            if let onset {
+                guard events.count < 65_536 else { throw TransientError.tooDense }
+                events.append(Transient(frame: onset, peak: peak, previous: held))
+            }
+            held = max(peak, held * 0.84)
+            peak = 0
+            onset = nil
+        }
+    }
+
+    enum TransientError: LocalizedError {
+        case tooDense
+        var errorDescription: String? { "Too many attacks to analyze at once. Split the region into shorter sections." }
+    }
+
+    func transients(for region: AudioRegion) async throws -> [Transient] {
+        let window = max(1, Int((rate * 0.004).rounded()))
+        return try await scan(region, into: TransientDetector()) { detector, buffer, offset, channels in
+            let stereo = buffer.format.channelCount == 2
+            for index in 0..<Int(buffer.frameLength) {
+                let left = abs(channels[0][index])
+                let right = stereo ? abs(channels[1][index]) : 0
+                guard left.isFinite, right.isFinite else { throw NormalizationError.invalidAudio }
+                let frame = offset + Int64(index)
+                try detector.observe(max(left, right), at: frame, window: window, final: frame + 1 == region.endFrame)
+            }
+        }.events
+    }
+
+    /// Replace exactly one region in a single document mutation, retaining its first ID.
+    mutating func splitAtTransients(_ region: AudioRegion, ticks: [Int], grid: AudioFrameGrid) {
+        guard let index = regions.firstIndex(of: region), !ticks.isEmpty,
+              ticks.count <= AudioRegion.maximumTransientCuts else { return }
+        var parts = [AudioRegion]()
+        var tail = region
+        let end = region.startTick + region.duration(grid)
+        for tick in ticks {
+            guard tick > tail.startTick, tick < end else { return }
+            let frame = region.frame(at: tick, grid: grid)
+            guard frame > tail.firstFrame, frame < region.endFrame else { return }
+            var part = tail
+            part.endFrame = frame
+            parts.append(part)
+            tail.id = UUID()
+            tail.startTick = tick
+            tail.firstFrame = frame
+        }
+        parts.append(tail)
+        regions.replaceSubrange(index...index, with: parts)
+    }
+}
+
+extension AudioRegion {
+    static let maximumTransientCuts = 512
+
+    func transientCuts(_ events: [AudioStem.Transient], sensitivity: Double,
+                       separationFrames: Int64, grid: AudioFrameGrid) -> [Int] {
+        guard (0...100).contains(sensitivity), separationFrames > 0 else { return [] }
+        let floor = Float(pow(10, (-12 - 0.48 * sensitivity) / 20))
+        let rise = Float(pow(10, (15 - 0.12 * sensitivity) / 20))
+        let origin = grid.frame(at: startTick) - firstFrame
+        var last = firstFrame
+        var ticks = [Int]()
+        for event in events where event.peak >= floor && event.peak >= event.previous * rise {
+            guard event.frame >= firstFrame, event.frame < endFrame else { continue }
+            let tick = grid.firstTick(reaching: origin + event.frame + 1) - 1
+            let cut = frame(at: tick, grid: grid)
+            guard cut - last >= separationFrames, endFrame - cut >= separationFrames else { continue }
+            ticks.append(tick)
+            if ticks.count > Self.maximumTransientCuts { break }
+            last = cut
+        }
+        return ticks
     }
 }

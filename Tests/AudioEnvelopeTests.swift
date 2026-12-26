@@ -219,3 +219,75 @@ final class AudioEnvelopeTests: XCTestCase {
         XCTAssertEqual(song.stems[0].regions.first, part)
     }
 }
+
+extension AudioEnvelopeTests {
+    @MainActor
+    func testTransientPreviewAndSingleUndoAcrossTempoChange() async throws {
+        var song = try fixture { pcm in
+            let samples = pcm.floatChannelData!
+            for c in 0..<2 { samples[c].update(repeating: 0, count: 44100) }
+            samples[1][999] = 1
+            samples[1][6000] = -0.8
+            samples[0][17384] = 1
+            samples[1][21100] = -0.9
+            samples[0][35000] = 0.01
+            samples[0][40000] = 1
+        }
+        song.tempoEvents = [MIDITempoPoint(tick: 180, bpm: 90)]
+        var region = song.stems[0].regions[0]
+        region.firstFrame = 1000
+        region.endFrame = 40000
+        region.startTick = 100
+        song.stems[0].regions = [region]
+        let grid = AudioFrameGrid(rate: 44100, tempoMap: song.tempoMap)
+        let events = try await song.stems[0].transients(for: region)
+        XCTAssertEqual(events.map(\.frame), [6000, 17384, 21100, 35000])
+        let cuts = region.transientCuts(events, sensitivity: 100, separationFrames: 4410, grid: grid)
+        XCTAssertEqual(cuts.count, 3)
+        XCTAssertEqual(region.transientCuts(events, sensitivity: 100, separationFrames: 441, grid: grid).count, 4)
+        XCTAssertEqual(region.transientCuts(events, sensitivity: 0, separationFrames: 4410, grid: grid).count, 2)
+        for (tick, onset) in zip(cuts, [Int64(6000), 17384, 35000]) {
+            XCTAssertLessThanOrEqual(region.frame(at: tick, grid: grid), onset)
+            XCTAssertGreaterThan(region.frame(at: tick + 1, grid: grid), onset)
+        }
+        let workspace = MIDIWorkspace(song)
+        let manager = UndoManager()
+        manager.groupsByEvent = false
+        workspace.undoManager = manager
+        manager.beginUndoGrouping()
+        workspace.composition.stems[0].splitAtTransients(region, ticks: cuts, grid: grid)
+        manager.endUndoGrouping()
+        let split = workspace.composition
+        let stem = split.stems[0]
+        XCTAssertEqual(stem.regions.count, 4)
+        XCTAssertEqual(Set(stem.regions.map(\.id)).count, 4)
+        XCTAssertTrue(stem.regions.allSatisfy { $0.envelope == region.envelope })
+        XCTAssertEqual(stem.playbackRegions(tempoMap: split.tempoMap), [region])
+        XCTAssertEqual(try MIDIProject.read(MIDIProject(split).data()).composition, split)
+        manager.undo()
+        XCTAssertEqual(workspace.composition, song)
+        XCTAssertFalse(manager.canUndo)
+        manager.redo()
+        XCTAssertEqual(workspace.composition, split)
+    }
+
+    @MainActor
+    func testTransientScanRejectsSustainedSignalInvalidSplitsAndCancellation() async throws {
+        let song = try fixture()
+        var stem = song.stems[0]
+        let region = stem.regions[0]
+        let grid = AudioFrameGrid(rate: stem.rate, tempoMap: song.tempoMap)
+        let events = try await stem.transients(for: region)
+        XCTAssertTrue(region.transientCuts(events, sensitivity: 100, separationFrames: 441, grid: grid).isEmpty)
+        for ticks in [[120, 120], [120, 80], [0], [960], Array(1...513)] {
+            stem.splitAtTransients(region, ticks: ticks, grid: grid)
+            XCTAssertEqual(stem.regions, [region])
+        }
+        let scan = Task { try await stem.transients(for: region) }
+        scan.cancel()
+        do {
+            _ = try await scan.value
+            XCTFail("Cancelled transient scan published cuts")
+        } catch is CancellationError { }
+    }
+}

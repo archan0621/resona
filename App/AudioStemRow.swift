@@ -24,6 +24,7 @@ struct AudioStemRow: View {
     @State private var edit = AudioRegion.Edit.move
     @State private var editingEnvelope: AudioRegion?
     @State private var trimming: AudioRegion?
+    @State private var slicing: AudioRegion?
     private var trackTint: Color { stem.trackColor?.color ?? Color(red: 0.24, green: 0.65, blue: 1) }
     private var grid: AudioFrameGrid { AudioFrameGrid(rate: stem.rate, tempoMap: tempoMap) }
 
@@ -92,6 +93,12 @@ struct AudioStemRow: View {
                 }
             }
         }
+        .sheet(item: $slicing) { original in
+            TransientSplitEditor(stem: stem, original: original, grid: grid) { ticks in
+                stem.splitAtTransients(original, ticks: ticks, grid: grid)
+                select(original.id)
+            }
+        }
         .overlay(alignment: .bottom) { Divider() }
     }
 
@@ -150,6 +157,7 @@ struct AudioStemRow: View {
         .contextMenu {
             Button("Region Gain & Fades…") { editingEnvelope = part }
             Button("Trim Silence…") { trimming = part }
+            Button("Split at Transients…") { slicing = part }
             Button("Analyze Chords & Key…") { analyze(part) }
             Divider()
             Button("Split at Playhead    ⌘T") { perform(part.id, .split(playhead)) }
@@ -232,6 +240,7 @@ struct AudioStemRow: View {
         if let region = stem.regions.first(where: { $0.id == selection }) ?? (stem.regions.count == 1 ? stem.regions.first : nil) {
             Button("Region Gain & Fades…") { editingEnvelope = region }
             Button("Trim Silence…") { trimming = region }
+            Button("Split at Transients…") { slicing = region }
             Button("Analyze Selected Audio…") { analyze(region) }
         }
         actions
@@ -465,5 +474,91 @@ private struct SilenceTrimEditor: View {
             measuredAt = threshold
         }
         .tint(.mint).padding(22).frame(width: 460).environment(\.colorScheme, .dark)
+    }
+}
+
+private struct TransientSplitEditor: View {
+    let stem: AudioStem
+    let original: AudioRegion
+    let grid: AudioFrameGrid
+    let apply: ([Int]) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var sensitivity = 60.0
+    @State private var separation = 80.0
+    @State private var events: [AudioStem.Transient]?
+    @State private var failure: String?
+
+    var body: some View {
+        let ticks = original.transientCuts(events ?? [], sensitivity: sensitivity,
+                                          separationFrames: Int64(ceil(separation * stem.rate / 1000)), grid: grid)
+        let tooMany = ticks.count > AudioRegion.maximumTransientCuts
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Split at Transients").font(.title2.bold())
+            Text(stem.name).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+            waveform(tooMany ? [] : ticks)
+            Grid(horizontalSpacing: 10, verticalSpacing: 10) {
+                GridRow {
+                    Text("Sensitivity").gridColumnAlignment(.leading)
+                    Slider(value: $sensitivity, in: 0...100, step: 1).accessibilityLabel("Transient sensitivity")
+                    Text(String(format: "%.0f%%", sensitivity)).gridColumnAlignment(.trailing)
+                }
+                GridRow {
+                    Text("Min. separation")
+                    Slider(value: $separation, in: 10...500, step: 5).accessibilityLabel("Minimum separation")
+                    Text(String(format: "%.0f ms", separation))
+                }
+            }.monospacedDigit()
+            Text("Detects sudden rises in the source audio. Minimum separation also protects both ends of the region.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Divider()
+            if let failure {
+                Text(failure).foregroundStyle(.orange)
+            } else if events == nil {
+                HStack { ProgressView().controlSize(.small); Text("Scanning for attacks…") }
+            } else if tooMany {
+                Text("Over \(AudioRegion.maximumTransientCuts) cuts. Increase separation or lower sensitivity.")
+                    .foregroundStyle(.orange)
+            } else if ticks.isEmpty {
+                Text("No cuts at these settings.").foregroundStyle(.secondary)
+            } else {
+                Text("Cuts  \(ticks.count)     ·     Regions  \(ticks.count + 1)").foregroundStyle(.mint).monospacedDigit()
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Split") { apply(ticks); dismiss() }
+                    .keyboardShortcut(.defaultAction).disabled(ticks.isEmpty || tooMany)
+            }
+        }
+        .task {
+            do { events = try await stem.transients(for: original) }
+            catch is CancellationError { return }
+            catch { failure = error.localizedDescription }
+        }
+        .tint(.mint).padding(22).frame(width: 480).environment(\.colorScheme, .dark)
+    }
+
+    private func waveform(_ ticks: [Int]) -> some View {
+        Canvas { context, size in
+            let bucket = (stem.frames + 4095) / 4096
+            let scale = size.width / Double(original.visibleFrames)
+            var peaks = Path()
+            for bin in stem.peaks.indices {
+                let start = max(original.firstFrame, Int64(bin) * bucket)
+                let end = min(original.endFrame, Int64(bin + 1) * bucket)
+                guard start < end else { continue }
+                let height = max(1, Double(stem.peaks[bin]) * size.height / 255)
+                peaks.addRect(CGRect(x: Double(start - original.firstFrame) * scale, y: (size.height - height) / 2,
+                                     width: Double(end - start) * scale, height: height))
+            }
+            context.fill(peaks, with: .color(.secondary))
+            var markers = Path()
+            for tick in ticks {
+                let x = Double(original.frame(at: tick, grid: grid) - original.firstFrame) * scale
+                markers.move(to: CGPoint(x: x, y: 0))
+                markers.addLine(to: CGPoint(x: x, y: size.height))
+            }
+            context.stroke(markers, with: .color(.mint), lineWidth: 1.5)
+        }.frame(height: 74).padding(6).background(.black.opacity(0.22), in: RoundedRectangle(cornerRadius: 6))
     }
 }
