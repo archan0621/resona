@@ -74,6 +74,7 @@ struct TimeQuantizer {
 }
 
 enum NoteCorrection {
+    case groove(MIDIGroove, Int, Bool)
     case pitch(ScaleQuantizer?), time(TimeQuantizer?), trim(NoteTrim)
 }
 
@@ -136,6 +137,13 @@ extension MIDIComposition {
                     guard target != event.pitch else { continue }
                     events[i].pitch = target
                     events[i].originalPitch = target == source ? nil : source
+                case .groove(let template, let amount, let dynamics):
+                    let lower = max(block.startTick, selection.time?.lowerBound ?? 0)
+                    let upper = min(block.sourceEnd - event.durationTicks, (selection.time?.upperBound ?? block.sourceEnd) - 1)
+                    guard lower <= upper else { continue }
+                    let result = template.apply(event, meter: meter, bounds: lower...upper, strength: amount, dynamics: dynamics)
+                    guard result != event else { continue }
+                    events[i] = result
                 case .time(let grid):
                     let lower = max(block.startTick, selection.time?.lowerBound ?? 0)
                     let upper = min(block.sourceEnd - event.durationTicks, (selection.time?.upperBound ?? block.sourceEnd) - 1)
