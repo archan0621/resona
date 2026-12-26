@@ -445,7 +445,7 @@ extension MIDIComposition {
         let end = max(audioEnd, performanceEnd, chords.last?.endTick ?? 0,
                       (markers.last?.tick ?? 0) + 1, (keyChanges.last?.tick ?? 0) + 1,
                       (tempoEvents.last?.tick ?? 0) + 1, (meter.changes.last?.tick ?? 0) + 1)
-        return max(tracks.map(\.length).max() ?? 1, meter.bars(covering: end))
+        return max(sections.last?.end ?? 0, tracks.map(\.length).max() ?? 1, meter.bars(covering: end))
     }
 
     enum AudioAction { case split(Int), duplicate, restore, delete }

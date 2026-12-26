@@ -165,7 +165,7 @@ struct MIDIComposition: Codable, Equatable, Sendable {
     // Compiling a curve may create thousands of steps. Reuse the value across playhead redraws.
     private(set) var tempoMap: MIDITempoMap
     private enum CodingKeys: CodingKey {
-        case bpm, tempoEvents, bars, meter, tracks, active, stems, outputVolume, outputEQ, chords, keyChanges, markers, projectNotes
+        case bpm, tempoEvents, bars, meter, tracks, active, stems, outputVolume, outputEQ, chords, keyChanges, markers, sections, projectNotes
     }
     var bars: Int
     private(set) var meter: MIDIMeter
@@ -180,6 +180,7 @@ struct MIDIComposition: Codable, Equatable, Sendable {
     var stems: [AudioStem] = []
     var keyChanges: [KeyChange] = []
     var markers: [MIDIMarker] = []
+    var sections: [SongSection] = []
     var projectNotes: String?
     var chords: [ChordBlock] = [] {
         didSet {
@@ -206,7 +207,7 @@ struct MIDIComposition: Codable, Equatable, Sendable {
     }
 
     init(from decoder: Decoder) throws {
-        enum Keys: CodingKey { case bpm, tempoEvents, bars, meter, tracks, active, notes, regionBars, stems, outputVolume, outputEQ, chords, keyChanges, markers, projectNotes }
+        enum Keys: CodingKey { case bpm, tempoEvents, bars, meter, tracks, active, notes, regionBars, stems, outputVolume, outputEQ, chords, keyChanges, markers, sections, projectNotes }
         let data = try decoder.container(keyedBy: Keys.self)
         meter = try data.decodeIfPresent(MIDIMeter.self, forKey: .meter) ?? .common
         outputEQ = try data.decodeIfPresent(ChannelEQ.self, forKey: .outputEQ)
@@ -217,11 +218,13 @@ struct MIDIComposition: Codable, Equatable, Sendable {
         bpm = try data.decode(Int.self, forKey: .bpm)
         bars = try data.decode(Int.self, forKey: .bars)
         markers = try data.decodeIfPresent([MIDIMarker].self, forKey: .markers) ?? []
+        sections = try data.decodeIfPresent([SongSection].self, forKey: .sections) ?? []
         projectNotes = try data.decodeIfPresent(String.self, forKey: .projectNotes)
         keyChanges = try data.decodeIfPresent([KeyChange].self, forKey: .keyChanges) ?? []
         tempoEvents = try data.decodeIfPresent([MIDITempoPoint].self, forKey: .tempoEvents) ?? []
         guard (1...1024).contains(bars), (meter.changes.last?.tick ?? 0) < meter.tick(atBar: bars),
               MIDITempoPoint.valid(tempoEvents, bpm: bpm, limit: meter.tick(atBar: bars)),
+              SongSection.valid(sections, bars: bars),
               MIDIMarker.valid(markers, limit: meter.tick(atBar: bars)),
               KeyChange.valid(keyChanges, limit: meter.tick(atBar: bars)) else {
             throw MIDIProject.Failure.invalid
@@ -1877,7 +1880,7 @@ final class MIDIWorkspace: ObservableObject {
 
     private func registerChange(from original: MIDIComposition) {
         guard original.projectNotes != composition.projectNotes ||
-                original.markers != composition.markers || original.tempoEvents != composition.tempoEvents ||
+                original.sections != composition.sections || original.markers != composition.markers || original.tempoEvents != composition.tempoEvents ||
                 original.meter != composition.meter || original.keyChanges != composition.keyChanges ||
                 original.chords != composition.chords || original.bpm != composition.bpm || original.bars != composition.bars ||
                 original.tracks != composition.tracks || original.stems != composition.stems ||

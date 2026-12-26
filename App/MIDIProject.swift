@@ -8,7 +8,8 @@ struct MIDIProject: Codable, Equatable {
     let composition: MIDIComposition
 
     init(_ song: MIDIComposition) {
-        if Self.hasSessions(song) { version = 18 }
+        if !song.sections.isEmpty { version = 19 }
+        else if Self.hasSessions(song) { version = 18 }
         else if Self.hasNotes(song) { version = 17 }
         else if Self.hasColors(song) { version = 16 }
         else if Self.needsExtendedMix(song) { version = 15 }
@@ -80,7 +81,7 @@ struct MIDIProject: Codable, Equatable {
         return song.tempoEvents.contains { $0.curve != nil } ? 12 : 11
     }
 
-    fileprivate func validate() throws {
+    func validate() throws {
         let legacy = composition.stems.isEmpty ? version == 1 : (2...3).contains(version)
         let linked = composition.tracks.contains { $0.accompaniment != nil }
         let linkedVersion = composition.tracks.contains { $0.performance != nil } ? 6 : 5
@@ -96,7 +97,8 @@ struct MIDIProject: Codable, Equatable {
         let compatibleMix = Self.needsExtendedMix(composition) ? version == 15 : compatibleMarkers
         let compatibleColors = Self.hasColors(composition) ? version == 16 : compatibleMix
         let compatibleNotes = Self.hasNotes(composition) ? version == 17 : compatibleColors
-        guard Self.hasSessions(composition) ? version == 18 : compatibleNotes else { throw Failure.unsupported }
+        let compatibleSessions = Self.hasSessions(composition) ? version == 18 : compatibleNotes
+        guard composition.sections.isEmpty ? compatibleSessions : version == 19 else { throw Failure.unsupported }
         let song = composition
         guard song.outputEQ?.valid != false, (0...1).contains(song.outputVolume), (1...1024).contains(song.bars),
               (song.meter.changes.last?.tick ?? 0) < song.endTick,
@@ -107,6 +109,7 @@ struct MIDIProject: Codable, Equatable {
         let end = song.endTick
         let tempoMap = song.tempoMap
         guard song.stems.allSatisfy({ $0.isValid(tempoMap: tempoMap, bars: song.bars, meter: song.meter) }),
+              SongSection.valid(song.sections, bars: song.bars),
               MIDIMarker.valid(song.markers, limit: end),
               KeyChange.valid(song.keyChanges, limit: end), ChordBlock.valid(song.chords, limit: end),
               song.hasSafeLoopExpansion else { throw Failure.invalid }
@@ -228,12 +231,12 @@ final class MIDIProjectSession: ObservableObject {
     func hasChanges(_ song: MIDIComposition) -> Bool {
         if let saved {
             return saved.projectNotes != song.projectNotes ||
-                saved.markers != song.markers || saved.keyChanges != song.keyChanges || saved.chords != song.chords ||
+                saved.sections != song.sections || saved.markers != song.markers || saved.keyChanges != song.keyChanges || saved.chords != song.chords ||
                 saved.outputEQ != song.outputEQ || saved.outputVolume != song.outputVolume || saved.stems != song.stems ||
                 saved.tracks != song.tracks || saved.bpm != song.bpm || saved.tempoEvents != song.tempoEvents ||
                 saved.bars != song.bars || saved.meter != song.meter
         }
-        guard song.projectNotes == nil, song.markers.isEmpty, song.tempoEvents.isEmpty, song.meter == .common, song.keyChanges.isEmpty, song.chords.isEmpty,
+        guard song.sections.isEmpty, song.projectNotes == nil, song.markers.isEmpty, song.tempoEvents.isEmpty, song.meter == .common, song.keyChanges.isEmpty, song.chords.isEmpty,
               song.stems.isEmpty, song.tracks.count == 1 else { return true }
         return song.outputEQ != nil || song.outputVolume != 1 || song.bpm != 120 || song.bars != 16 || song.current != MIDITrack(id: song.current.id)
     }
