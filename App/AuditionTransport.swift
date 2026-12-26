@@ -191,7 +191,7 @@ final class AuditionMix {
     private var inputs: [AuditionTrack: Input] = [:]
     private var cachedRange: Range<AVAudioFramePosition>?
     private var loopBuffers: [AuditionTrack: (first: AVAudioFramePosition, pcm: AVAudioPCMBuffer)] = [:]
-    private var streams: [AuditionLoopStream] = []
+    private var stream: AuditionLoopStream?
     private var manualStart: AVAudioFramePosition?
     private let selectorNode: AVAudioUnit
     private let selector: AuditionSelectorUnit
@@ -272,11 +272,10 @@ final class AuditionMix {
                 input.player.scheduleBuffer(buffer, at: start, options: .loops, completionHandler: nil)
             }
         } else {
-            for input in inputs.values {
-                let stream = AuditionLoopStream(file: input.file, player: input.player, range: range)
-                streams.append(stream)
-                stream.schedule(from: frame)
-            }
+            let bank = AuditionLoopStream(inputs: inputs.values.map { ($0.file, $0.player) },
+                                          range: range, rate: sampleRate)
+            stream = bank
+            bank.schedule(from: frame)
         }
     }
 
@@ -342,46 +341,60 @@ final class AuditionMix {
         if engine.isRunning { engine.pause() }
         selector.ring?.clear()
         manualStart = nil
-        for stream in streams { stream.cancel() }
-        streams.removeAll()
+        stream?.cancel()
+        stream = nil
         for input in inputs.values { input.player.stop() }
     }
 }
 
-/// Each player reads its file in order, with three full periods queued ahead.
-/// Cancellation drains the scheduling queue before the player is reused.
+/// The selector advances the entire bank together. Whichever player first
+/// reports consuming a period replenishes every player, so a delayed callback
+/// on one bus cannot leave that bus a period behind the others.
 private final class AuditionLoopStream: @unchecked Sendable {
     private let queue = DispatchQueue(label: "Resona.AuditionLoop", qos: .userInitiated)
-    private let file: AVAudioFile
-    private let player: AVAudioPlayerNode
+    private let inputs: [(file: AVAudioFile, player: AVAudioPlayerNode)]
     private let range: Range<AVAudioFramePosition>
+    private let lead: Int
+    private var scheduled = 0
     private var cancelled = false
 
-    init(file: AVAudioFile, player: AVAudioPlayerNode, range: Range<AVAudioFramePosition>) {
-        self.file = file
-        self.player = player
+    init(inputs: [(AVAudioFile, AVAudioPlayerNode)], range: Range<AVAudioFramePosition>, rate: Double) {
+        self.inputs = inputs
         self.range = range
+        // Queue segment descriptors, not decoded periods. Allow extra headroom
+        // for short periods and high sample rates, bounding the work per bank.
+        lead = max(3, min(8, Int(ceil(12 * rate / Double(range.count)))))
     }
 
     func schedule(from frame: AVAudioFramePosition) {
         queue.sync {
             if frame != range.lowerBound {
-                player.scheduleSegment(file, startingFrame: frame, frameCount: AVAudioFrameCount(range.upperBound - frame),
-                                       at: nil, completionHandler: nil)
+                for (file, player) in inputs {
+                    player.scheduleSegment(file, startingFrame: frame, frameCount: AVAudioFrameCount(range.upperBound - frame),
+                                           at: nil, completionHandler: nil)
+                }
             }
-            for _ in 0..<3 { enqueue() }
+            refill(consumed: 0)
         }
     }
 
-    private func enqueue() {
+    private func refill(consumed: Int) {
         guard !cancelled else { return }
-        player.scheduleSegment(file, startingFrame: range.lowerBound, frameCount: AVAudioFrameCount(range.count),
-                               at: nil, completionCallbackType: .dataConsumed) { [weak self] _ in
-            self?.queue.async { [weak self] in self?.enqueue() }
+        // Late or duplicate completions cannot append extra periods.
+        while scheduled < consumed + lead {
+            scheduled += 1
+            let period = scheduled
+            for (file, player) in inputs {
+                player.scheduleSegment(file, startingFrame: range.lowerBound, frameCount: AVAudioFrameCount(range.count),
+                                       at: nil, completionCallbackType: .dataConsumed) { [weak self] _ in
+                    self?.queue.async { [weak self] in self?.refill(consumed: period) }
+                }
+            }
         }
     }
 
     func cancel() {
+        // Drain any batch already in flight before stop() reuses the players.
         queue.sync { cancelled = true }
     }
 }

@@ -169,6 +169,49 @@ final class AuditionMixTests: XCTestCase {
     }
 
     @MainActor
+    func testStreamedStereoBankSwitchesBeyondLookaheadAndRestartsOnNewBoundaries() async throws {
+        let source = try wav(sample: -0.5, frames: 76000)
+        let inverted = try wav(sample: -0.5, frames: 76000, gain: -2)
+        let offset = try wav(sample: -0.25, frames: 76000)
+        let mix = try await AuditionMix(files: [.original: source, .preset(.open): inverted, .preset(.snap): offset])
+        defer { mix.stop() }
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2))
+        try mix.engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 1024)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1024))
+        let tracks: [AuditionTrack] = [.original, .preset(.open), .preset(.snap)]
+        // Both loops are longer than the decoded PCM cache. Pull faster than
+        // real time without asking the transport clock to refill the stream.
+        for range in [173..<67512, 1671..<73831] {
+            var cursor = range.upperBound - 51
+            try mix.scheduleLoop(Int64(range.lowerBound)..<Int64(range.upperBound), from: Int64(cursor))
+            try mix.engine.start()
+            mix.play(at: nil)
+            var wraps = 0
+            for block in 0..<980 {
+                let slot = block % tracks.count
+                XCTAssertTrue(mix.select(tracks[slot], level: slot == 1 ? 0.5 : 1))
+                XCTAssertEqual(try mix.engine.renderOffline(1024, to: buffer), .success)
+                let samples = try XCTUnwrap(buffer.floatChannelData)
+                let base: Float = slot == 2 ? -0.25 : -0.5
+                for index in 0..<1024 {
+                    let expected = sample(base, frame: cursor) * (slot == 1 ? -1 : 1)
+                    guard abs(samples[0][index] - expected) < 0.000001,
+                          abs(samples[1][index] - expected) < 0.000001 else {
+                        return XCTFail("Track \(slot) block \(block) frame \(cursor) after \(wraps) wraps: \(samples[0][index]) vs \(expected)")
+                    }
+                    cursor += 1
+                    if cursor == range.upperBound {
+                        cursor = range.lowerBound
+                        wraps += 1
+                    }
+                }
+            }
+            XCTAssertGreaterThan(wraps, 12)
+            mix.stop()
+        }
+    }
+
+    @MainActor
     func testShortAuditionLoopsEntireFileThenPlaysToEndWhenCleared() async throws {
         let url = try wav(sample: 0.125, frames: 173)
         let mix = try await AuditionMix(files: [.original: url])
