@@ -2,6 +2,18 @@ import XCTest
 @testable import Resona
 
 final class RegionRangeSelectionTests: XCTestCase {
+    func testSmartSelectionKeepsAnInteriorAtOverviewZoomAndHonorsExplicitBarMode() {
+        let view = ArrangementViewport(bars: 16, width: 1020)
+        let bar = MIDIRegion(startTick: 0, durationTicks: 1920)
+        let beat = MIDIRegion(startTick: 0, durationTicks: 480)
+        func select(_ region: MIDIRegion, _ snap: ArrangementSnap, _ x: Double, _ end: Double) -> Range<Int> {
+            RegionRangeSelection.ticks(from: x, to: end, region: region, view: view, snap: snap, division: 120)
+        }
+        XCTAssertEqual(select(bar, .smart, 18, 44), 480..<1440)
+        XCTAssertEqual(select(bar, .bar, 18, 44), 0..<1920)
+        XCTAssertEqual(select(beat, .smart, 5, 6), 120..<240)
+    }
+
     func testOffGridClicksSelectOnlyThePartOfTheCellInsideTheRegion() {
         let view = ArrangementViewport(bars: 1, width: 1920)
         let region = MIDIRegion(startTick: 77, durationTicks: 304)

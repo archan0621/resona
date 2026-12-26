@@ -203,7 +203,7 @@ struct AudioStemRow: View {
                 select(original.id)
             }
         }
-        .overlay(alignment: .bottom) { Divider() }
+        .overlay(alignment: .bottom) { Rectangle().fill(.white.opacity(0.1)).frame(height: 1).allowsHitTesting(false) }
     }
 
     private func region(_ part: AudioRegion) -> some View {

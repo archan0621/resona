@@ -1231,7 +1231,7 @@ struct MIDIEditorView: View {
         })
         .background(LinearGradient(colors: [Color(white: 0.24), Color(white: 0.18)],
                                    startPoint: .top, endPoint: .bottom))
-        .overlay(alignment: .bottom) { Divider() }
+        .overlay(alignment: .bottom) { Rectangle().fill(.white.opacity(0.1)).frame(height: 1).allowsHitTesting(false) }
     }
 
     private func toggleRegionSolo(lock: Bool) {
@@ -2375,7 +2375,7 @@ struct MIDIEditorView: View {
         }
         .controlSize(compact ? .mini : .small)
         .padding(.trailing, 9)
-        .overlay(alignment: .bottom) { Divider() }
+        .overlay(alignment: .bottom) { Rectangle().fill(.white.opacity(0.1)).frame(height: 1).allowsHitTesting(false) }
     }
 
     private func trackRow(_ index: Int, view: ArrangementViewport, headerWidth: CGFloat) -> some View {
@@ -2594,7 +2594,9 @@ struct MIDIEditorView: View {
                     Color.clear.contentShape(Rectangle())
                         .onTapGesture { point in
                             let x = view.xForTick(region.startTick) + point.x
-                            let tick = view.snappedTick(at: x, snap: arrangementSnap, division: snapTicks)
+                            let mode = RegionRangeSelection.interiorSnap(arrangementSnap, region: region,
+                                                                            view: view, division: snapTicks)
+                            let tick = view.snappedTick(at: x, snap: mode, division: snapTicks)
                             guard tick > region.startTick, tick < region.endTick,
                                   let id = composition.tracks[track].splitRegion(atTick: tick) else { return }
                             focusRegion(id, track: track)
@@ -2793,7 +2795,6 @@ struct MIDIEditorView: View {
         }
         .disabled(rendering || region.isMuted || (!part.notes.contains { !$0.isMuted && region.ticks.contains($0.startTick) } &&
                                 !part.controls.contains { region.ticks.contains($0.tick) }))
-        timeActions(track)
         Divider()
         Button("Delete Region", role: .destructive) {
             composition.tracks[track].removeRegion(region.id)
