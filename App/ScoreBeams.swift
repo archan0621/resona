@@ -73,12 +73,14 @@ struct ScoreBeams {
     private struct Member: Hashable {
         let id: UUID?
         let tick: Int
+        let duration: Int
         let pitch: Int?
         let bass: Bool
 
         init(_ glyph: ScoreGlyph) {
             id = glyph.event.id
             tick = glyph.event.tick
+            duration = glyph.event.duration
             pitch = glyph.event.pitch
             bass = glyph.event.bass
         }
@@ -134,7 +136,9 @@ struct ScoreBeams {
     }
 
     func contains(_ glyph: ScoreGlyph) -> Bool {
-        members.contains(Member(glyph))
+        // A shared source ID can describe different fragments. Suppress only
+        // the exact stem whose rhythmic value was drawn by this beam.
+        glyph.showStem && members.contains(Member(glyph))
     }
 
     func draw(in context: inout GraphicsContext, ink: Color) {

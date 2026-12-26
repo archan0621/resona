@@ -56,6 +56,33 @@ final class ScoreBeamsTests: XCTestCase {
         XCTAssertEqual(beams.groups.first?.stemUp, false)
     }
 
+    func testMixedChordRetainsIndividualFlagsBetweenBeamedNeighbors() {
+        for durations in [[60, 120], [120, 60]] {
+            var notes = run(60, count: 2)
+            notes.append(MIDINote(pitch: 60, startTick: 120, durationTicks: durations[0]))
+            notes.append(MIDINote(pitch: 67, startTick: 120, durationTicks: durations[1]))
+            notes += run(60, count: 4, start: 240)
+            let (glyphs, beams) = layout(notes)
+            let chord = glyphs.filter { $0.event.tick == 120 && !$0.event.bass }
+            XCTAssertEqual(chord.map(\.event.baseDuration), durations)
+            XCTAssertEqual(chord.map(\.stemUp), [false, true])
+            XCTAssertTrue(chord.allSatisfy { $0.showStem && !beams.contains($0) })
+            XCTAssertEqual(beams.groups.map { $0.glyphs.map(\.event.tick) }, [[0, 60], [240, 300, 360, 420]])
+        }
+    }
+
+    func testShortChordToneDoesNotInheritBeamFromLongerFragmentWithSameIdentity() throws {
+        var notes = run(240, count: 2)
+        let (_, beams) = layout(notes)
+        notes[0].durationTicks = 120
+        notes.append(MIDINote(pitch: 65, startTick: 0, durationTicks: 240))
+        let (glyphs, current) = layout(notes)
+        let shorter = try XCTUnwrap(glyphs.first { $0.event.id == notes[0].id })
+        XCTAssertTrue(shorter.showStem)
+        XCTAssertFalse(beams.contains(shorter))
+        XCTAssertFalse(current.contains(shorter))
+    }
+
     func testSteepMelodyLeavesSpaceForAllBeamLevels() throws {
         for length in [60, 30] {
             var notes = run(length, count: 4)
