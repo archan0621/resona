@@ -130,7 +130,7 @@ struct ProjectHealthSheet: View {
                 Button("Check Again") { job = UUID() }.disabled(busy)
             }
             Text(busy ? "Checking project resources…" :
-                    "\(issues) issues · \(checks.count) references checked")
+                    "Issues  \(issues)   ·   References checked  \(checks.count)")
                 .foregroundStyle(.secondary)
             List(checks) { check in
                 HStack(spacing: 12) {
