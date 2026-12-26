@@ -1,8 +1,30 @@
 import SwiftUI
 
+struct TrackSwitchStyle: ToggleStyle {
+    let tint: Color
+    @Environment(\.controlSize) private var controlSize
+
+    func makeBody(configuration: Configuration) -> some View {
+        let compact = controlSize == .mini
+        return Button { configuration.isOn.toggle() } label: {
+            configuration.label
+                .font(.system(size: compact ? 10 : 11, weight: .semibold))
+                .foregroundStyle(configuration.isOn && tint == .yellow ? Color.black : .white)
+                .frame(width: compact ? 18 : 20, height: compact ? 16 : 19)
+                .background(configuration.isOn ? tint : Color(white: 0.09),
+                            in: RoundedRectangle(cornerRadius: 4))
+                .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(.white.opacity(0.13)))
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(configuration.isOn ? "On" : "Off")
+    }
+}
+
 struct AudioStemRow: View {
+    @Environment(\.trackHeaderWidth) private var headerWidth
     @Binding var stem: AudioStem
     let number: Int
+    let peak: () -> StereoPeak
     let tempoMap: MIDITempoMap
     let view: ArrangementViewport
     let height: Double
@@ -33,6 +55,7 @@ struct AudioStemRow: View {
         return view.meter.position(part.startTick) + " · " + length
     }
 
+    private var wide: Bool { headerWidth >= 230 }
     private var compact: Bool { height < 60 }
     private var expanded: Bool { height >= 96 }
 
@@ -50,16 +73,47 @@ struct AudioStemRow: View {
             .help("Pan · Use the track menu to reset")
     }
 
+    private var active: Bool { stem.regions.contains { $0.id == selection } }
+
+    private func selectTrack() {
+        if !active { select(stem.regions.min { $0.startTick < $1.startTick }?.id) }
+    }
+
     private var header: some View {
-        let active = stem.regions.contains { $0.id == selection }
-        return VStack(alignment: .leading, spacing: compact ? 2 : 6) {
+        HStack(spacing: 6) {
+            if wide {
+                let size: CGFloat = compact ? 24 : 28
+                Image(systemName: "waveform")
+                    .font(.system(size: compact ? 14 : 17, weight: .medium))
+                    .foregroundStyle(trackTint)
+                    .frame(width: size, height: size)
+                    .background(trackTint.opacity(0.14), in: RoundedRectangle(cornerRadius: 6))
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: selectTrack)
+                    .accessibilityHidden(true)
+            }
+            headerControls
+            if wide {
+                TrackPanKnob(pan: $stem.pan, editing: editing)
+            }
+        }
+        .controlSize(compact ? .mini : .small)
+        .font(compact ? .caption2 : .caption)
+        .padding(.horizontal, wide ? 8 : 10)
+        .frame(width: headerWidth - 1, height: height)
+        .background(Color(white: active ? 0.245 : 0.145))
+        .overlay(alignment: .leading) {
+            if active { Rectangle().fill(trackTint).frame(width: 3) }
+        }
+    }
+
+    private var headerControls: some View {
+        VStack(alignment: .leading, spacing: compact ? 2 : 6) {
             HStack(spacing: 5) {
-                Button {
-                    if !active { select(stem.regions.min { $0.startTick < $1.startTick }?.id) }
-                } label: {
+                Button(action: selectTrack) {
                     HStack(spacing: 5) {
                         Text("\(number)").monospacedDigit().foregroundStyle(.secondary)
-                        Image(systemName: "waveform").foregroundStyle(trackTint)
+                        if !wide { Image(systemName: "waveform").foregroundStyle(trackTint) }
                         Text(stem.name).lineLimit(1).truncationMode(.middle)
                         Spacer(minLength: 0)
                     }.contentShape(Rectangle())
@@ -83,17 +137,27 @@ struct AudioStemRow: View {
                 }
             }
             HStack(spacing: 4) {
-                Toggle("M", isOn: $stem.muted).tint(.blue).help("Mute audio")
-                    .accessibilityLabel("Mute audio")
-                Toggle("S", isOn: $stem.solo).tint(.yellow).help("Solo audio")
-                    .accessibilityLabel("Solo audio")
-                Slider(value: $stem.volume, in: 0...1, onEditingChanged: editing)
-                    .tint(trackTint).accessibilityLabel("Audio Volume").accessibilityValue(gainLabel)
+                if wide {
+                    Toggle("M", isOn: $stem.muted)
+                        .toggleStyle(TrackSwitchStyle(tint: .blue))
+                        .help("Mute audio").accessibilityLabel("Mute audio")
+                    Toggle("S", isOn: $stem.solo)
+                        .toggleStyle(TrackSwitchStyle(tint: .yellow))
+                        .help("Solo audio").accessibilityLabel("Solo audio")
+                    TrackFader(volume: $stem.volume, peak: self.peak(), editing: editing)
+                } else {
+                    Toggle("M", isOn: $stem.muted).tint(.blue).help("Mute audio")
+                        .accessibilityLabel("Mute audio")
+                    Toggle("S", isOn: $stem.solo).tint(.yellow).help("Solo audio")
+                        .accessibilityLabel("Solo audio")
+                    Slider(value: $stem.volume, in: 0...1, onEditingChanged: editing)
+                        .tint(trackTint).accessibilityLabel("Audio Volume").accessibilityValue(gainLabel)
+                }
                 if expanded {
                     Button(gainLabel) { stem.volume = 1 }
                         .buttonStyle(.plain).monospacedDigit().frame(width: 48, alignment: .trailing)
                         .help("Reset volume to 0 dB")
-                } else {
+                } else if !wide {
                     panControl.frame(width: 38)
                 }
             }.toggleStyle(.button)
@@ -106,14 +170,6 @@ struct AudioStemRow: View {
                         .help("Center pan")
                 }
             }
-        }
-        .controlSize(compact ? .mini : .small)
-        .font(compact ? .caption2 : .caption)
-        .padding(.horizontal, 10)
-        .frame(width: 184, height: height)
-        .background(Color(red: 0.12, green: 0.15, blue: 0.21))
-        .overlay(alignment: .leading) {
-            if active { Rectangle().fill(trackTint).frame(width: 3) }
         }
     }
 
