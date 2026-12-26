@@ -1,3 +1,4 @@
+import AVFoundation
 import XCTest
 @testable import Resona
 
@@ -65,7 +66,7 @@ final class MarkerBounceTests: XCTestCase {
         }
     }
 
-    func testCancellationCleansMixAndEarlierSection() async throws {
+    func testCancellationCleansEarlierSection() async throws {
         let folder = try scratch()
         var song = MIDIComposition(bars: 1, notes: [.init(pitch: 60, startTick: 0)])
         song.setMarker("A", at: 0)
@@ -81,5 +82,71 @@ final class MarkerBounceTests: XCTestCase {
             XCTFail("Cancelled export succeeded")
         } catch is CancellationError {}
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), [])
+    }
+}
+
+extension MarkerBounceTests {
+    func testOversizedLaterSectionFailsBeforeAnyRendering() async throws {
+        let folder = try scratch()
+        var song = MIDIComposition(bpm: 4, bars: 1024)
+        song.setMarker("Short", at: 0)
+        song.setMarker("Too long", at: 120)
+        let batch = MarkerBounce(song: song, title: "Long")
+        do {
+            _ = try await batch.write(to: folder, selected: batch.marked) { _, _ in
+                XCTFail("Rendering started before checking all WAV sizes")
+            }
+            XCTFail("The oversized section should fail preflight")
+        } catch MIDIComposerError.bounceTooLarge {}
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), [])
+    }
+
+    func testSizeLimitIsPerFileEvenAtLargeAbsolutePositions() throws {
+        let maxFrames = (Int64(UInt32.max) - 4096) / 6
+        try MIDITransport.validateWAVFrames(0..<maxFrames)
+        try MIDITransport.validateWAVFrames(maxFrames..<(2 * maxFrames))
+        XCTAssertThrowsError(try MIDITransport.validateWAVFrames(0..<(maxFrames + 1)))
+        XCTAssertThrowsError(try MIDITransport.validateWAVFrames(0..<maxFrames, floatingPoint: true))
+    }
+
+    func testOnePassAcrossAdjacentAndSkippedSectionsPreservesExactAudioOffsets() async throws {
+        let folder = try scratch()
+        let source = folder.appendingPathComponent("source.wav")
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 44100))
+        buffer.frameLength = buffer.frameCapacity
+        let samples = try XCTUnwrap(buffer.floatChannelData)
+        for i in 0..<44100 {
+            samples[0][i] = Float(i % 101) / 256
+            samples[1][i] = -samples[0][i]
+        }
+        try autoreleasepool {
+            let file = try AVAudioFile(forWriting: source, settings: format.settings)
+            try file.write(from: buffer)
+        }
+        var song = MIDIComposition(bpm: 120, bars: 1)
+        song.stems = [try AudioStem.read(source, at: 0)]
+        // A missing source beyond the last selected cut must not block this export.
+        song.stems.append(AudioStem(name: "Unavailable", bookmark: Data([0]), scoped: false, rate: 44100,
+                                    frames: 44100, peaks: Data([0]),
+                                    regions: [AudioRegion(startTick: 960, firstFrame: 0, endFrame: 44100)]))
+        for tick in [0, 31, 195, 514, 960] { song.setMarker("Section", at: tick) }
+        let batch = MarkerBounce(song: song, title: "Continuous")
+        let selected: Set<Int> = [0, 31, 514]
+        let result = try await batch.write(to: folder, selected: selected) { _, _ in }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: result.path).count, selected.count)
+        for part in batch.sections where selected.contains(part.id) {
+            let file = try AVAudioFile(forReading: result.appendingPathComponent(part.filename))
+            let read = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 44100))
+            try file.read(into: read)
+            XCTAssertEqual(Int(read.frameLength), part.frames.count)
+            let channels = try XCTUnwrap(read.floatChannelData)
+            for i in [0, part.frames.count / 2, part.frames.count - 1] where i < Int(read.frameLength) {
+                let original = Int(part.frames.lowerBound) + i
+                let expected = Float(original % 101) / 256
+                XCTAssertEqual(channels[0][i], expected, accuracy: 0.00001)
+                XCTAssertEqual(channels[1][i], -expected, accuracy: 0.00001)
+            }
+        }
     }
 }

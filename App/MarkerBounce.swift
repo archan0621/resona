@@ -1,5 +1,4 @@
 import AppKit
-import AVFoundation
 import SwiftUI
 
 struct MarkerBounce: Sendable {
@@ -53,7 +52,11 @@ struct MarkerBounce: Sendable {
                progress: @MainActor @Sendable (Int, String) -> Void) async throws -> URL {
         try Task.checkCancellation()
         let parts = sections.filter { selected.contains($0.id) }
-        guard let first = parts.first, let last = parts.last else { throw MIDIComposerError.invalidBounceRange }
+        guard let last = parts.last else { throw MIDIComposerError.invalidBounceRange }
+        for part in parts {
+            try Task.checkCancellation()
+            try MIDITransport.validateWAVFrames(part.frames)
+        }
         let access = destination.startAccessingSecurityScopedResource()
         defer { if access { destination.stopAccessingSecurityScopedResource() } }
         let files = FileManager.default
@@ -62,34 +65,22 @@ struct MarkerBounce: Sendable {
         var published = false
         defer { if !published { try? files.removeItem(at: staging) } }
 
-        // One continuous pass keeps held notes, instrument variation and effects
-        // coherent at cuts. Fall back to independent passes for oversized mixes.
-        let span = first.ticks.lowerBound..<last.ticks.upperBound
-        let scratch = staging.appendingPathComponent(".mix.wav")
-        let shared = parts.count > 1 && (try? MIDITransport.bounceFrameCount(
-            song, range: span, tail: false, floatingPoint: true)) != nil
-        if shared {
-            await progress(0, "Rendering mix…")
-            try MIDITransport.renderWAV(song, to: scratch, range: span, tail: false, floatingPoint: true)
-        }
-        for (index, part) in parts.enumerated() {
-            try Task.checkCancellation()
-            await progress(index, part.filename)
-            try Task.checkCancellation()
-            let url = staging.appendingPathComponent(part.filename)
-            try autoreleasepool {
-                if shared {
-                    try Self.copyFrames(from: scratch, offset: part.frames.lowerBound - first.frames.lowerBound,
-                                        count: Int64(part.frames.count), to: url)
-                } else {
-                    try MIDITransport.renderWAV(song, to: url, range: part.ticks, tail: false)
-                }
+        // Each file has its own RIFF limit. The engine advances continuously, including
+        // through gaps, so the combined timeline needs no temporary WAV or size limit.
+        do {
+            await progress(0, parts[0].filename)
+            let pass = try MIDITransport.OfflineBounce(song, endTick: last.ticks.upperBound)
+            defer { pass.stop() }
+            for (index, part) in parts.enumerated() {
+                try Task.checkCancellation()
+                if index > 0 { await progress(index, part.filename) }
+                let url = staging.appendingPathComponent(part.filename)
+                try pass.write(to: url, frames: part.frames)
+                let info = try WavInfo(url: url)
+                guard info.sampleCount == Int64(part.frames.count), info.bitsPerSample == 24,
+                      info.channelCount == 2, info.sampleRate == 44_100 else { throw MIDIComposerError.renderingFailed }
             }
-            let info = try WavInfo(url: url)
-            guard info.sampleCount == Int64(part.frames.count), info.bitsPerSample == 24,
-                  info.channelCount == 2, info.sampleRate == 44_100 else { throw MIDIComposerError.renderingFailed }
         }
-        if shared { try files.removeItem(at: scratch) }
         var suffix = 1
         while true {
             try Task.checkCancellation()
@@ -102,27 +93,6 @@ struct MarkerBounce: Sendable {
             } catch CocoaError.fileWriteFileExists {
                 suffix += 1
             }
-        }
-    }
-
-    private static func copyFrames(from source: URL, offset: Int64, count: Int64, to url: URL) throws {
-        let input = try AVAudioFile(forReading: source)
-        input.framePosition = offset
-        let output = try AVAudioFile(forWriting: url, settings: [
-            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 44_100, AVNumberOfChannelsKey: 2,
-            AVLinearPCMBitDepthKey: 24, AVLinearPCMIsFloatKey: false
-        ])
-        defer { if #available(macOS 15.0, *) { output.close() } }
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: input.processingFormat, frameCapacity: 16384)
-        else { throw MIDIComposerError.renderingFailed }
-        var remaining = count
-        while remaining > 0 {
-            try Task.checkCancellation()
-            let frames = AVAudioFrameCount(min(remaining, Int64(buffer.frameCapacity)))
-            try input.read(into: buffer, frameCount: frames)
-            guard buffer.frameLength == frames else { throw MIDIComposerError.renderingFailed }
-            try output.write(from: buffer)
-            remaining -= Int64(frames)
         }
     }
 }
