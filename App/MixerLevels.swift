@@ -21,20 +21,69 @@ struct StereoPeak: Equatable, Sendable {
     }
 }
 
+/// The tap reports the start of a buffer, not the frame where the attack occurred.
+struct MixerOnset: Sendable {
+    private let time: AVAudioTime
+    private let offset: TimeInterval
+
+    init?(_ buffer: AVAudioPCMBuffer, time: AVAudioTime, threshold: Float) {
+        guard let samples = buffer.floatChannelData?[0], buffer.format.sampleRate > 0 else { return nil }
+        let stride = buffer.stride
+        guard let frame = (0..<Int(buffer.frameLength)).first(where: {
+            abs(samples[$0 * stride]) > threshold
+        }) else { return nil }
+        self.time = time
+        offset = Double(frame) / buffer.format.sampleRate
+    }
+
+    func interval(since earlier: Self) -> TimeInterval? {
+        let frames = offset - earlier.offset
+        if time.isHostTimeValid && earlier.time.isHostTimeValid {
+            return AVAudioTime.seconds(forHostTime: time.hostTime)
+                - AVAudioTime.seconds(forHostTime: earlier.time.hostTime) + frames
+        }
+        guard time.isSampleTimeValid, earlier.time.isSampleTimeValid,
+              time.sampleRate == earlier.time.sampleRate, time.sampleRate > 0 else { return nil }
+        return Double(time.sampleTime - earlier.time.sampleTime) / time.sampleRate + frames
+    }
+}
+
 private final class PeakReader: Sendable {
-    private let pending = OSAllocatedUnfairLock(initialState: StereoPeak())
+    private struct Reading: Sendable {
+        var peak = StereoPeak()
+        var threshold: Float?
+        var onset: MixerOnset?
+    }
+
+    private let pending = OSAllocatedUnfairLock(initialState: Reading())
+
+    func arm(_ threshold: Float) {
+        pending.withLock {
+            $0.threshold = threshold
+            $0.onset = nil
+        }
+    }
+
+    var onset: MixerOnset? { pending.withLock { $0.onset } }
 
     func attach(_ node: AVAudioNode) {
-        node.installTap(onBus: 0, bufferSize: 1024, format: nil) { [pending] buffer, _ in
+        node.installTap(onBus: 0, bufferSize: 1024, format: nil) { [pending] buffer, time in
             let new = StereoPeak(buffer)
-            _ = pending.withLockIfAvailable { $0.combine(new) }
+            _ = pending.withLockIfAvailable { reading in
+                reading.peak.combine(new)
+                // Only scan the first audible buffer of an explicitly armed strip.
+                if let threshold = reading.threshold, new.left > threshold {
+                    reading.onset = MixerOnset(buffer, time: time, threshold: threshold)
+                    reading.threshold = nil
+                }
+            }
         }
     }
 
     func consume() -> StereoPeak {
         pending.withLock {
-            let result = $0
-            $0 = StereoPeak()
+            let result = $0.peak
+            $0.peak = StereoPeak()
             return result
         }
     }
@@ -48,6 +97,16 @@ final class MixerLevels {
 
     init(offline: Bool = false) { self.offline = offline }
     private var readers = [UUID: PeakReader]()
+    private var onsetThreshold: Float?
+
+    /// Include strips added after arming so a live join shares the same observation window.
+    func armOnsets(threshold: Float) {
+        onsetThreshold = threshold
+        for reader in readers.values { reader.arm(threshold) }
+    }
+
+    func onset(for track: UUID) -> MixerOnset? { readers[track]?.onset }
+
     private let output = PeakReader()
     private(set) var tracks = [UUID: StereoPeak]()
     private(set) var master = StereoPeak()
@@ -61,6 +120,7 @@ final class MixerLevels {
         buses[id] = bus
         if !offline {
             let reader = PeakReader()
+            if let onsetThreshold { reader.arm(onsetThreshold) }
             reader.attach(bus.ambience.reverb)
             readers[id] = reader
         }

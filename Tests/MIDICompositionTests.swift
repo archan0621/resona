@@ -3168,6 +3168,26 @@ extension MIDICompositionTests {
         }
     }
 
+    func testMixerOnsetUsesFirstAudibleSampleAcrossDifferentTapBoundaries() throws {
+        let rate = 48_000.0
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1024))
+        buffer.frameLength = 1024
+        let samples = try XCTUnwrap(buffer.floatChannelData)[0]
+        samples.update(repeating: 0, count: 1024)
+        samples[230] = -0.002
+        samples[300] = 0.5
+        let a = try XCTUnwrap(MixerOnset(buffer, time: AVAudioTime(sampleTime: 1000, atRate: rate), threshold: 0.001))
+        samples[230] = 0
+        let b = try XCTUnwrap(MixerOnset(buffer, time: AVAudioTime(sampleTime: 930, atRate: rate), threshold: 0.001))
+        XCTAssertEqual(try XCTUnwrap(b.interval(since: a)), 0, accuracy: 1e-9)
+        let hostA = AVAudioTime(hostTime: AVAudioTime.hostTime(forSeconds: 1), sampleTime: 0, atRate: rate)
+        let hostB = AVAudioTime(hostTime: AVAudioTime.hostTime(forSeconds: 1.05), sampleTime: 0, atRate: rate)
+        let c = try XCTUnwrap(MixerOnset(buffer, time: hostA, threshold: 0.001))
+        let d = try XCTUnwrap(MixerOnset(buffer, time: hostB, threshold: 0.001))
+        XCTAssertEqual(try XCTUnwrap(d.interval(since: c)), 0.05, accuracy: 1e-6)
+    }
+
     @MainActor
     func testLiveDuplicateAttacksOnOriginalBeatAndCanReplaceLastPart() async throws {
         var song = MIDIComposition(bpm: 120, bars: 3, notes: [
@@ -3178,6 +3198,7 @@ extension MIDICompositionTests {
         try transport.play(song, cycle: 1920..<2880)
         defer { transport.stop() }
         let levels = transport.levels
+        levels.armOnsets(threshold: 0.001)
         try await Task.sleep(for: .milliseconds(310))
         song.duplicateTrack(0)
         try transport.synchronize(from: original, to: song)
@@ -3190,9 +3211,15 @@ extension MIDICompositionTests {
             }
         }
         let first = try XCTUnwrap(attacks[original.current.id])
-        let second = try XCTUnwrap(attacks[song.current.id])
+        XCTAssertNotNil(attacks[song.current.id])
         XCTAssertEqual(first, 2640, accuracy: 120)
-        XCTAssertEqual(first, second, accuracy: 45)
+        // Meter polling still checks the absolute playhead and visibility of both strips.
+        // Compare their attacks on the render clock, independent of tap delivery order.
+        let reference = try XCTUnwrap(levels.onset(for: original.current.id))
+        let duplicate = try XCTUnwrap(levels.onset(for: song.current.id))
+        let delta = try XCTUnwrap(duplicate.interval(since: reference))
+        let ticksPerSecond = Double(song.bpm * MIDIComposition.ticksPerBeat) / 60
+        XCTAssertEqual(delta * ticksPerSecond, 0, accuracy: 45)
         try transport.synchronize(from: song, to: original)
         var blank = original
         blank.deleteTrack(0)
