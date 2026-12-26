@@ -54,7 +54,7 @@ struct MixerView: View {
                         if filter != .audio {
                             ForEach($song.tracks) { $part in
                                 let index = song.tracks.firstIndex { $0.id == part.id } ?? 0
-                                MixerStrip(title: part.title, number: index + 1, icon: "pianokeys", color: .mint,
+                                MixerStrip(title: part.title, number: index + 1, icon: "pianokeys", color: part.trackColor?.color ?? .mint,
                                            active: audioFocus == nil && song.active == index,
                                            eq: $part.equalizer, openEQ: { openEQ(.track(part.id)) },
                                            volume: $part.volume, pan: $part.pan, muted: $part.muted, solo: $part.solo,
@@ -68,7 +68,7 @@ struct MixerView: View {
                             ForEach($song.stems) { $stem in
                                 let index = song.stems.firstIndex { $0.id == stem.id } ?? 0
                                 MixerStrip(title: stem.name, number: song.tracks.count + index + 1, icon: "waveform",
-                                           color: .cyan, active: audioFocus == stem.id,
+                                           color: stem.trackColor?.color ?? .cyan, active: audioFocus == stem.id,
                                            eq: $stem.equalizer, openEQ: { openEQ(.track(stem.id)) },
                                            volume: $stem.volume, pan: $stem.pan, muted: $stem.muted, solo: $stem.solo,
                                            peak: transport.levels.tracks[stem.id] ?? StereoPeak(), editing: editing) {

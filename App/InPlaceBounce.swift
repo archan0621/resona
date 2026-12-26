@@ -72,6 +72,7 @@ struct InPlaceBounce: Sendable {
         var bounce = AudioStem(name: destination.lastPathComponent, bookmark: link, scoped: scoped != nil,
                                rate: audio.rate, frames: audio.frames, peaks: audio.peaks, regions: audio.regions)
         var result = song
+        bounce.trackColor = song.tracks[index].trackColor
         bounce.solo = song.tracks[index].solo
         if range == nil && muteSource {
             result.tracks[index].muted = true

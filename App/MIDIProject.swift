@@ -8,7 +8,8 @@ struct MIDIProject: Codable, Equatable {
     let composition: MIDIComposition
 
     init(_ song: MIDIComposition) {
-        if Self.needsExtendedMix(song) { version = 15 }
+        if Self.hasColors(song) { version = 16 }
+        else if Self.needsExtendedMix(song) { version = 15 }
         else if !song.markers.isEmpty { version = 14 }
         else if !song.meter.changes.isEmpty { version = 13 }
         else if let tempoVersion = Self.tempoVersion(song) { version = tempoVersion }
@@ -45,6 +46,10 @@ struct MIDIProject: Codable, Equatable {
         return project
     }
 
+    private static func hasColors(_ song: MIDIComposition) -> Bool {
+        song.tracks.contains { $0.trackColor != nil } || song.stems.contains { $0.trackColor != nil }
+    }
+
     private static func needsExtendedMix(_ song: MIDIComposition) -> Bool {
         song.hasChannelEffects || song.stems.contains { $0.regions.contains { $0.envelope != nil } } ||
         song.tracks.contains { track in
@@ -77,7 +82,8 @@ struct MIDIProject: Codable, Equatable {
         let compatibleTempo = Self.tempoVersion(composition).map { version == $0 } ?? compatibleMeter
         let compatibleChanges = composition.meter.changes.isEmpty ? compatibleTempo : version == 13
         let compatibleMarkers = composition.markers.isEmpty ? compatibleChanges : version == 14
-        guard Self.needsExtendedMix(composition) ? version == 15 : compatibleMarkers else { throw Failure.unsupported }
+        let compatibleMix = Self.needsExtendedMix(composition) ? version == 15 : compatibleMarkers
+        guard Self.hasColors(composition) ? version == 16 : compatibleMix else { throw Failure.unsupported }
         let song = composition
         guard song.outputEQ?.valid != false, (0...1).contains(song.outputVolume), (1...1024).contains(song.bars),
               (song.meter.changes.last?.tick ?? 0) < song.endTick,

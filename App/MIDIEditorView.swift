@@ -1995,6 +1995,12 @@ struct MIDIEditorView: View {
                 }
             }
         }.disabled(take != nil || rendering || composition.tracks[index].notes.count < 2)
+        let part = composition.tracks[index]
+        TrackColorMenu(title: "Track Color", selected: part.trackColor) { color in
+            if let i = composition.tracks.firstIndex(where: { $0.id == part.id }) {
+                composition.tracks[i].trackColor = color
+            }
+        }
         Button("Select All Regions on Track") { selectTrackRegions(index) }
         Button("Rename Track…") {
             activate(index)
@@ -2058,6 +2064,7 @@ struct MIDIEditorView: View {
                 VStack(spacing: 5) {
                     HStack {
                         Button("\(index + 1)") { selectTrackRegions(index) }.buttonStyle(.plain)
+                            .foregroundStyle(part.trackColor?.color ?? Color.primary)
                         if let pattern = part.accompaniment {
                             Image(systemName: "link").foregroundStyle(.purple)
                                 .accessibilityLabel("Following chords · " + pattern.rawValue)
@@ -2353,6 +2360,13 @@ struct MIDIEditorView: View {
             Button("Toggle Region Loops") { toggleSelectedLoops() }
             Button("Duplicate Selected Regions") { editPhrase(.repeatNotes) }
                 .disabled(!group.canPlace(in: composition, delta: group.ticks.count, rows: 0, copy: true))
+            let ids = Set(selectedRegions.map(\.track))
+            let colors = Set(composition.tracks.filter { ids.contains($0.id) }.map(\.trackColor))
+            TrackColorMenu(title: "Color Selected Tracks", selected: colors.first ?? nil, mixed: colors.count > 1) { color in
+                var song = composition
+                for i in song.tracks.indices where ids.contains(song.tracks[i].id) { song.tracks[i].trackColor = color }
+                composition = song
+            }
             Button("Copy Selected Regions") { editPhrase(.copy) }
             Button("Cut Selected Regions") { editPhrase(.cut) }
             separationMenu(selectedRegions)
@@ -2533,7 +2547,7 @@ struct MIDIEditorView: View {
             let path = Path(roundedRect: rect, cornerRadius: 5)
             let focused = selectedRegions.contains(RegionKey(track: part.id, region: block.id))
             let index = composition.tracks.firstIndex { $0.id == part.id } ?? 0
-            let trackColor = layered ? rollColor(index) : Color(red: 0.28, green: 0.83, blue: 0.47)
+            let trackColor = part.trackColor?.color ?? (layered ? rollColor(index) : Color(red: 0.28, green: 0.83, blue: 0.47))
             let soloed = soloTargets.contains(RegionKey(track: part.id, region: block.id))
             let trackMuted = part.muted || (regionSolo.mode == .off ? composition.soloing && !part.solo : !soloed)
             let color = block.isMuted || trackMuted ? Color.gray : trackColor
@@ -2778,6 +2792,7 @@ struct MIDIEditorView: View {
     }
 
     private func rollColor(_ index: Int) -> Color {
+        if composition.tracks.indices.contains(index), let tag = composition.tracks[index].trackColor { return tag.color }
         let palette = [accent, Color.green, .purple, .pink, .yellow, .indigo, .mint]
         return palette[index % palette.count]
     }
@@ -3329,7 +3344,7 @@ struct MIDIEditorView: View {
         let closing = CGRect(x: gridWidth, y: 0, width: 0.5, height: gridHeight)
         context.stroke(Path(closing), with: .color(.white.opacity(0.4)))
         for layer in rollLayers {
-            let color = layered ? rollColor(layer.index) : accent
+            let color = layered ? rollColor(layer.index) : (composition.current.trackColor?.color ?? accent)
             if layered {
                 for block in layer.blocks {
                     let x = xPosition(for: block.startTick)
