@@ -118,13 +118,27 @@ struct MIDIInstrument: Identifiable, Hashable, Sendable {
                            "Ensemble", "Brass", "Reed", "Pipe", "Synth Lead", "Synth Pad",
                            "Synth FX", "World", "Percussion", "Sound FX", "Drums"]
     var family: String { Self.families[drums ? 16 : Int(program) / 8] }
-    var symbol: String {
-        if drums { return "music.quarternote.3" }
+    var symbol: String { appearance.symbol }
+
+    fileprivate var appearance: (symbol: String, tint: Color) {
+        if drums { return ("music.quarternote.3", .orange) }
         switch program / 8 {
-        case 0, 2: return "pianokeys"
-        case 3, 4: return "guitars"
-        case 10...12: return "waveform"
-        default: return "music.note"
+        case 0: return ("pianokeys", .cyan)
+        case 1: return ("bell.fill", .yellow)
+        case 2: return ("pianokeys.inverse", .mint)
+        case 3: return ("guitars", .orange)
+        case 4: return ("guitars.fill", .pink)
+        case 5: return ("tuningfork", .green)
+        case 6: return ("music.note.list", .mint)
+        case 7: return ("speaker.wave.2.fill", .yellow)
+        case 8: return ("music.note", .orange)
+        case 9: return ("wind", .cyan)
+        case 10: return ("waveform", .pink)
+        case 11: return ("square.stack.3d.up.fill", .purple)
+        case 12: return ("waveform.path", .cyan)
+        case 13: return ("globe", .green)
+        case 14: return ("metronome", .orange)
+        default: return ("sparkles", .purple)
         }
     }
 
@@ -252,112 +266,221 @@ struct MIDIInstrumentLibrary: View {
             } label: {
                 Text(source?.name ?? "System Instruments").lineLimit(1).truncationMode(.middle)
             }
+            .frame(maxWidth: .infinity)
             .accessibilityLabel("Sound bank")
             .accessibilityValue(source?.name ?? "System Instruments")
-            Button(action: importBank) { Image(systemName: "plus") }
+            .help(source?.name ?? "System Instruments")
+            Button(action: importBank) { Image(systemName: "plus").frame(width: 16) }
                 .accessibilityLabel("Import Sound Bank").help("Import SoundFont (.sf2) or DLS instruments")
         }
-        .padding(.horizontal, 10).padding(.top, 9)
+        .controlSize(.small)
     }
+
     private var matches: [MIDIInstrument] {
         let ids = starred
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
         return (source == nil ? MIDIInstrument.catalog : voices).filter { voice in
             let familyMatches = family == "All" || voice.family == family ||
                 (family == "Favorites" && ids.contains(voice.id))
-            return familyMatches && (search.isEmpty ||
-                (voice.family + " " + voice.name).localizedCaseInsensitiveContains(search))
+            return familyMatches && (query.isEmpty ||
+                (voice.family + " " + voice.name).localizedCaseInsensitiveContains(query))
         }
     }
 
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text("Library").font(.headline)
-                Spacer()
-                Button(action: dismiss) { Image(systemName: "xmark") }
-                    .buttonStyle(.plain).accessibilityLabel("Close Library")
+    private var header: some View {
+        HStack {
+            Label("Library", systemImage: "books.vertical.fill").font(.headline)
+            Spacer()
+            Button(action: dismiss) {
+                Image(systemName: "xmark").frame(width: 20, height: 20).contentShape(Rectangle())
             }
-            .padding(12)
-            Label(part.instrument, systemImage: part.voice?.symbol ?? "music.note")
-                .font(.callout.bold()).lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12).background(.white.opacity(0.06))
-            bankMenu
-            if let failure {
-                Text(failure).font(.caption).foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 10)
-            }
-            TextField("Search instruments", text: $search)
-                .focused($searching)
-                .textFieldStyle(.roundedBorder).padding(10)
-            Picker("Instrument Family", selection: $family) {
-                ForEach(["All", "Favorites"] + MIDIInstrument.families, id: \.self) { category in
-                    Text(category).tag(category)
+            .buttonStyle(.plain).accessibilityLabel("Close Library").help("Close Library")
+        }
+        .padding(.horizontal, 10).frame(height: 34)
+    }
+
+    private func currentPatch(compact: Bool) -> some View {
+        let voice = part.voice
+        let tint = voice?.appearance.tint ?? .cyan
+        return HStack(spacing: 8) {
+            Image(systemName: voice?.symbol ?? "music.note")
+                .font(compact ? .callout : .title3)
+                .foregroundStyle(tint)
+                .frame(width: compact ? 22 : 32, height: compact ? 22 : 32)
+                .background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 5))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(part.instrument).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
+                if !compact, let voice {
+                    Text(voice.family).font(.caption).foregroundStyle(.secondary)
                 }
             }
-            .labelsHidden().padding(.horizontal, 10).padding(.bottom, 8)
-            Divider()
-            let results = matches
-            let ids = starred
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(spacing: 1) {
-                        ForEach(results) { voice in
-                            HStack(spacing: 6) {
-                                Button {
-                                    searching = false
-                                    choose(voice)
-                                } label: {
-                                    HStack(spacing: 8) {
-                                        Image(systemName: voice.symbol).frame(width: 17)
-                                        Text(voice.name).lineLimit(1)
-                                        Spacer(minLength: 0)
-                                        if voice.customPatch != nil {
-                                            Text("\(voice.bank).\(voice.program)").font(.caption2.monospacedDigit())
-                                                .foregroundStyle(.secondary)
-                                        }
-                                    }
-                                    .frame(height: 27)
-                                    .contentShape(Rectangle())
-                                }
-                                .accessibilityLabel(voice.name)
-                                Button {
-                                    var updated = starred
-                                    if !updated.insert(voice.id).inserted { updated.remove(voice.id) }
-                                    favorites = updated.sorted().joined(separator: ",")
-                                } label: {
-                                    Image(systemName: ids.contains(voice.id) ? "star.fill" : "star")
-                                        .foregroundStyle(ids.contains(voice.id) ? Color.yellow : .secondary)
-                                }
-                                .accessibilityLabel("Favorite " + voice.name)
-                                .accessibilityValue(ids.contains(voice.id) ? "On" : "Off")
-                            }
-                            .buttonStyle(.plain)
-                            .padding(.horizontal, 10)
-                            .background(part.voice == voice ? Color.blue.opacity(0.62) : Color.clear)
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .combine)
+        .help(part.instrument)
+        .padding(.horizontal, 10).frame(height: compact ? 30 : 48)
+        .background(Color(white: 0.10))
+    }
+
+    private var searchBar: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField("Search instruments", text: $search)
+                .textFieldStyle(.plain).focused($searching)
+                .onExitCommand { search = ""; searching = false }
+            if !search.isEmpty {
+                Button { search = ""; searching = true } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain).accessibilityLabel("Clear search")
+            }
+        }
+        .padding(.horizontal, 7).frame(height: 24)
+        .background(Color(white: 0.08), in: RoundedRectangle(cornerRadius: 5))
+        .overlay {
+            RoundedRectangle(cornerRadius: 5)
+                .stroke(searching ? Color.accentColor : .white.opacity(0.12), lineWidth: 1)
+                .allowsHitTesting(false)
+        }
+    }
+
+    private var filters: some View {
+        HStack(spacing: 6) {
+            Picker("Instrument Family", selection: $family) {
+                Text("All Categories").tag("All")
+                Text("Favorites").tag("Favorites")
+                Divider()
+                ForEach(MIDIInstrument.families, id: \.self) { category in
+                    Text(category).tag(category)
+                }
+            }.labelsHidden().pickerStyle(.menu).frame(maxWidth: .infinity)
+            Button { family = family == "Favorites" ? "All" : "Favorites" } label: {
+                Image(systemName: family == "Favorites" ? "star.fill" : "star")
+                    .foregroundStyle(family == "Favorites" ? Color.yellow : .secondary)
+                    .frame(width: 16)
+            }
+            .accessibilityLabel("Filter favorites")
+            .accessibilityValue(family == "Favorites" ? "On" : "Off")
+            .help("Show favorite instruments")
+        }.controlSize(.small)
+    }
+
+    private func row(_ voice: MIDIInstrument, alternate: Bool, selected: Bool, favorite: Bool) -> some View {
+        HStack(spacing: 4) {
+            Button {
+                searching = false
+                choose(voice)
+            } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: voice.symbol).frame(width: 17)
+                        .foregroundStyle(selected ? Color.white : voice.appearance.tint)
+                    Text(voice.name).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 0)
+                    if voice.customPatch != nil {
+                        Text("\(voice.bank).\(voice.program)").font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary).fixedSize()
+                    }
+                }
+                .frame(height: 28).contentShape(Rectangle())
+            }
+            .accessibilityLabel(voice.name)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .help(voice.name + " · " + voice.family)
+            Button {
+                var updated = starred
+                if !updated.insert(voice.id).inserted { updated.remove(voice.id) }
+                favorites = updated.sorted().joined(separator: ",")
+            } label: {
+                Image(systemName: favorite ? "star.fill" : "star")
+                    .foregroundStyle(favorite ? Color.yellow : .secondary)
+                    .frame(width: 22, height: 28).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Favorite " + voice.name)
+            .accessibilityValue(favorite ? "On" : "Off")
+            .help(favorite ? "Remove from Favorites" : "Add to Favorites")
+        }
+        .buttonStyle(.plain)
+        .padding(.leading, 10).padding(.trailing, 6)
+        .background(selected ? Color.blue.opacity(0.68) : Color(white: alternate ? 0.10 : 0.08))
+    }
+
+    private func resultsList(_ results: [MIDIInstrument]) -> some View {
+        let ids = starred
+        let active = part.voice?.id
+        return ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(Array(results.enumerated()), id: \.element.id) { index, voice in
+                        row(voice, alternate: !index.isMultiple(of: 2), selected: active == voice.id,
+                            favorite: ids.contains(voice.id))
                             .id(voice.id)
+                    }
+                }
+            }
+            .onChange(of: part.id, initial: true) {
+                selectBank(part.customPatch?.source)
+                if let active { proxy.scrollTo(active, anchor: .center) }
+            }
+            .onChange(of: loading) {
+                if !loading, let active { proxy.scrollTo(active, anchor: .center) }
+            }
+            .onChange(of: search) {
+                if let first = results.first { proxy.scrollTo(first.id, anchor: .top) }
+            }
+            .onChange(of: family) {
+                if let first = results.first { proxy.scrollTo(first.id, anchor: .top) }
+            }
+            .disabled(loading)
+            .overlay {
+                if loading { ProgressView().controlSize(.small) }
+                else if results.isEmpty {
+                    VStack(spacing: 6) {
+                        Text("No instruments found").foregroundStyle(.secondary)
+                        if family != "All" || !search.isEmpty {
+                            Button("Clear Filters") { family = "All"; search = "" }.controlSize(.small)
                         }
                     }
                 }
-                .onChange(of: part.id, initial: true) {
-                    selectBank(part.customPatch?.source)
-                    if let id = part.voice?.id { proxy.scrollTo(id, anchor: .center) }
-                }
-                .onChange(of: loading) {
-                    if !loading, let id = part.voice?.id { proxy.scrollTo(id, anchor: .center) }
-                }
-                .disabled(loading)
-                .overlay {
-                    if loading { ProgressView() }
-                    else if results.isEmpty { Text("No instruments found").foregroundStyle(.secondary) }
-                }
             }
-            Divider()
-            Text("\(results.count) instruments").font(.caption).foregroundStyle(.secondary).padding(8)
+        }.background(Color(white: 0.08))
+    }
+
+    var body: some View {
+        let results = matches
+        GeometryReader { geometry in
+            let compact = geometry.size.height < 380
+            VStack(spacing: 0) {
+                header
+                Divider()
+                currentPatch(compact: compact)
+                VStack(spacing: compact ? 4 : 7) {
+                    bankMenu
+                    if let failure {
+                        Text(failure).font(.caption).foregroundStyle(.orange)
+                            .lineLimit(3).help(failure)
+                    }
+                    searchBar
+                    filters
+                }
+                .padding(.horizontal, 9).padding(.vertical, compact ? 5 : 9)
+                Divider()
+                resultsList(results)
+                Divider()
+                HStack {
+                    Text(loading ? "Loading…" : results.count == 1 ? "1 instrument" : "\(results.count) instruments")
+                    Spacer(minLength: 6)
+                    if !loading && !results.isEmpty && (!search.isEmpty || family != "All") {
+                        Button("Show All") { search = ""; family = "All" }
+                            .buttonStyle(.plain).foregroundStyle(.primary)
+                    }
+                }
+                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                .padding(.horizontal, 10).frame(height: 25)
+            }.frame(width: geometry.size.width, height: geometry.size.height)
         }
         .font(.callout)
         .frame(width: 218)
-        .background(Color(white: 0.15))
+        .background(Color(white: 0.145))
         .environment(\.colorScheme, .dark)
     }
 }
