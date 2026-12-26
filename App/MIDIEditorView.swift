@@ -203,6 +203,7 @@ struct MIDIEditorView: View {
             }
         }
     }
+    @FocusedValue(\.trackHeaderControlFocused) private var trackHeaderControlFocused: Bool?
     @State private var regionTool = RegionTool.pointer
     @State private var arrangementSnap = ArrangementSnap.smart
     @State private var quantization = QuantizeSettings()
@@ -623,6 +624,10 @@ struct MIDIEditorView: View {
         }
     }
 
+    private var editorMinimumWidth: CGFloat {
+        sidePane == nil ? 740 : (sidePane == .notes || sidePane == .files ? 1015 : 960)
+    }
+
     private var projectView: some View {
         VStack(spacing: 0) {
             transportBar
@@ -677,7 +682,7 @@ struct MIDIEditorView: View {
         }
         .background(surface)
         .foregroundStyle(.white)
-        .frame(minWidth: sidePane == nil ? 740 : (sidePane == .notes || sidePane == .files ? 1015 : 960), minHeight: 520)
+        .frame(minWidth: editorMinimumWidth, minHeight: 520)
         .overlay {
             if let eqTarget, let title = eqTarget.title(in: composition) {
                 ChannelEQEditor(title: title, target: eqTarget,
@@ -707,7 +712,8 @@ struct MIDIEditorView: View {
             Text((collectedFolder?.path ?? "") + "\nMove the entire folder together and choose Open Collected Project to load a copy.")
         }
         .focusedSceneValue(\.projectActions, take == nil && !rendering && !readingAudio ? projectActions : nil)
-        .background(WorkspaceProjectBridge(actions: take == nil && !rendering && !readingAudio ? projectActions : nil))
+        .background(WorkspaceProjectBridge(actions: take == nil && !rendering && !readingAudio ? projectActions : nil,
+                                           minimumWidth: editorMinimumWidth))
         .onAppear {
             workspace.undoManager = undoManager
             midiInput.start()
@@ -1135,7 +1141,7 @@ struct MIDIEditorView: View {
         .clipped()
         .opacity(showControlBar ? 1 : 0)
         .background(MIDIKeyInput { event in
-            guard !readingAudio else { return false }
+            guard !readingAudio, !headerHandles(event) else { return false }
             let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
             if event.type == .keyDown, [43, 47].contains(event.keyCode),
                modifiers.isEmpty || modifiers == .option, take == nil, !rendering,
@@ -1735,7 +1741,14 @@ struct MIDIEditorView: View {
         }
     }
 
+    private func headerHandles(_ event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        return trackHeaderControlFocused == true && event.type == .keyDown && (flags.isEmpty || flags == .shift) &&
+            (event.keyCode == 36 || (123...126).contains(event.keyCode))
+    }
+
     private func arrangementShortcut(_ event: NSEvent, view: ArrangementViewport) -> Bool {
+        if headerHandles(event) { return false }
         guard event.type == .keyDown, !(event.window?.firstResponder is NSTextView),
               placement == nil, resizingRegionFrom == nil, noteStroke == nil, brush == nil, drag == nil else { return false }
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
@@ -2378,10 +2391,12 @@ struct MIDIEditorView: View {
         return HStack(spacing: 0) {
             instrumentHeader(index, part: part, binding: binding, width: headerWidth)
                 .frame(width: headerWidth - 1, height: laneHeight)
-            .background(active ? Color(white: 0.245) : panel)
-            .contentShape(Rectangle())
-            .onTapGesture { selectTrackRegions(index) }
-            .contextMenu { trackCommands(index) }
+                .background {
+                    (active ? Color(white: 0.245) : panel)
+                        .contentShape(Rectangle())
+                        .onTapGesture { selectTrackRegions(index) }
+                }
+                .contextMenu { trackCommands(index) }
             Rectangle().fill(.white.opacity(0.09)).frame(width: 1)
             ZStack(alignment: .topLeading) {
                 Canvas { context, size in
