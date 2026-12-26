@@ -27,7 +27,8 @@ struct MIDIEditorView: View {
     private static let storageKey = "resona.midi.composition"
     private static let rulerHeight = 28.0
     private static let arrangementRulerHeight = 30.0
-    @State private var laneHeight = 76.0
+    @AppStorage("resona.trackHeight") private var laneHeight = TrackZoom.defaultHeight
+    @State private var trackViewportHeight = 0.0
     @State private var arrangementZoom = 0.0
     @State private var pendingCommand: String?
     @State private var showsCommands = false
@@ -1664,8 +1665,8 @@ struct MIDIEditorView: View {
         case 123, 124:
             let step = 1 / max(1, log2(Double(view.meter.beat(at: composition.endTick))))
             zoomTracks(view, to: view.zoom + (event.keyCode == 124 ? step : -step))
-        case 125: laneHeight = min(140, laneHeight + 12)
-        case 126: laneHeight = max(60, laneHeight - 12)
+        case 125: laneHeight = TrackZoom.adjusted(laneHeight, by: 1)
+        case 126: laneHeight = TrackZoom.adjusted(laneHeight, by: -1)
         default: return false
         }
         return true
@@ -1732,6 +1733,7 @@ struct MIDIEditorView: View {
                         .padding(.leading, 185)
                         .allowsHitTesting(false)
                     }
+                    .onGeometryChange(for: Double.self) { Double($0.size.height) } action: { trackViewportHeight = $0 }
                     .onChange(of: composition.stems.count) { old, new in
                         if new > old, let id = composition.stems.last?.id { rows.scrollTo(id, anchor: .bottom) }
                     }
@@ -1895,12 +1897,11 @@ struct MIDIEditorView: View {
     private func arrangementControls(_ view: ArrangementViewport) -> some View {
         HStack(spacing: 0) {
             HStack(spacing: 6) {
-                Image(systemName: "arrow.up.and.down")
-                Slider(value: $laneHeight, in: 60...140)
-                    .accessibilityLabel("Track height")
+                TrackZoomControl(height: $laneHeight, availableHeight: trackViewportHeight,
+                                 trackCount: composition.tracks.count + composition.stems.count)
                 Button {
                     navigate(view.zoomed(to: 0, at: 0))
-                    laneHeight = 76
+                    laneHeight = TrackZoom.defaultHeight
                 } label: { Image(systemName: "arrow.left.and.right.square") }
                 .accessibilityLabel("Fit project")
                 .help("Show all bars and reset track height")
@@ -2144,7 +2145,7 @@ struct MIDIEditorView: View {
             let part = composition.tracks[index]
             Text(header ? part.title : part.instrument).lineLimit(1)
         }
-        .controlSize(.small)
+        .controlSize(header && laneHeight < 60 ? .mini : .small)
     }
 
     private func trackRow(_ index: Int, view: ArrangementViewport) -> some View {
@@ -2159,7 +2160,7 @@ struct MIDIEditorView: View {
         let active = index == composition.active
         return HStack(spacing: 0) {
             VStack(spacing: 0) {
-                VStack(spacing: 5) {
+                VStack(spacing: laneHeight < 60 ? 0 : 5) {
                     HStack {
                         Button("\(index + 1)") { selectTrackRegions(index) }.buttonStyle(.plain)
                             .foregroundStyle(part.trackColor?.color ?? Color.primary)
@@ -2177,10 +2178,24 @@ struct MIDIEditorView: View {
                             .tint(accent).accessibilityLabel("Volume")
                     }
                     .toggleStyle(.button)
+                    if laneHeight >= 96 {
+                        HStack {
+                            Text("Pan").font(.caption)
+                            Slider(value: binding.pan, in: -1...1, onEditingChanged: workspace.editing)
+                                .accessibilityLabel("Track pan")
+                            Button(binding.wrappedValue.pan.formatted(.number.precision(.fractionLength(2)))) {
+                                binding.pan.wrappedValue = 0
+                            }.buttonStyle(.plain).help("Center pan")
+                        }
+                    }
+                    if laneHeight >= 120 {
+                        Text(part.trackNotes ?? part.instrument).lineLimit(1)
+                            .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
                 .frame(height: laneHeight)
             }
-            .controlSize(.small)
+            .controlSize(laneHeight < 60 ? .mini : .small)
             .padding(.horizontal, 10)
             .frame(width: 184)
             .background(active ? accent.opacity(0.15) : panel)
@@ -2673,7 +2688,7 @@ struct MIDIEditorView: View {
             }
             let left = max(0, rect.minX)
             let visibleWidth = min(size.width, rect.maxX) - left
-            if visibleWidth > 48 {
+            if visibleWidth > 48 && laneHeight >= 54 {
                 let label = Text((block.isMuted ? "• " : "") + part.title).font(.system(size: 10, weight: .semibold))
                 let ink: Color = block.isMuted ? .white.opacity(0.64) : (trackMuted ? trackColor : .white)
                 context.draw(label.foregroundColor(ink), in: CGRect(x: left + 6, y: rect.minY + 3,
@@ -2695,7 +2710,7 @@ struct MIDIEditorView: View {
             let x = view.xForTick(note.startTick)
             let width = view.tickWidth(note.durationTicks)
             guard x < size.width, x + width > 0 else { continue }
-            let y = laneHeight - 15 - Double(note.pitch - low) / Double(spread) * (laneHeight - 44)
+            let y = laneHeight - 15 - Double(note.pitch - low) / Double(spread) * (laneHeight - (laneHeight < 54 ? 26 : 44))
             context.fill(Path(CGRect(x: x, y: y, width: max(1, width), height: 2)),
                          with: .color(.white.opacity(part.isSilenced(note) ? 0.28 : 0.85)))
         }
