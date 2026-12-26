@@ -20,66 +20,103 @@ struct ResonaApp: App {
 
 private struct ResonaWorkspace: View {
     @StateObject private var handoff = MasterHandoff()
-    @State private var toolbarSwitching = false
+    @State private var projectActions: ProjectActions?
 
     var body: some View {
-        // Keep the native tab lifecycle for editor state, input routing and audio teardown.
-        TabView(selection: $handoff.tab) {
-            page(.midi) { MIDIEditorView(handoff: handoff) }
-            page(.autoMaster) { AutoMasterView(handoff: handoff) }
-            page(.compare) { ContentView() }
-            page(.master) { MasteringView() }
-        }
-        .frame(minWidth: 740, minHeight: 460)
-        .focusedSceneValue(\.workspaceTab, $handoff.tab)
-        .toolbar {
-            if toolbarSwitching {
+        WorkspacePages(tab: handoff.tab, handoff: handoff, projectActions: $projectActions)
+            .frame(minWidth: 740, maxWidth: .infinity, minHeight: 460, maxHeight: .infinity)
+            .focusedSceneValue(\.workspaceTab, $handoff.tab)
+            .focusedSceneValue(\.projectActions, handoff.tab == .midi ? projectActions : nil)
+            .toolbar {
                 ToolbarItem(placement: .primaryAction) {
-                    WorkspacePicker(selection: $handoff.tab).fixedSize()
+                    Menu {
+                        Picker("Workspace", selection: $handoff.tab) {
+                            ForEach(MasterHandoff.Tab.ordered, id: \.self) { tab in
+                                Label(tab.title, systemImage: tab.icon).tag(tab)
+                            }
+                        }.pickerStyle(.inline)
+                    } label: {
+                        Label(handoff.tab.title, systemImage: handoff.tab.icon)
+                            .labelStyle(.titleAndIcon)
+                    }
+                    .help("Switch workspace (⌘1–⌘4)")
                 }
             }
-        }
-    }
-
-    private func page<Content: View>(_ tab: MasterHandoff.Tab, @ViewBuilder content: () -> Content) -> some View {
-        content()
-            .background(WorkspaceTabHost(enabled: $toolbarSwitching))
-            .tabItem { Label(tab.title, systemImage: tab.icon) }
-            .tag(tab)
     }
 }
 
-// Only replace the strip when the system provides a native tab view with visible tabs.
-// Other host implementations retain their built-in picker and the same menu commands.
-private struct WorkspaceTabHost: NSViewRepresentable {
-    @Binding var enabled: Bool
+// Each page retains its SwiftUI state while only the selected page is attached
+// to the window. Detaching a page runs its normal input and audio cleanup.
+private struct WorkspacePages: NSViewControllerRepresentable {
+    let tab: MasterHandoff.Tab
+    let handoff: MasterHandoff
+    @Binding var projectActions: ProjectActions?
 
-    final class Attachment: NSView {
-        var didHideTabs: (() -> Void)?
+    final class Container: NSViewController {
+        var pages = [MasterHandoff.Tab: NSViewController]()
+        var active: MasterHandoff.Tab?
 
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            Task { @MainActor [weak self] in
-                guard let self, window != nil else { return }
-                var parent = superview
-                while let view = parent {
-                    if let tabs = view as? NSTabView {
-                        guard tabs.tabPosition != .none else { return }
-                        tabs.tabPosition = .none
-                        tabs.tabViewBorderType = .none
-                        didHideTabs?()
-                        return
-                    }
-                    parent = view.superview
+        override func loadView() {
+            view = NSView(frame: NSRect(x: 0, y: 0, width: 1280, height: 820))
+        }
+
+        func select(_ tab: MasterHandoff.Tab, make: () -> NSViewController) {
+            guard active != tab else { return }
+            if let active, let previous = pages[active] {
+                if let responder = view.window?.firstResponder as? NSView, responder.isDescendant(of: previous.view) {
+                    view.window?.makeFirstResponder(nil)
                 }
+                previous.view.removeFromSuperview()
+                previous.removeFromParent()
             }
+            let page = pages[tab] ?? make()
+            pages[tab] = page
+            active = tab
+            addChild(page)
+            page.view.frame = view.bounds
+            page.view.autoresizingMask = [.width, .height]
+            view.addSubview(page.view)
+            view.window?.makeFirstResponder(page.view)
         }
     }
 
-    func makeNSView(context: Context) -> Attachment { Attachment() }
+    func makeNSViewController(context: Context) -> Container { Container() }
 
-    func updateNSView(_ view: Attachment, context: Context) {
-        view.didHideTabs = { enabled = true }
+    func updateNSViewController(_ controller: Container, context: Context) {
+        controller.select(tab) {
+            switch tab {
+            case .midi:
+                NSHostingController(rootView: MIDIEditorView(handoff: handoff)
+                    .environment(\.workspaceProjectActions, $projectActions))
+            case .autoMaster: NSHostingController(rootView: AutoMasterView(handoff: handoff))
+            case .compare: NSHostingController(rootView: ContentView())
+            case .master: NSHostingController(rootView: MasteringView())
+            }
+        }
+    }
+}
+
+// Publish the editor's menu actions to the window scene across the hosting boundary.
+private struct WorkspaceProjectKey: EnvironmentKey {
+    static var defaultValue: Binding<ProjectActions?>? { nil }
+}
+
+private extension EnvironmentValues {
+    var workspaceProjectActions: Binding<ProjectActions?>? {
+        get { self[WorkspaceProjectKey.self] }
+        set { self[WorkspaceProjectKey.self] = newValue }
+    }
+}
+
+struct WorkspaceProjectBridge: View {
+    let actions: ProjectActions?
+    @Environment(\.workspaceProjectActions) private var destination
+
+    var body: some View {
+        Color.clear.allowsHitTesting(false)
+            .onChange(of: [actions != nil, actions?.previous != nil], initial: true) { _, _ in
+                destination?.wrappedValue = actions
+            }
     }
 }
 
@@ -102,43 +139,6 @@ private extension MasterHandoff.Tab {
         case .compare: "arrow.left.arrow.right"
         case .master: "slider.horizontal.3"
         }
-    }
-}
-
-private struct WorkspacePicker: NSViewRepresentable {
-    @Binding var selection: MasterHandoff.Tab
-
-    final class Coordinator: NSObject {
-        var selection: Binding<MasterHandoff.Tab>
-        init(_ selection: Binding<MasterHandoff.Tab>) { self.selection = selection }
-
-        @MainActor @objc func choose(_ sender: NSSegmentedControl) {
-            let tabs = MasterHandoff.Tab.ordered
-            guard tabs.indices.contains(sender.selectedSegment) else { return }
-            selection.wrappedValue = tabs[sender.selectedSegment]
-        }
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator($selection) }
-
-    func makeNSView(context: Context) -> NSSegmentedControl {
-        let tabs = MasterHandoff.Tab.ordered
-        let control = NSSegmentedControl(labels: tabs.map(\.title), trackingMode: .selectOne,
-                                         target: context.coordinator, action: #selector(Coordinator.choose(_:)))
-        control.controlSize = .small
-        control.refusesFirstResponder = true
-        control.setAccessibilityLabel("Workspace")
-        for (index, tab) in tabs.enumerated() {
-            control.setImage(NSImage(systemSymbolName: tab.icon, accessibilityDescription: tab.title),
-                             forSegment: index)
-            control.setToolTip("\(tab.title) (⌘\(index + 1))", forSegment: index)
-        }
-        return control
-    }
-
-    func updateNSView(_ control: NSSegmentedControl, context: Context) {
-        context.coordinator.selection = $selection
-        control.selectedSegment = MasterHandoff.Tab.ordered.firstIndex(of: selection) ?? 0
     }
 }
 
