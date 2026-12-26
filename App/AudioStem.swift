@@ -15,6 +15,7 @@ struct AudioStem: Codable, Equatable, Identifiable, Sendable {
     var equalizer: ChannelEQ?
     var muted = false
     var solo = false
+    var trackColor: TrackColor?
 
     fileprivate func includedInMix(soloing: Bool) -> Bool {
         !muted && (!soloing || solo)
@@ -214,6 +215,7 @@ extension AudioStem {
         pan = try data.decode(Float.self, forKey: .pan)
         muted = try data.decode(Bool.self, forKey: .muted)
         solo = try data.decode(Bool.self, forKey: .solo)
+        trackColor = try data.decodeIfPresent(TrackColor.self, forKey: .trackColor)
         if data.contains(.regions) {
             regions = try data.decode([AudioRegion].self, forKey: .regions)
         } else {
@@ -469,6 +471,7 @@ extension MIDIComposition {
             replacement.equalizer = old.equalizer
             replacement.muted = old.muted
             replacement.solo = old.solo
+            replacement.trackColor = old.trackColor
             song.stems[index] = replacement
         } else {
             song.stems += incoming

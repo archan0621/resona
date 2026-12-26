@@ -23,7 +23,7 @@ struct AudioStemRow: View {
     @State private var dragStart: AudioRegion?
     @State private var edit = AudioRegion.Edit.move
     @State private var editingEnvelope: AudioRegion?
-    private let blue = Color(red: 0.24, green: 0.65, blue: 1)
+    private var trackTint: Color { stem.trackColor?.color ?? Color(red: 0.24, green: 0.65, blue: 1) }
     private var grid: AudioFrameGrid { AudioFrameGrid(rate: stem.rate, tempoMap: tempoMap) }
 
     private func position(_ part: AudioRegion) -> String {
@@ -36,7 +36,7 @@ struct AudioStemRow: View {
             VStack(spacing: 5) {
                 HStack(spacing: 5) {
                     Text("\(number)").foregroundStyle(.secondary)
-                    Image(systemName: "waveform").foregroundStyle(blue)
+                    Image(systemName: "waveform").foregroundStyle(trackTint)
                     Text(stem.name).lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 0)
                     Menu { trackActions } label: { Image(systemName: "ellipsis.circle") }
@@ -49,7 +49,7 @@ struct AudioStemRow: View {
                     Toggle("M", isOn: $stem.muted).tint(.blue).help("Mute audio")
                     Toggle("S", isOn: $stem.solo).tint(.yellow).help("Solo audio")
                     Slider(value: $stem.volume, in: 0...1, onEditingChanged: editing)
-                        .tint(blue).accessibilityLabel("Audio Volume")
+                        .tint(trackTint).accessibilityLabel("Audio Volume")
                     Slider(value: $stem.pan, in: -1...1, onEditingChanged: editing)
                         .frame(width: 38).accessibilityLabel("Audio Pan")
                         .help("Pan · Use the track menu to reset")
@@ -166,7 +166,7 @@ struct AudioStemRow: View {
 
     private func draw(_ part: AudioRegion, in context: inout GraphicsContext, rect: CGRect, visible: CGRect) {
         let outline = Path(roundedRect: rect, cornerRadius: 5)
-        let color = stem.muted ? Color.gray : blue
+        let color = stem.muted ? Color.gray : trackTint
         context.fill(outline, with: .color(color.opacity(selection == part.id ? 0.65 : 0.32)))
         context.stroke(outline, with: .color(selection == part.id ? .white : color), lineWidth: selection == part.id ? 2 : 1)
         let gain = part.envelope?.gainDB ?? 0
@@ -218,6 +218,7 @@ struct AudioStemRow: View {
 
     @ViewBuilder
     private var trackActions: some View {
+        TrackColorMenu(value: $stem.trackColor)
         if let region = stem.regions.first(where: { $0.id == selection }) ?? (stem.regions.count == 1 ? stem.regions.first : nil) {
             Button("Region Gain & Fades…") { editingEnvelope = region }
             Button("Analyze Selected Audio…") { analyze(region) }
