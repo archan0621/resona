@@ -131,6 +131,75 @@ struct AudioStem: Codable, Equatable, Identifiable, Sendable {
 }
 
 extension AudioStem {
+    struct PeakNormalization: Sendable {
+        let peakDB: Double
+        let targetDB: Double
+        let gainDB: Float
+        var resultDB: Double { peakDB + Double(gainDB) }
+        var limited: Bool { abs(resultDB - targetDB) > 0.001 }
+    }
+
+    enum NormalizationError: LocalizedError {
+        case invalidTarget, invalidAudio, silent, overload
+
+        var errorDescription: String? {
+            switch self {
+            case .invalidTarget: "Choose a sample peak between −36 and 0 dBFS."
+            case .invalidAudio: "The selected audio could not be measured. Check the linked file and region boundaries."
+            case .silent: "There is no signal in this region after fades."
+            case .overload: "This signal exceeds full scale even at minimum region gain."
+            }
+        }
+    }
+
+    /// Measure every decoded sample after fades, before existing clip gain or channel processing.
+    func normalization(for region: AudioRegion, targetDB: Double) async throws -> PeakNormalization {
+        try Task.checkCancellation()
+        guard (-36...0).contains(targetDB) else { throw NormalizationError.invalidTarget }
+        guard region.firstFrame >= 0, region.firstFrame < region.endFrame,
+              region.endFrame <= frames, region.envelope?.isValid(frames: frames) != false else {
+            throw NormalizationError.invalidAudio
+        }
+        let work = Task.detached(priority: .userInitiated) { () throws -> PeakNormalization in
+            try Task.checkCancellation()
+            let file = try open()
+            let format = file.processingFormat
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16384),
+                  let channels = buffer.floatChannelData else { throw NormalizationError.invalidAudio }
+            var offset = region.firstFrame
+            file.framePosition = offset
+            var peak: Float = 0
+            while offset < region.endFrame {
+                try Task.checkCancellation()
+                let count = min(region.endFrame - offset, Int64(buffer.frameCapacity))
+                try file.read(into: buffer, frameCount: AVAudioFrameCount(count))
+                guard buffer.frameLength > 0 else { throw NormalizationError.invalidAudio }
+                region.envelope?.apply(to: buffer, at: offset)
+                for c in 0..<Int(format.channelCount) {
+                    let samples = channels[c]
+                    for frame in 0..<Int(buffer.frameLength) {
+                        let value = abs(samples[frame])
+                        guard value.isFinite else { throw NormalizationError.invalidAudio }
+                        peak = max(peak, value)
+                    }
+                }
+                offset += Int64(buffer.frameLength)
+            }
+            guard peak > 0 else { throw NormalizationError.silent }
+            let db = 20 * log10(Double(peak))
+            guard db <= 60 else { throw NormalizationError.overload }
+            let gain = Float(min(12, max(-60, targetDB - db)))
+            return PeakNormalization(peakDB: db, targetDB: targetDB, gainDB: gain)
+        }
+        return try await withTaskCancellationHandler {
+            let result = try await work.value
+            try Task.checkCancellation()
+            return result
+        } onCancel: { work.cancel() }
+    }
+}
+
+extension AudioStem {
     init(from decoder: Decoder) throws {
         let data = try decoder.container(keyedBy: CodingKeys.self)
         id = try data.decode(UUID.self, forKey: .id)

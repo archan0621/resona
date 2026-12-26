@@ -76,7 +76,7 @@ struct AudioStemRow: View {
         .frame(height: height)
         .contextMenu { trackActions }
         .sheet(item: $editingEnvelope) { original in
-            AudioEnvelopeEditor(name: stem.name, rate: stem.rate, region: original) { result in
+            AudioEnvelopeEditor(stem: stem, region: original) { result in
                 if let index = stem.regions.firstIndex(of: original) {
                     stem.regions[index] = result
                     select(result.id)
@@ -240,9 +240,13 @@ struct AudioStemRow: View {
 }
 
 private struct AudioEnvelopeEditor: View {
-    let name: String
-    let rate: Double
+    let stem: AudioStem
+    private var rate: Double { stem.rate }
     @State var region: AudioRegion
+    @State private var target = -1.0
+    @State private var scan: Task<Void, Never>?
+    @State private var reading: AudioStem.PeakNormalization?
+    @State private var errorMessage: String?
     let apply: (AudioRegion) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -253,7 +257,7 @@ private struct AudioEnvelopeEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Region Gain & Fades").font(.title2.bold())
-            Text(name).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+            Text(stem.name).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
             Canvas { context, size in
                 var path = Path()
                 for x in 0...Int(size.width) {
@@ -275,26 +279,84 @@ private struct AudioEnvelopeEditor: View {
                     Slider(value: Binding(
                         get: { region.envelope?.gainDB ?? 0 },
                         set: { value in
-                            var envelope = region.envelope ?? AudioEnvelope()
-                            envelope.gainDB = value
-                            region.envelope = envelope == AudioEnvelope() ? nil : envelope
+                            clearReading()
+                            applyGain(value)
                         }), in: -60...12, step: 0.5).accessibilityLabel("Region gain")
                     Text(String(format: "%+.1f dB", region.envelope?.gainDB ?? 0)).gridColumnAlignment(.trailing)
                 }
                 fade(leading: true)
                 fade(leading: false)
-            }.monospacedDigit()
+            }.monospacedDigit().disabled(scan != nil)
             Text("Linear fades follow the source audio. Overlapping fades combine.")
                 .font(.caption).foregroundStyle(.secondary)
             Divider()
             HStack {
-                Button("Reset") { region.envelope = nil }
+                Text("Peak target")
+                Slider(value: $target, in: -36...0, step: 0.5)
+                    .accessibilityLabel("Target sample peak").disabled(scan != nil)
+                    .onChange(of: target) { clearReading() }
+                Text(String(format: "%.1f dBFS", target)).monospacedDigit()
+                if let scan {
+                    ProgressView().controlSize(.small)
+                    Button("Stop") { scan.cancel() }
+                } else {
+                    Button("Normalize") { normalize() }
+                        .help("Calculate gain from the highest sample in this region after fades")
+                }
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                if let reading {
+                    Text(String(format: "Sample peak %.2f → %.2f dBFS", reading.peakDB, reading.resultDB))
+                        .monospacedDigit().foregroundStyle(.mint)
+                    if reading.limited {
+                        Text("Target beyond the −60 to +12 dB gain range. Using the nearest available gain.")
+                            .foregroundStyle(.orange)
+                    }
+                } else if let errorMessage {
+                    Text(errorMessage).foregroundStyle(.orange)
+                } else {
+                    Text(scan == nil ? "Measures after fades, before track effects and mixing."
+                         : "Measuring region samples…").foregroundStyle(.secondary)
+                }
+            }.font(.caption).fixedSize(horizontal: false, vertical: true)
+            Divider()
+            HStack {
+                Button("Reset") { region.envelope = nil; clearReading() }.disabled(scan != nil)
                 Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Cancel") { scan?.cancel(); dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Apply") { apply(region); dismiss() }.keyboardShortcut(.defaultAction)
+                    .disabled(scan != nil)
             }
         }
+        .onDisappear { scan?.cancel() }
         .tint(.mint).padding(22).frame(width: 460).environment(\.colorScheme, .dark)
+    }
+
+    private func clearReading() {
+        reading = nil
+        errorMessage = nil
+    }
+
+    private func applyGain(_ value: Float) {
+        var envelope = region.envelope ?? AudioEnvelope()
+        envelope.gainDB = value
+        region.envelope = envelope == AudioEnvelope() ? nil : envelope
+    }
+
+    private func normalize() {
+        guard scan == nil else { return }
+        clearReading()
+        scan = Task {
+            defer { scan = nil }
+            do {
+                let result = try await stem.normalization(for: region, targetDB: target)
+                try Task.checkCancellation()
+                applyGain(result.gainDB)
+                reading = result
+            } catch is CancellationError {
+                return
+            } catch { errorMessage = error.localizedDescription }
+        }
     }
 
     private func fade(leading: Bool) -> some View {
@@ -303,6 +365,7 @@ private struct AudioEnvelopeEditor: View {
         return GridRow {
             Text(title)
             Slider(value: Binding(get: { sqrt(min(1, seconds / limit)) }, set: { value in
+                clearReading()
                 region.setFade(leading: leading, frames: Int64((value * value * limit * rate).rounded()))
             }), in: 0...1).accessibilityLabel(title)
                 .accessibilityValue(String(format: "%.3f seconds", seconds))

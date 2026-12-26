@@ -9,7 +9,7 @@ final class AudioEnvelopeTests: XCTestCase {
         return url
     }
 
-    private func fixture() throws -> MIDIComposition {
+    private func fixture(edit: ((AVAudioPCMBuffer) -> Void)? = nil) throws -> MIDIComposition {
         let url = temporaryWAV()
         let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2))
         let pcm = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 44100))
@@ -17,6 +17,7 @@ final class AudioEnvelopeTests: XCTestCase {
         let samples = try XCTUnwrap(pcm.floatChannelData)
         samples[0].update(repeating: 0.25, count: 44100)
         samples[1].update(repeating: -0.125, count: 44100)
+        edit?(pcm)
         try autoreleasepool {
             let file = try AVAudioFile(forWriting: url, settings: format.settings)
             try file.write(from: pcm)
@@ -26,6 +27,72 @@ final class AudioEnvelopeTests: XCTestCase {
         stem.regions[0].envelope = AudioEnvelope(gainDB: 6, fadeIn: 0..<11025, fadeOut: 33075..<44100)
         try song.addStems([stem])
         return song
+    }
+
+    @MainActor
+    func testNormalizationScansOnlyVisibleFramesOnBothChannelsAndExcludesCurrentGain() async throws {
+        let song = try fixture { pcm in
+            let samples = pcm.floatChannelData!
+            samples[0][999] = 1
+            samples[1][20000] = -0.625
+            samples[0][40000] = 1
+        }
+        let stem = song.stems[0]
+        var part = stem.regions[0]
+        part.firstFrame = 1000
+        part.endFrame = 40000
+        part.setFade(leading: true, frames: 1000)
+        part.setFade(leading: false, frames: 1000)
+        let result = try await stem.normalization(for: part, targetDB: -1)
+        XCTAssertEqual(result.peakDB, 20 * log10(0.625), accuracy: 0.00001)
+        XCTAssertEqual(result.resultDB, -1, accuracy: 0.00001)
+        XCTAssertFalse(result.limited)
+        part.envelope?.gainDB = result.gainDB
+        let repeated = try await stem.normalization(for: part, targetDB: -1)
+        XCTAssertEqual(repeated.gainDB, result.gainDB)
+        XCTAssertEqual(stem.regions[0].envelope?.gainDB, 6)
+    }
+
+    @MainActor
+    func testNormalizationMeasuresFadesAndReportsGainLimits() async throws {
+        let stem = try fixture { pcm in
+            let samples = pcm.floatChannelData!
+            samples[0][0] = 1
+            samples[1][44099] = -1
+        }.stems[0]
+        let part = stem.regions[0]
+        let result = try await stem.normalization(for: part, targetDB: 0)
+        XCTAssertEqual(result.peakDB, 20 * log10(0.25), accuracy: 0.00001)
+        XCTAssertTrue(result.limited)
+        XCTAssertEqual(result.gainDB, 12)
+        XCTAssertLessThan(result.resultDB, 0)
+        let full = AudioRegion(startTick: 0, firstFrame: 0, endFrame: stem.frames)
+        let down = try await stem.normalization(for: full, targetDB: -6)
+        XCTAssertEqual(down.gainDB, -6)
+    }
+
+    @MainActor
+    func testNormalizationRejectsSilentSourcesInvalidTargetsAndCancellation() async throws {
+        let stem = try fixture { pcm in
+            for c in 0..<2 { pcm.floatChannelData![c].update(repeating: 0, count: 44100) }
+        }.stems[0]
+        let part = stem.regions[0]
+        for value in [Double.nan, .infinity, 1, -37] {
+            do {
+                _ = try await stem.normalization(for: part, targetDB: value)
+                XCTFail("Invalid target accepted")
+            } catch AudioStem.NormalizationError.invalidTarget { }
+        }
+        do {
+            _ = try await stem.normalization(for: part, targetDB: -1)
+            XCTFail("Silent region accepted")
+        } catch AudioStem.NormalizationError.silent { }
+        let scan = Task { try await stem.normalization(for: part, targetDB: -1) }
+        scan.cancel()
+        do {
+            _ = try await scan.value
+            XCTFail("Cancelled scan published a value")
+        } catch is CancellationError { }
     }
 
     func testGainAndFadesReachSelectedBounceAtOriginalSourceOffsets() throws {
