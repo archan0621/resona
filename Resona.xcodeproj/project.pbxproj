@@ -83,6 +83,8 @@
 		50AC5B558C98FF5A9D1BD250 /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 21563F53145858050763BCA7 /* Security.framework */; };
 		527F809DA8DD9ED32D08C9A9 /* CoreAudio.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 1F8921109518F65F26B3B3F5 /* CoreAudio.framework */; };
 		55B55B203189892C548694FA /* MasteringTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 986820BF6F41924C50D2B71A /* MasteringTests.swift */; };
+		6D65385B030947F3BA9086FB /* StepRowEditTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69EFCB131C8F4123B1FFEF0B /* StepRowEditTests.swift */; };
+		226ADE41B49F40A2A523F3B9 /* DuplicateSettingsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6CCB90E59B90476AA92A7D65 /* DuplicateSettingsTests.swift */; };
 		325374B1EA56479DBB15F38B /* TrackHeaderLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 32DBF8CF0D6D4B0797EEA0FF /* TrackHeaderLayoutTests.swift */; };
 		2C79A3F365074C6AB1B8B944 /* StepVoiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CDAA6A38CD22495BA57AFE91 /* StepVoiceTests.swift */; };
 		72DE0D566F8C4EDE98B14493 /* StepPageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59D17F9331D149AF9F4E4DE4 /* StepPageTests.swift */; };
@@ -136,6 +138,8 @@
 		774359BA6F2A9589E6162C1C /* PresetFit.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 1D031976069720B87ECD64E4 /* PresetFit.cpp */; };
 		8474EBFA178466C50FBA6222 /* juce_audio_basics.mm in Sources */ = {isa = PBXBuildFile; fileRef = 161E1C53619B3D8021F615AA /* juce_audio_basics.mm */; settings = {COMPILER_FLAGS = "-fno-objc-arc"; }; };
 		88C1BDC8A098E59FC21B435C /* AutoMasterView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56016A73CB9027C6F493520A /* AutoMasterView.swift */; };
+		14B54B0640A04B2C83972102 /* StepRowEdit.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BDD2E42BA1943D197819E6C /* StepRowEdit.swift */; };
+		ED12F7350F6749FEBF957DA0 /* DuplicateSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = EBECA5E6F0EE4EFCAE1F613B /* DuplicateSettings.swift */; };
 		A247E0E315EC499C91D77E83 /* TrackHeaderLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E09D7F3782E4E27A5CFAB2E /* TrackHeaderLayout.swift */; };
 		87000B623A094BD28D5CEC18 /* TrackFader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F7DFF05D72945CE80463907 /* TrackFader.swift */; };
 		3B7FC46A3F2641869ECC6773 /* TrackPanKnob.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED9272AA07244F4699E2645B /* TrackPanKnob.swift */; };
@@ -216,6 +220,8 @@
 		4ACD1D8692AC8D631068D5D2 /* AuditionMixTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AuditionMixTests.swift; sourceTree = "<group>"; };
 		50233D6185E664347394CD7B /* ComparisonResult.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ComparisonResult.swift; sourceTree = "<group>"; };
 		56016A73CB9027C6F493520A /* AutoMasterView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AutoMasterView.swift; sourceTree = "<group>"; };
+		5BDD2E42BA1943D197819E6C /* StepRowEdit.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = StepRowEdit.swift; sourceTree = "<group>"; };
+		EBECA5E6F0EE4EFCAE1F613B /* DuplicateSettings.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DuplicateSettings.swift; sourceTree = "<group>"; };
 		6E09D7F3782E4E27A5CFAB2E /* TrackHeaderLayout.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TrackHeaderLayout.swift; sourceTree = "<group>"; };
 		1F7DFF05D72945CE80463907 /* TrackFader.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TrackFader.swift; sourceTree = "<group>"; };
 		ED9272AA07244F4699E2645B /* TrackPanKnob.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TrackPanKnob.swift; sourceTree = "<group>"; };
@@ -268,6 +274,8 @@
 		9221956883B7EF4865F43600 /* libz.tbd */ = {isa = PBXFileReference; includeInIndex = 1; name = libz.tbd; path = usr/lib/libz.tbd; sourceTree = SDKROOT; };
 		97710617BDAC4C5085DFF6AE /* FactorySession.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = FactorySession.swift; sourceTree = "<group>"; };
 		986820BF6F41924C50D2B71A /* MasteringTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MasteringTests.swift; sourceTree = "<group>"; };
+		69EFCB131C8F4123B1FFEF0B /* StepRowEditTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = StepRowEditTests.swift; sourceTree = "<group>"; };
+		6CCB90E59B90476AA92A7D65 /* DuplicateSettingsTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DuplicateSettingsTests.swift; sourceTree = "<group>"; };
 		32DBF8CF0D6D4B0797EEA0FF /* TrackHeaderLayoutTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TrackHeaderLayoutTests.swift; sourceTree = "<group>"; };
 		CDAA6A38CD22495BA57AFE91 /* StepVoiceTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = StepVoiceTests.swift; sourceTree = "<group>"; };
 		59D17F9331D149AF9F4E4DE4 /* StepPageTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = StepPageTests.swift; sourceTree = "<group>"; };
@@ -485,6 +493,8 @@
 				E8D00353F803120EA63BE4CD /* MasteringPreset.swift */,
 				990179803307DAC28D7EC1C6 /* MasteringView.swift */,
 				56016A73CB9027C6F493520A /* AutoMasterView.swift */,
+				5BDD2E42BA1943D197819E6C /* StepRowEdit.swift */,
+				EBECA5E6F0EE4EFCAE1F613B /* DuplicateSettings.swift */,
 				6E09D7F3782E4E27A5CFAB2E /* TrackHeaderLayout.swift */,
 				1F7DFF05D72945CE80463907 /* TrackFader.swift */,
 				ED9272AA07244F4699E2645B /* TrackPanKnob.swift */,
@@ -551,6 +561,8 @@
 				A10101010101010101010158 /* MIDIEraserTests.swift */,
 				3C7816B47CCCCBB707361194 /* ComparisonTests.swift */,
 				986820BF6F41924C50D2B71A /* MasteringTests.swift */,
+				69EFCB131C8F4123B1FFEF0B /* StepRowEditTests.swift */,
+				6CCB90E59B90476AA92A7D65 /* DuplicateSettingsTests.swift */,
 				32DBF8CF0D6D4B0797EEA0FF /* TrackHeaderLayoutTests.swift */,
 				CDAA6A38CD22495BA57AFE91 /* StepVoiceTests.swift */,
 				59D17F9331D149AF9F4E4DE4 /* StepPageTests.swift */,
@@ -849,6 +861,8 @@
 				774359BA6F2A9589E6162C1C /* PresetFit.cpp in Sources */,
 				9A6C2F1F25AF3877A6B06FE3 /* LevelMatching.cpp in Sources */,
 				88C1BDC8A098E59FC21B435C /* AutoMasterView.swift in Sources */,
+				14B54B0640A04B2C83972102 /* StepRowEdit.swift in Sources */,
+				ED12F7350F6749FEBF957DA0 /* DuplicateSettings.swift in Sources */,
 				A247E0E315EC499C91D77E83 /* TrackHeaderLayout.swift in Sources */,
 				87000B623A094BD28D5CEC18 /* TrackFader.swift in Sources */,
 				3B7FC46A3F2641869ECC6773 /* TrackPanKnob.swift in Sources */,
@@ -916,6 +930,8 @@
 				A10101010101010101010157 /* MIDIEraserTests.swift in Sources */,
 				46F2B4B953BA8A0EE80BE8D6 /* ComparisonTests.swift in Sources */,
 				55B55B203189892C548694FA /* MasteringTests.swift in Sources */,
+				6D65385B030947F3BA9086FB /* StepRowEditTests.swift in Sources */,
+				226ADE41B49F40A2A523F3B9 /* DuplicateSettingsTests.swift in Sources */,
 				325374B1EA56479DBB15F38B /* TrackHeaderLayoutTests.swift in Sources */,
 				2C79A3F365074C6AB1B8B944 /* StepVoiceTests.swift in Sources */,
 				72DE0D566F8C4EDE98B14493 /* StepPageTests.swift in Sources */,
