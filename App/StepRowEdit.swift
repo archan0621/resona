@@ -10,10 +10,16 @@ enum StepRowEdit: CaseIterable {
         var track = song.current
         let starts = (0..<page.count).map { page.start + $0 * page.division }
         var occupied = Set<Int>()
+        var hasUnmutedNote = false
+        var hasAudibleNote = false
         func collect(_ notes: [MIDINote]) {
             for note in notes where note.pitch == pitch && page.column(at: note.startTick) != nil {
                 if self == .mute && note.isMuted || self == .unmute && !note.isMuted { continue }
                 occupied.insert(note.startTick)
+                if self == .fill && !note.isMuted {
+                    hasUnmutedNote = true
+                    if !track.isSilenced(note) { hasAudibleNote = true }
+                }
             }
         }
         collect(track.notes)
@@ -61,7 +67,13 @@ enum StepRowEdit: CaseIterable {
                 for note in track.notes where note.pitch == pitch && note.startTick > tick {
                     end = min(end, note.startTick)
                 }
-                notes.append(MIDINote(pitch: pitch, startTick: tick, durationTicks: end - tick))
+                var note = MIDINote(pitch: pitch, startTick: tick, durationTicks: end - tick)
+                // A row mute applies to every new step. A region mute only needs
+                // a note-level mute when filling outside the muted region.
+                if !occupied.isEmpty && !hasAudibleNote && (!hasUnmutedNote || !track.isSilenced(note)) {
+                    note.isMuted = true
+                }
+                notes.append(note)
             }
         case .mute, .unmute:
             for i in notes.indices where notes[i].pitch == pitch && edits[notes[i].startTick] != nil {
@@ -73,6 +85,9 @@ enum StepRowEdit: CaseIterable {
                 guard let target = edits[old.startTick] else { continue }
                 notes[i].startTick = target
                 notes[i].durationTicks = min(old.durationTicks, song.endTick - target)
+                if track.isSilenced(old) && !track.isSilenced(notes[i]) {
+                    notes[i].isMuted = true
+                }
                 if let original = old.originalTick {
                     let shifted = original + (target - old.startTick)
                     if (0..<song.endTick).contains(shifted) { notes[i].originalTick = shifted }

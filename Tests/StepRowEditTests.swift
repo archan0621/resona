@@ -100,3 +100,57 @@ final class StepRowEditTests: XCTestCase {
                        song.notes.first { $0.velocity == 90 }?.startTick)
     }
 }
+
+extension StepRowEditTests {
+    func testMovingOutOfMutedLoopDoesNotMakeHitsAudible() throws {
+        // Only the first attack is on the grid, so every shuffle must take
+        // that attack outside the loop. The off-grid repeat stays inside.
+        var original = MIDIComposition(bars: 1, notes: [.init(pitch: 36, startTick: 0, durationTicks: 40)])
+        var region = MIDIRegion(startTick: 0, durationTicks: 120)
+        region.loopPeriod = 60
+        region.isMuted = true
+        original.current.regionLayout = [region]
+        let page = StepPage(tick: 0, division: 120, endTick: original.endTick)
+        for action in [StepRowEdit.rotateLeft, .rotateRight, .reverse, .randomize] {
+            var song = original
+            action.apply(to: &song, page: page, pitch: 36)
+            XCTAssertTrue(song.current.playbackNotes.isEmpty)
+            let moved = try XCTUnwrap(song.notes.first { $0.id == original.notes[0].id })
+            XCTAssertGreaterThanOrEqual(moved.startTick, 120)
+            XCTAssertTrue(moved.isMuted)
+            XCTAssertEqual(song.notes.first { $0.startTick == 60 }?.isMuted, false)
+            XCTAssertEqual(try MIDIProject.read(MIDIProject(song).data()).composition, song)
+        }
+    }
+
+    func testFillRespectsRowMuteWithoutMutingEmptyOrMixedRows() {
+        var song = MIDIComposition(bars: 1, notes: [
+            .init(pitch: 36, startTick: 0, muted: true),
+            .init(pitch: 36, startTick: 45),
+            .init(pitch: 37, startTick: 120, muted: true),
+            .init(pitch: 37, startTick: 240)
+        ])
+        let page = StepPage(tick: 0, division: 120, endTick: song.endTick)
+        for pitch in 36...38 { StepRowEdit.fill.apply(to: &song, page: page, pitch: pitch) }
+        let rows = page.rows(song.current.expandedNotes)
+        XCTAssertEqual(rows[36]?.muted, true)
+        XCTAssertEqual(rows[36]?.hits, page.count)
+        XCTAssertEqual(rows[37]?.muted, false)
+        XCTAssertEqual(rows[38]?.muted, false)
+        XCTAssertEqual(song.current.playbackNotes.filter { $0.pitch == 36 }.map(\.startTick), [45])
+        XCTAssertEqual(song.current.playbackNotes.filter { $0.pitch == 37 }.count, page.count - 1)
+        XCTAssertEqual(song.current.playbackNotes.filter { $0.pitch == 38 }.count, page.count)
+    }
+
+    func testRegionMuteIsOnlyBakedIntoFillsOutsideThatRegion() {
+        var song = MIDIComposition(bars: 1, notes: [.init(pitch: 36, startTick: 0, durationTicks: 60)])
+        var region = MIDIRegion(startTick: 0, durationTicks: 480)
+        region.isMuted = true
+        song.current.regionLayout = [region]
+        let page = StepPage(tick: 0, division: 120, endTick: song.endTick)
+        StepRowEdit.fill.apply(to: &song, page: page, pitch: 36)
+        XCTAssertTrue(song.current.playbackNotes.isEmpty)
+        XCTAssertTrue(song.notes.filter { $0.startTick < 480 }.allSatisfy { !$0.isMuted })
+        XCTAssertTrue(song.notes.filter { $0.startTick >= 480 }.allSatisfy(\.isMuted))
+    }
+}
