@@ -1807,6 +1807,16 @@ struct MIDIEditorView: View {
         else { previewSelection() }
     }
 
+    private func splitTrack(_ index: Int, by mode: MIDIPitchSplit) {
+        var song = composition
+        do {
+            let keys = try song.splitPitches(track: index, by: mode)
+            stopPlayback()
+            composition = song
+            selectRegions(keys, track: index)
+        } catch { errorMessage = error.localizedDescription }
+    }
+
     @ViewBuilder
     private func trackCommands(_ index: Int) -> some View {
         if composition.tracks[index].accompaniment != nil {
@@ -1817,6 +1827,18 @@ struct MIDIEditorView: View {
             if composition.active != index { activate(index) }
             showEvents()
         }.disabled(take != nil || rendering)
+        Menu("Split Track") {
+            Button("By Note Pitch") { splitTrack(index, by: .individual) }
+            if composition.tracks[index].drums {
+                Button("By Drum Family") { splitTrack(index, by: .drumFamilies) }
+            } else {
+                let pivot = composition.tracks[index].notes.filter { selectedNotes.contains($0.id) }.map(\.pitch).min()
+                Button("At Middle C") { splitTrack(index, by: .keyboard(at: 60)) }
+                if let pivot, pivot != 60 {
+                    Button("At Selected Pitch (\(MIDINote.name(pivot)))") { splitTrack(index, by: .keyboard(at: pivot)) }
+                }
+            }
+        }.disabled(take != nil || rendering || composition.tracks[index].notes.count < 2)
         Button("Select All Regions on Track") { selectTrackRegions(index) }
         Button("Rename Track…") {
             activate(index)
