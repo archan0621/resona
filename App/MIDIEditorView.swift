@@ -211,9 +211,9 @@ struct MIDIEditorView: View {
     @State private var lastVelocityPreview = Date.distantPast
     @State private var lastDragPitches: Set<Int> = []
 
-    private let surface = Color(red: 0.07, green: 0.09, blue: 0.13)
-    private let panel = Color(red: 0.12, green: 0.15, blue: 0.21)
-    private let accent = Color(red: 0.42, green: 0.86, blue: 0.95)
+    private let surface = Color(white: 0.078)
+    private let panel = Color(white: 0.147)
+    private let accent = Color(red: 0.65, green: 0.79, blue: 0.95)
 
     private var rollGrid: MIDIRollGrid { MIDIRollGrid(song: composition, beatWidth: beatWidth) }
     private var gridWidth: Double { rollGrid.width }
@@ -1107,8 +1107,8 @@ struct MIDIEditorView: View {
                 Button { isFocused.toggle() } label: {
                     Image(systemName: isFocused ? "arrow.down.right.and.arrow.up.left" : "viewfinder")
                 }
-                .accessibilityLabel(isFocused ? "Show Track Area" : (showsMixer ? "Focus Mixer" : "Focus Piano Roll"))
-                .help(isFocused ? "Show Track Area" : (showsMixer ? "Focus Mixer" : "Focus Piano Roll"))
+                .accessibilityLabel(isFocused ? "Show Track Area" : (showsMixer ? "Focus Mixer" : stepEditor ? "Focus Step Sequencer" : "Focus Piano Roll"))
+                .help(isFocused ? "Show Track Area" : (showsMixer ? "Focus Mixer" : stepEditor ? "Focus Step Sequencer" : "Focus Piano Roll"))
             }
             .controlSize(.small)
             .padding(.horizontal, 6)
@@ -1116,7 +1116,8 @@ struct MIDIEditorView: View {
             .contextMenu { barMenu }
             .frame(height: geometry.size.height)
         }
-        .frame(height: showControlBar ? 58 : 0)
+        .frame(height: showControlBar ? 56 : 0)
+        .background(panel)
         .clipped()
         .opacity(showControlBar ? 1 : 0)
         .background(MIDIKeyInput { event in
@@ -1288,14 +1289,16 @@ struct MIDIEditorView: View {
                 .help("Cycle selected time, bars or region (⌘L)")
         }
         .buttonStyle(.plain)
-        .clipShape(RoundedRectangle(cornerRadius: 5))
+        .padding(3)
+        .background(Color(white: 0.23), in: Capsule())
+        .overlay { Capsule().strokeBorder(.black.opacity(0.46)).allowsHitTesting(false) }
     }
 
     private func controlIcon(_ name: String, active: Color? = nil) -> some View {
         Image(systemName: name)
             .font(.system(size: 13, weight: .semibold))
             .frame(width: 32, height: 29)
-            .background(active?.opacity(0.78) ?? Color.black.opacity(0.30))
+            .background(active?.opacity(0.76) ?? .clear, in: Capsule())
             .contentShape(Rectangle())
     }
 
@@ -1310,7 +1313,7 @@ struct MIDIEditorView: View {
                 Text(countInBeats == 4 ? "1234" : "\(countInBeats)×")
                     .font(.system(size: 10, weight: .bold, design: .rounded))
                     .frame(width: 36, height: 29)
-                    .background(countIn ? Color.purple : Color.black.opacity(0.30))
+                    .background(countIn ? Color.purple : .clear, in: Capsule())
                     .contentShape(Rectangle())
             }
             .disabled(take != nil)
@@ -1336,7 +1339,9 @@ struct MIDIEditorView: View {
             .help("Toggle click (K when the keyboard is closed)")
         }
         .buttonStyle(.plain)
-        .clipShape(RoundedRectangle(cornerRadius: 5))
+        .padding(3)
+        .background(Color(white: 0.23), in: Capsule())
+        .overlay { Capsule().strokeBorder(.black.opacity(0.46)).allowsHitTesting(false) }
     }
 
     private var selectionChords: [MIDIChord] {
@@ -1524,9 +1529,9 @@ struct MIDIEditorView: View {
                 .accessibilityLabel("Display Options")
         }
         .padding(.horizontal, 8)
-        .frame(height: 43)
-        .background(Color(white: 0.085), in: RoundedRectangle(cornerRadius: 5))
-        .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(.white.opacity(0.16)).allowsHitTesting(false) }
+        .frame(height: 46)
+        .background(Color(white: 0.055), in: RoundedRectangle(cornerRadius: 11))
+        .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(.white.opacity(0.16)).allowsHitTesting(false) }
     }
 
     private var playheadLabel: String {
@@ -2266,12 +2271,11 @@ struct MIDIEditorView: View {
                     .toggleStyle(.button)
                     if laneHeight >= 96 {
                         HStack {
-                            Text("Pan").font(.caption)
-                            Slider(value: binding.pan, in: -1...1, onEditingChanged: workspace.editing)
-                                .accessibilityLabel("Track pan")
-                            Button(binding.wrappedValue.pan.formatted(.number.precision(.fractionLength(2)))) {
-                                binding.pan.wrappedValue = 0
-                            }.buttonStyle(.plain).help("Center pan")
+                            Image(systemName: part.drums ? "square.grid.3x3.fill" : "pianokeys")
+                                .foregroundStyle(part.trackColor?.color ?? .mint)
+                            Text(part.instrument).lineLimit(1).font(.caption)
+                            Spacer()
+                            TrackPanKnob(pan: binding.pan, editing: workspace.editing)
                         }
                     }
                     if laneHeight >= 120 {
@@ -2284,7 +2288,7 @@ struct MIDIEditorView: View {
             .controlSize(laneHeight < 60 ? .mini : .small)
             .padding(.horizontal, 10)
             .frame(width: 184)
-            .background(active ? accent.opacity(0.15) : panel)
+            .background(active ? Color(white: 0.245) : panel)
             .contentShape(Rectangle())
             .onTapGesture { selectTrackRegions(index) }
             .contextMenu { trackCommands(index) }
