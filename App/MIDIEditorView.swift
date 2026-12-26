@@ -54,6 +54,9 @@ struct MIDIEditorView: View {
     @AppStorage("resona.midi.timedFlashback") private var timedFlashback = true
     @State private var importing = false
     @State private var tempoImportNotice: UUID?
+    @State private var collectionJob: Task<Void, Never>?
+    @State private var collectionStatus = ""
+    @State private var collectedFolder: URL?
     @State private var readingAudio = false
     @State private var editingTempo = false
     @State private var tempoDrag: (tick: Int, value: Int)?
@@ -401,6 +404,7 @@ struct MIDIEditorView: View {
     private var projectMenu: some View {
         Menu {
             Button("New MIDI Project…", action: newProject)
+            Button("Open Collected Project…") { chooseCollection(open: true) }
             Button("Project Templates…") { templates = true }
             Button("Open Project…", action: openProject)
             let recent = NSDocumentController.shared.recentDocumentURLs.filter { $0.pathExtension.lowercased() == "resona" }
@@ -413,6 +417,7 @@ struct MIDIEditorView: View {
             Divider()
             Button("Save Project") { _ = saveProject() }
             Button("Save Project As…") { _ = saveProject(asCopy: true) }
+            Button("Collect Project and Media…") { chooseCollection(open: false) }
             Divider()
             Button("Import MIDI…") { importing = true }
             Button("Import MIDI at Playhead…", action: insertMIDI)
@@ -424,6 +429,40 @@ struct MIDIEditorView: View {
         .frame(minWidth: 96, maxWidth: 164)
         .disabled(take != nil || rendering)
         .help("New, open, or save a project")
+    }
+
+    private func chooseCollection(open: Bool) {
+        guard take == nil, !rendering, !readingAudio else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = !open
+        panel.title = open ? "Open Collected Project" : "Collect Project and Media"
+        panel.prompt = open ? "Open Copy" : "Collect"
+        panel.message = open ? "Choose a project folder containing Collection.json."
+            : "Create a new folder with the project, audio files and custom sound banks. Audio Units must be installed separately."
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+        if open { stopPlayback() }
+        let song = composition
+        let title = project.title
+        errorMessage = nil
+        readingAudio = true
+        collectionStatus = open ? "Checking project and media…" : "Collecting project and media…"
+        collectionJob = Task {
+            defer { readingAudio = false; collectionJob = nil }
+            do {
+                try await NativeAudioJobs.shared.run {
+                    if open {
+                        let loaded = try await CollectedProject.open(folder)
+                        try Task.checkCancellation()
+                        openCopy(loaded)
+                    } else {
+                        collectedFolder = try await CollectedProject.export(song, title: title, into: folder)
+                    }
+                }
+            } catch is CancellationError {
+            } catch { errorMessage = error.localizedDescription }
+        }
     }
 
     private func chooseAudio(replacing id: UUID? = nil) {
@@ -591,8 +630,21 @@ struct MIDIEditorView: View {
         .disabled(readingAudio)
         .overlay {
             if readingAudio {
-                ProgressView("Reading audio files…").padding(20).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                VStack(spacing: 12) {
+                    ProgressView(collectionJob == nil ? "Reading audio files…" : collectionStatus)
+                    if let collectionJob {
+                        Button("Cancel") { collectionJob.cancel() }
+                    }
+                }.padding(20).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
             }
+        }
+        .alert("Project Collected", isPresented: Binding(get: { collectedFolder != nil }, set: { if !$0 { collectedFolder = nil } })) {
+            Button("Show in Finder") {
+                if let collectedFolder { NSWorkspace.shared.activateFileViewerSelecting([collectedFolder]) }
+            }
+            Button("Done", role: .cancel) {}
+        } message: {
+            Text((collectedFolder?.path ?? "") + "\nMove the entire folder together and choose Open Collected Project to load a copy.")
         }
         .focusedSceneValue(\.projectActions, take == nil && !rendering && !readingAudio ? projectActions : nil)
         .onAppear {
