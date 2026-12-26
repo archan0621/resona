@@ -1,6 +1,17 @@
 import Combine
 import SwiftUI
 
+private struct TrackHeaderControlKey: FocusedValueKey {
+    typealias Value = Bool
+}
+
+extension FocusedValues {
+    var trackHeaderControlFocused: Bool? {
+        get { self[TrackHeaderControlKey.self] }
+        set { self[TrackHeaderControlKey.self] = newValue }
+    }
+}
+
 struct TrackFader: View {
     @Binding private var volume: Float
     private let readPeak: () -> StereoPeak
@@ -59,6 +70,7 @@ struct TrackFader: View {
                 .updating($dragging) { _, active, _ in active = true }
                 .onChanged { event in
                     if dragOffset == nil {
+                        focused = true
                         let distance = event.startLocation.x - offset - 7
                         dragOffset = abs(distance) <= 7 ? distance : 0
                         editing(true)
@@ -68,7 +80,10 @@ struct TrackFader: View {
                     if next != volume { volume = next }
                 }
                 .onEnded { _ in finishDrag() })
-            .onTapGesture(count: 2) { set(1) }
+            .onTapGesture(count: 2) {
+                focused = true
+                set(1)
+            }
             .onTapGesture(coordinateSpace: .local) { point in
                 focused = true
                 if abs(point.x - offset - 7) > 7 {
@@ -80,6 +95,7 @@ struct TrackFader: View {
         .frame(height: 18)
         .focusable()
         .focused($focused)
+        .focusedValue(\.trackHeaderControlFocused, true)
         .focusEffectDisabled()
         .overlay(Capsule().strokeBorder(focused ? Color.accentColor : .clear, lineWidth: 1).allowsHitTesting(false))
         .onReceive(Self.ticks) { _ in

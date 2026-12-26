@@ -36,12 +36,14 @@ struct TrackPanKnob: View {
         .contentShape(Rectangle())
         .focusable()
         .focused($focused)
+        .focusedValue(\.trackHeaderControlFocused, true)
         .focusEffectDisabled()
         .overlay(Circle().strokeBorder(focused ? Color.accentColor : .clear, lineWidth: 1).allowsHitTesting(false))
         .gesture(DragGesture(minimumDistance: 2)
             .updating($dragging) { _, state, _ in state = true }
             .onChanged { event in
                 if origin == nil {
+                    focused = true
                     origin = value
                     editing(true)
                 }
@@ -53,7 +55,10 @@ struct TrackPanKnob: View {
             .onEnded { _ in finishDrag() })
         .onChange(of: dragging) { if !dragging { finishDrag() } }
         .onDisappear { finishDrag() }
-        .onTapGesture(count: 2) { set(0) }
+        .onTapGesture(count: 2) {
+            focused = true
+            set(0)
+        }
         .onTapGesture { focused = true }
         .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .return]) { key in
             guard key.modifiers.intersection([.control, .command, .option]).isEmpty else { return .ignored }
