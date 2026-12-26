@@ -37,9 +37,10 @@ struct StepSequencerView: View {
     @State private var velocity = false
     @State private var extra = Set<Int>()
     @State private var frozenPitches: [Int]?
+    @State private var editingPage: StepPage?
 
     var body: some View {
-        let page = StepPage(tick: cursor ?? tick, division: division, endTick: song.endTick)
+        let page = editingPage ?? StepPage(tick: cursor ?? tick, division: division, endTick: song.endTick)
         let track = song.current
         let cells = page.cells(track.expandedNotes)
         let primary = StepVoice.pitches(track: track, range: page.start..<page.end)
@@ -91,11 +92,12 @@ struct StepSequencerView: View {
                             StepCellRow(velocities: cells[pitch] ?? Array(repeating: nil, count: page.count),
                                         activeStep: current, color: color, velocityMode: velocity, pitchName: name,
                                         change: { index, value in
-                                let onset = page.start + index * division
+                                let onset = page.start + index * page.division
                                 StepGrid.apply(to: &song, pitch: pitch, tick: onset,
-                                               length: min(division, page.end - onset), velocity: value)
+                                               length: min(page.division, page.end - onset), velocity: value)
                                 if !playing && !velocity && value != nil { audition(pitch) }
                             }, editing: { began in
+                                editingPage = began ? page : nil
                                 frozenPitches = began ? pitches : nil
                                 editing(began)
                             })
