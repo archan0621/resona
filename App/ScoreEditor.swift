@@ -38,6 +38,7 @@ struct ScoreEditor: View {
     @State private var width = 420.0
     @State private var follow = true
     @State private var hoverPitch: Int?
+    @GestureState private var marquee: CGRect?
     private var bar: Int { song.meter.bar(at: min(max(0, tick), song.endTick - 1)) }
 
     var body: some View {
@@ -61,7 +62,7 @@ struct ScoreEditor: View {
             HStack {
                 Text(song.current.title).lineLimit(1)
                 Divider().frame(height: 12)
-                Text(draw ? "Click to insert · Option adds a sharp or flat" : "Drag to move · Shift-click to add · Click empty staff to seek")
+                Text(draw ? "Click to insert · Option adds a sharp or flat" : "Drag empty staff to select · Shift to add · Click to seek")
                     .foregroundStyle(.secondary).lineLimit(1)
                 Spacer()
                 if let hoverPitch { Text(MIDINote.name(hoverPitch)) }
@@ -128,9 +129,26 @@ struct ScoreEditor: View {
         let ticks = song.meter.range(ofBar: number)
         let events = ScoreMeasure(notes: notes, ticks: ticks, meter: song.meter, preferFlats: flats).events
         let glyphs = ScoreGlyph.arrange(events: events, ticks: ticks, width: width, flats: flats)
+        let origin = CGFloat(number) * width
+        func box(_ drag: DragGesture.Value) -> CGRect? {
+            let a = drag.startLocation, b = drag.location
+            guard !draw, hypot(a.x - b.x, a.y - b.y) >= 4,
+                  !glyphs.contains(where: { $0.event.id != nil && hypot($0.center.x - a.x, $0.center.y - a.y) <= 9 })
+            else { return nil }
+            return CGRect(x: origin + min(a.x, b.x), y: min(a.y, b.y),
+                          width: abs(a.x - b.x), height: abs(a.y - b.y)).insetBy(dx: -2, dy: -2)
+        }
         return ScoreBar(song: song, bar: number, width: width, preferFlats: flats,
                         notes: notes, selection: selection, suppliedGlyphs: glyphs)
             .overlay(alignment: .topLeading) {
+                if let marquee, marquee.minX < origin + width, marquee.maxX >= origin {
+                    let left = max(origin, marquee.minX)
+                    Rectangle().fill(Color.blue.opacity(0.18))
+                        .overlay(Rectangle().stroke(Color.blue, lineWidth: 1))
+                        .frame(width: min(origin + width, marquee.maxX) - left, height: marquee.height)
+                        .offset(x: left - origin, y: marquee.minY)
+                        .allowsHitTesting(false)
+                }
                 if tick >= ticks.lowerBound && tick < ticks.upperBound {
                     Rectangle().fill(Color.blue.opacity(0.6)).frame(width: 1, height: 230)
                         .offset(x: ScoreLayout.x(tick: tick, ticks: ticks, width: width), y: 145)
@@ -139,8 +157,14 @@ struct ScoreEditor: View {
             }
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0)
+                .updating($marquee) { drag, state, _ in state = box(drag) }
                 .onEnded { drag in
                     let flags = NSEvent.modifierFlags
+                    if let rect = box(drag) {
+                        let ids = cache.index(for: song).selection(in: rect, width: width, meter: song.meter, flats: flats)
+                        select(flags.contains(.shift) ? selection.union(ids) : ids)
+                        return
+                    }
                     let start = drag.startLocation
                     let finish = drag.location
                     let hit = glyphs.compactMap { glyph -> (ScoreGlyph, CGFloat)? in

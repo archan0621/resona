@@ -3,6 +3,22 @@ import SwiftUI
 struct ScorePageIndex {
     let byBar: [[MIDINote]]
 
+    func selection(in box: CGRect, width: CGFloat, meter: MIDIMeter, flats: Bool) -> Set<UUID> {
+        let first = max(0, Int(floor(box.minX / width)))
+        let end = min(byBar.count, Int(floor(box.maxX / width)) + 1)
+        guard first < end else { return [] }
+        var ids = Set<UUID>()
+        for bar in first..<end {
+            let ticks = meter.range(ofBar: bar)
+            let events = ScoreMeasure(notes: byBar[bar], ticks: ticks, meter: meter, preferFlats: flats).events
+            let local = box.offsetBy(dx: -CGFloat(bar) * width, dy: 0)
+            for glyph in ScoreGlyph.arrange(events: events, ticks: ticks, width: width, flats: flats) {
+                if let id = glyph.event.id, local.contains(glyph.center) { ids.insert(id) }
+            }
+        }
+        return ids
+    }
+
     init(track: MIDITrack, meter: MIDIMeter, bars: Int) {
         var buckets = Array(repeating: [MIDINote](), count: bars)
         let end = meter.tick(atBar: bars)

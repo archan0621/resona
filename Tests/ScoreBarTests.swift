@@ -2,6 +2,21 @@ import XCTest
 @testable import Resona
 
 final class ScoreBarTests: XCTestCase {
+    func testMarqueeSpansBarsAndSelectsTiedSourceOnce() {
+        let held = MIDINote(pitch: 75, startTick: 1440, durationTicks: 960)
+        let next = MIDINote(pitch: 70, startTick: 2520)
+        let low = MIDINote(pitch: 44, startTick: 2520)
+        let index = ScorePageIndex(track: MIDITrack(notes: [held, next, low]), meter: .common, bars: 2)
+        func select(_ x: CGFloat, _ width: CGFloat) -> Set<UUID> {
+            index.selection(in: CGRect(x: x, y: 160, width: width, height: 90),
+                            width: 420, meter: .common, flats: true)
+        }
+        XCTAssertEqual(select(250, 700), [held.id, next.id])
+        XCTAssertEqual(select(420, 100), [held.id])
+        XCTAssertTrue(select(-300, 200).isEmpty)
+        XCTAssertTrue(select(900, 200).isEmpty)
+    }
+
     func testPageIndexUsesHalfOpenOverlapAcrossShortenedBars() {
         let meter = MIDIMeter(4, 4, changes: [.init(tick: 1033, meter: MIDIMeter(3, 8))])
         let held = MIDINote(pitch: 67, startTick: 1000, durationTicks: 800)
