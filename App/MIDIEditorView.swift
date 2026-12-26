@@ -185,7 +185,11 @@ struct MIDIEditorView: View {
         sidePane = sidePane == pane ? nil : pane
     }
     @State private var showsMixer = false
-    @State private var stepEditor = false
+    private enum EditorPane: String, CaseIterable {
+        case roll = "Piano Roll", score = "Score", steps = "Step Sequencer"
+    }
+    @State private var editorPane = EditorPane.roll
+    @AppStorage("resona.score.flats") private var scoreFlats = false
     @State private var editingMixer = false
     @State private var eqTarget: EQTarget?
     @State private var showsInspector = true
@@ -691,6 +695,14 @@ struct MIDIEditorView: View {
                     .id(eqTarget).disabled(take != nil)
             }
         }
+        .onChange(of: editorPane) {
+            if editorPane == .score {
+                rollScope = .track
+                selectedNotes.formIntersection(composition.current.notes.map(\.id))
+            } else if editorPane == .roll && !selectedNotes.isEmpty {
+                revealRollSelection()
+            }
+        }
         .onChange(of: showsMixer) { if !showsMixer { eqTarget = nil } }
         .disabled(readingAudio)
         .overlay {
@@ -949,6 +961,13 @@ struct MIDIEditorView: View {
         if !started { checkpoint() }
     }
 
+    private func outputScore(_ format: ScoreOutput, bars: Range<Int>) {
+        guard !rendering, !readingAudio, take == nil else { return }
+        stopPlayback()
+        do { try format.perform(song: composition, title: project.title, bars: bars, flats: scoreFlats) }
+        catch { errorMessage = error.localizedDescription }
+    }
+
     @ViewBuilder private var lowerPane: some View {
         if showsMixer {
             MixerView(song: $workspace.composition, transport: transport, piano: piano, preview: preview.player,
@@ -956,14 +975,20 @@ struct MIDIEditorView: View {
                 .id(projectID)
         } else {
             VStack(spacing: 0) {
-                Picker("Editor", selection: $stepEditor) {
-                    Text("Piano Roll").tag(false)
-                    Text("Step Sequencer").tag(true)
+                Picker("Editor", selection: $editorPane) {
+                    ForEach(EditorPane.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
-                .pickerStyle(.segmented).labelsHidden().frame(width: 312, height: 36)
+                .pickerStyle(.segmented).labelsHidden().frame(width: 420, height: 36)
                 .frame(maxWidth: .infinity).background(panel)
                 Divider()
-                if stepEditor {
+                if editorPane == .score {
+                    ScoreEditor(song: $workspace.composition, tick: transport.tick(bpm: composition.bpm),
+                                selection: selectedNotes, select: setNoteSelection,
+                                play: { if audition { previewKey($0, held: false) } },
+                                seek: goToPosition, remove: deleteSelected, output: outputScore, flats: $scoreFlats)
+                        .id(projectID)
+                        .disabled(rendering)
+                } else if editorPane == .steps {
                     StepSequencerView(song: $workspace.composition, tick: transport.tick(bpm: composition.bpm),
                                       playing: transport.isPlaying, audition: { previewKey($0, held: false) },
                                       editing: { began in
@@ -1027,10 +1052,10 @@ struct MIDIEditorView: View {
                     .accessibilityLabel("Instrument Library")
                     .help("Instrument Library (Y when the keyboard is closed)")
                 Button {
-                    if showsMixer || stepEditor { showsMixer = false; stepEditor = false; showsInspector = true; isFocused = false }
+                    if showsMixer || editorPane != .roll { showsMixer = false; editorPane = .roll; showsInspector = true; isFocused = false }
                     else { showsInspector.toggle() }
                 } label: { Image(systemName: "sidebar.left") }
-                    .tint(showsInspector && !showsMixer && !stepEditor ? .blue : nil)
+                    .tint(showsInspector && !showsMixer && editorPane == .roll ? .blue : nil)
                     .accessibilityLabel("Inspector")
                     .help("Toggle Inspector")
                 if geometry.size.width >= 900 { paneButton(.help, "questionmark.circle", "Quick Help") }
@@ -1071,6 +1096,11 @@ struct MIDIEditorView: View {
                 }
                 Spacer(minLength: 0)
                 Menu {
+                    Menu("Score") {
+                        ForEach(ScoreOutput.allCases, id: \.self) { type in
+                            Button(type.rawValue) { outputScore(type, bars: 0..<composition.bars) }
+                        }
+                    }
                     Button("MIDI File…") { exportMIDI(composition, filename: "Resona MIDI") }
                         .disabled(!composition.tracks.contains(where: \.hasExportableMIDI))
                     Button("Tracks as Separate MIDI Files…") {
@@ -1127,8 +1157,8 @@ struct MIDIEditorView: View {
                 Button { isFocused.toggle() } label: {
                     Image(systemName: isFocused ? "arrow.down.right.and.arrow.up.left" : "viewfinder")
                 }
-                .accessibilityLabel(isFocused ? "Show Track Area" : (showsMixer ? "Focus Mixer" : stepEditor ? "Focus Step Sequencer" : "Focus Piano Roll"))
-                .help(isFocused ? "Show Track Area" : (showsMixer ? "Focus Mixer" : stepEditor ? "Focus Step Sequencer" : "Focus Piano Roll"))
+                .accessibilityLabel(isFocused ? "Show Track Area" : (showsMixer ? "Focus Mixer" : "Focus " + editorPane.rawValue))
+                .help(isFocused ? "Show Track Area" : (showsMixer ? "Focus Mixer" : "Focus " + editorPane.rawValue))
             }
             .controlSize(.small)
             .padding(.horizontal, 6)
@@ -2057,8 +2087,9 @@ struct MIDIEditorView: View {
                     Divider()
                     Button("Zoom to Selection") { zoomSelection(view) }
                     Button("Reset Track Header Width") { preferredHeaderWidth = TrackHeaderLayout.standard }
-                    Button("Show Piano Roll") { stepEditor = false; showsMixer = false }
-                    Button("Show Step Sequencer") { stepEditor = true; showsMixer = false }
+                    Button("Show Piano Roll") { editorPane = .roll; showsMixer = false }
+                    Button("Show Score") { editorPane = .score; showsMixer = false }
+                    Button("Show Step Sequencer") { editorPane = .steps; showsMixer = false }
                 }
             }
             .menuStyle(.borderlessButton).fixedSize()
@@ -4904,8 +4935,14 @@ private extension MIDIEditorView {
         add("notesPad", "Project and Track Note Pads", "View", "메모 노트") { togglePane(.notes) }
         add("mediaBrowser", "File Browser", "View", "미디어 파일 탐색기") { togglePane(.files) }
         add("library", "Instrument Library", "View", "악기 라이브러리 음원 soundfont sf2", "Y") { showsLibrary.toggle() }
-        add("roll", "Show Piano Roll", "View", "피아노 롤 음표 편집") { showsMixer = false; stepEditor = false }
-        add("stepEditor", "Show Step Sequencer", "View", "스텝 시퀀서 드럼 패턴") { showsMixer = false; stepEditor = true }
+        add("roll", "Show Piano Roll", "View", "피아노 롤 음표 편집") { showsMixer = false; editorPane = .roll }
+        add("score", "Show Score", "View", "악보 오선보 음표 notation") { showsMixer = false; editorPane = .score }
+        for type in ScoreOutput.allCases {
+            add("score-" + type.rawValue, type.rawValue, "Export", "악보 인쇄 PDF musicxml") {
+                outputScore(type, bars: 0..<composition.bars)
+            }
+        }
+        add("stepEditor", "Show Step Sequencer", "View", "스텝 시퀀서 드럼 패턴") { showsMixer = false; editorPane = .steps }
         add("focus", "Focus Editor", "View", "전체 화면 확대 집중") { isFocused.toggle() }
         add("tempo", "Tempo Operations", "Arrangement", "템포 편집 속도 bpm", action: openTempoOperations)
         add("chords", "Toggle Chord Track", "Arrangement", "코드 진행 화음", "G") {
