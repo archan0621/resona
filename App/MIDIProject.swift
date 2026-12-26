@@ -239,7 +239,7 @@ final class MIDIProjectSession: ObservableObject {
         return song
     }
 
-    func write(_ song: MIDIComposition, to file: URL, replacing: Bool) throws {
+    func write(_ song: MIDIComposition, to file: URL, replacing: Bool, history: ProjectHistory? = nil) throws {
         let access = file.startAccessingSecurityScopedResource()
         defer { if access { file.stopAccessingSecurityScopedResource() } }
         if !replacing {
@@ -249,6 +249,10 @@ final class MIDIProjectSession: ObservableObject {
             }
         }
         let bytes = try MIDIProject(song).data()
+        if let history, let originalData, file == url, hasChanges(song),
+           !replacing || (try? Data(contentsOf: file)) == originalData {
+            try history.archive(originalData, for: file)
+        }
         try bytes.write(to: file, options: .atomic)
         link = FileLink(file: file, bytes: bytes)
         recoveredWithoutFile = false

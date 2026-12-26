@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 
 struct MIDIEditorView: View {
     @ObservedObject var handoff: MasterHandoff
+    @State private var previousSaves = false
     @State private var projectID = UUID()
     @State private var exportFormat: TrackExport.Format?
     @AppStorage("resona.midi.groove") private var grooveData = Data()
@@ -343,9 +344,21 @@ struct MIDIEditorView: View {
         panel.allowedContentTypes = [.resonaProject]
         panel.allowsMultipleSelection = false
         panel.title = "Open Project"
-        guard panel.runModal() == .OK, let url = panel.url, confirmReplacement() else { return }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        openDocument(url)
+    }
+
+    private func openCopy(_ song: MIDIComposition) {
+        guard confirmReplacement() else { return }
+        project.reset()
+        loadProject(song)
+    }
+
+    private func openDocument(_ url: URL) {
+        guard confirmReplacement() else { return }
         do {
             let song = try project.open(url)
+            NSDocumentController.shared.noteNewRecentDocumentURL(url)
             loadProject(song)
         } catch { errorMessage = error.localizedDescription }
     }
@@ -365,7 +378,8 @@ struct MIDIEditorView: View {
             destination = url
         }
         do {
-            try project.write(composition, to: destination, replacing: chooseLocation)
+            try project.write(composition, to: destination, replacing: chooseLocation, history: .local)
+            NSDocumentController.shared.noteNewRecentDocumentURL(destination)
             errorMessage = nil
             checkpoint()
             return true
@@ -379,6 +393,13 @@ struct MIDIEditorView: View {
         Menu {
             Button("New MIDI Project…", action: newProject)
             Button("Open Project…", action: openProject)
+            let recent = NSDocumentController.shared.recentDocumentURLs.filter { $0.pathExtension.lowercased() == "resona" }
+            Menu("Open Recent") {
+                ForEach(recent, id: \.self) { url in
+                    Button(url.lastPathComponent + "  —  " + url.deletingLastPathComponent().lastPathComponent) { openDocument(url) }
+                }
+            }.disabled(recent.isEmpty)
+            Button("Previous Saves…") { previousSaves = true }.disabled(project.url == nil)
             Divider()
             Button("Save Project") { _ = saveProject() }
             Button("Save Project As…") { _ = saveProject(asCopy: true) }
@@ -573,6 +594,9 @@ struct MIDIEditorView: View {
 
     private var projectDialogs: some View {
         projectView
+        .sheet(isPresented: $previousSaves) {
+            if let file = project.url { PreviousSavesSheet(file: file, openCopy: openCopy) }
+        }
         .sheet(item: $exportFormat) { format in
             TrackExportSheet(song: composition, title: project.title, selection: cycle ?? selectedTime ?? bounceRegions, format: format)
         }
