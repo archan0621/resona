@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 struct MIDIEditorView: View {
     @ObservedObject var handoff: MasterHandoff
     @State private var projectID = UUID()
-    @State private var exportingTracks = false
+    @State private var exportFormat: TrackExport.Format?
     @AppStorage("resona.midi.groove") private var grooveData = Data()
     @State private var selectingNotes = false
     @State private var showsEvents = false
@@ -573,8 +573,8 @@ struct MIDIEditorView: View {
 
     private var projectDialogs: some View {
         projectView
-        .sheet(isPresented: $exportingTracks) {
-            TrackExportSheet(song: composition, title: project.title, selection: cycle ?? selectedTime ?? bounceRegions)
+        .sheet(item: $exportFormat) { format in
+            TrackExportSheet(song: composition, title: project.title, selection: cycle ?? selectedTime ?? bounceRegions, format: format)
         }
         .sheet(isPresented: $selectingNotes) {
             MIDISelectNotes(song: composition, selected: selectedNotes) { ids in
@@ -796,6 +796,10 @@ struct MIDIEditorView: View {
                 Menu {
                     Button("MIDI File…") { exportMIDI(composition, filename: "Resona MIDI") }
                         .disabled(!composition.tracks.contains(where: \.hasExportableMIDI))
+                    Button("Tracks as Separate MIDI Files…") {
+                        stopPlayback()
+                        exportFormat = .midi
+                    }.disabled(!composition.tracks.contains(where: \.hasExportableMIDI))
                     if !selectedNotes.isEmpty {
                         Button("Selected Notes as MIDI…", action: exportSelectedNotes).disabled(!canExportNotes)
                     }
@@ -805,7 +809,7 @@ struct MIDIEditorView: View {
                         .disabled(!audible)
                     Button("Tracks as Separate WAV Files…") {
                         stopPlayback()
-                        exportingTracks = true
+                        exportFormat = .wav
                     }
                     Button("Send to Auto Master…") { chooseBounce(mastering: true) }
                         .disabled(!audible)

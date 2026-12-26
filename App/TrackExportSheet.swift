@@ -3,7 +3,8 @@ import SwiftUI
 
 /// Track indices stay relative to the original arrangement, even for a subset.
 struct TrackExport: Sendable {
-    enum Format: String, Sendable {
+    enum Format: String, Sendable, Identifiable {
+        var id: Self { self }
         case wav = "WAV", midi = "MIDI"
     }
 
