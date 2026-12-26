@@ -42,10 +42,11 @@ extension HostedEffectTests {
     private func verifyOfflineRender(_ copy: HostedEffect) throws {
         let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 2))
         let engine = AVAudioEngine()
-        let insert = HostedInsert(engine: engine, output: engine.mainMixerNode, format: format)
+        let strip = EqualizerBus(engine: engine, output: engine.mainMixerNode, format: format)
+        let insert = strip.insert
         let player = AVAudioPlayerNode()
         engine.attach(player)
-        engine.connect(player, to: insert.input, format: format)
+        engine.connect(player, to: strip.input, format: format)
         insert.update(copy)
         if let issue = insert.issue { throw issue }
         try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 1024)
