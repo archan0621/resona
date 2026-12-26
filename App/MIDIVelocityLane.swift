@@ -237,6 +237,13 @@ struct MIDIControllerLane: View {
     let playhead: Double
     let recording: [MIDIControlPoint]
     let editing: (Bool) -> Void
+    var selection: Range<Int>? = nil
+    var grid = MIDIComposition.gridTicks
+    @State private var curve = MIDIControlStroke.Curve.linear
+    @State private var snapRamp = false
+    @State private var showsRamp = false
+    @State private var startFraction = 0.0
+    @State private var endFraction = 1.0
     @State private var mode = MIDIControlStroke.Mode.pencil
     @State private var stroke: MIDIControlStroke?
     @State private var readout: Int?
@@ -257,7 +264,21 @@ struct MIDIControllerLane: View {
                     tool(.pencil, "pencil", "Draw")
                     tool(.ramp, "line.diagonal", "Ramp")
                 }
-                tool(.erase, "eraser", "Erase")
+                HStack(spacing: 1) {
+                    tool(.erase, "eraser", "Erase")
+                    Button {
+                        mode = .ramp
+                        showsRamp = true
+                    } label: {
+                        Image(systemName: "slider.horizontal.3").font(.system(size: 10))
+                            .frame(width: 21, height: 16)
+                            .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 4))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Ramp Settings")
+                    .help("Choose curve, snap to grid or fill the selected time range")
+                    .popover(isPresented: $showsRamp) { rampSettings }
+                }
             }
             .frame(width: 52)
             GeometryReader { proxy in
@@ -282,6 +303,64 @@ struct MIDIControllerLane: View {
         .onDisappear { finish() }
     }
 
+    private var rampSettings: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("\(parameter.rawValue) Ramp").font(.headline)
+            Picker("Shape", selection: $curve) {
+                ForEach(MIDIControlStroke.Curve.allCases, id: \.self) { Text($0.rawValue) }
+            }
+            Picker("Resolution", selection: $snapRamp) {
+                Text("Free · 8 ticks").tag(false)
+                Text("Editor Grid · \(grid) ticks").tag(true)
+            }
+            Text("Drag in the lane to draw a ramp.").foregroundStyle(.secondary)
+            Divider()
+            if let selection, selection.count > 1 {
+                Text("\(song.meter.position(selection.lowerBound)) – \(song.meter.position(selection.upperBound))")
+                    .font(.caption.monospacedDigit())
+                endpoint("From", $startFraction)
+                endpoint("To", $endFraction)
+                HStack {
+                    Button("Reverse") {
+                        let start = startFraction
+                        startFraction = endFraction
+                        endFraction = start
+                    }
+                    Spacer()
+                    Button("Fill Selection") {
+                        let ramp = MIDIControlStroke(song.current, kind: kind, end: song.endTick, mode: .ramp,
+                                                     curve: curve, grid: snapRamp ? grid : nil)
+                        let result = ramp.filling(selection, from: value(startFraction), to: value(endFraction))
+                        if result != song.current {
+                            editing(true)
+                            song.current = result
+                            editing(false)
+                        }
+                        showsRamp = false
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            } else {
+                Text("Select a time range to fill it with a ramp.").foregroundStyle(.secondary)
+            }
+        }
+        .padding(14).frame(width: 292)
+    }
+
+    private func value(_ fraction: Double) -> Int {
+        kind.range.lowerBound + Int((Double(kind.range.count - 1) * fraction).rounded())
+    }
+
+    private func endpoint(_ label: String, _ fraction: Binding<Double>) -> some View {
+        HStack {
+            Text(label).frame(width: 36, alignment: .leading)
+            Slider(value: fraction, in: 0...1, step: 1 / Double(kind.range.count - 1))
+                .accessibilityLabel(label)
+                .accessibilityValue(String(value(fraction.wrappedValue)))
+            Text(String(value(fraction.wrappedValue))).monospacedDigit().frame(width: 48, alignment: .trailing)
+        }
+    }
+
     private func tool(_ value: MIDIControlStroke.Mode, _ image: String, _ label: String) -> some View {
         Button { mode = value } label: {
             Image(systemName: image).font(.system(size: 10, weight: .medium))
@@ -301,7 +380,8 @@ struct MIDIControllerLane: View {
         if stroke == nil {
             guard (0..<end).contains(tick) else { return }
             editing(true)
-            stroke = MIDIControlStroke(song.current, kind: kind, end: end, mode: mode)
+            stroke = MIDIControlStroke(song.current, kind: kind, end: end, mode: mode,
+                                       curve: curve, grid: snapRamp ? grid : nil)
         }
         let fraction = min(1, max(0, (location.y - inset) / max(1, size.height - 2 * inset)))
         let raw = Double(kind.range.upperBound) - fraction * Double(kind.range.upperBound - kind.range.lowerBound)
@@ -327,6 +407,11 @@ struct MIDIControllerLane: View {
 
     private func drawGrid(_ context: inout GraphicsContext, size: CGSize) {
         MIDIRollGrid(song: song, beatWidth: beatWidth).drawLines(in: &context, size: size, scrollX: scrollX)
+        if let selection {
+            let rect = CGRect(x: Double(selection.lowerBound) * scale - scrollX, y: 0,
+                              width: Double(selection.count) * scale, height: size.height)
+            context.fill(Path(rect), with: .color(tint.opacity(0.12)))
+        }
         for value in [kind.range.lowerBound, kind.range.upperBound, kind == .sustain ? 64 : kind.neutral] {
             context.fill(Path(CGRect(x: 0, y: height(value, in: size), width: size.width, height: 1)),
                          with: .color(.white.opacity(value == kind.neutral ? 0.23 : 0.12)))

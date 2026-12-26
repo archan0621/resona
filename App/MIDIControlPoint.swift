@@ -126,6 +126,21 @@ extension MIDITrack {
 
 struct MIDIControlStroke {
     enum Mode { case pencil, ramp, erase }
+    enum Curve: String, CaseIterable {
+        case linear = "Linear", easeIn = "Ease In", easeOut = "Ease Out", smooth = "S-Curve"
+
+        func progress(_ t: Double) -> Double {
+            switch self {
+            case .linear: t
+            case .easeIn: t * t
+            case .easeOut: t * (2 - t)
+            case .smooth: t * t * (3 - 2 * t)
+            }
+        }
+    }
+
+    private let curve: Curve
+    private let grid: Int?
 
     private let source: MIDITrack
     private let kind: MIDIControlPoint.Kind
@@ -135,7 +150,10 @@ struct MIDIControlStroke {
     private var rampBase: MIDITrack
     private var previousRamp: ClosedRange<Int>?
 
-    init(_ track: MIDITrack, kind: MIDIControlPoint.Kind, end: Int, mode: Mode) {
+    init(_ track: MIDITrack, kind: MIDIControlPoint.Kind, end: Int, mode: Mode,
+         curve: Curve = .linear, grid: Int? = nil) {
+        self.curve = mode == .ramp ? curve : .linear
+        self.grid = mode == .ramp ? grid.flatMap { $0 > 0 ? $0 : nil } : nil
         self.source = track
         self.kind = kind
         self.end = end
@@ -145,8 +163,13 @@ struct MIDIControlStroke {
 
     mutating func draw(_ track: inout MIDITrack, tick: Int, value: Int, tolerance: Int) {
         guard track.id == source.id, end > 0 else { return }
-        let point = MIDIControlPoint(tick: max(0, min(end - 1, tick)), kind: kind,
-                                     value: max(kind.range.lowerBound, min(kind.range.upperBound, value)))
+        var position = max(0, min(end - 1, tick))
+        if let grid {
+            let cell = source.meter.cell(at: position, step: grid)
+            position = position - cell.lowerBound < cell.upperBound - position
+                ? cell.lowerBound : min(end - 1, cell.upperBound)
+        }
+        let point = control(position, value)
         let start = anchor ?? point
         if anchor == nil || mode != .ramp { anchor = point }
         let padding = mode == .erase ? min(end, max(0, tolerance)) : 0
@@ -171,17 +194,60 @@ struct MIDIControlStroke {
         if mode == .ramp { previousRamp = range }
         var points = track.controls.filter { $0.kind != kind || !range.contains($0.tick) }
         if mode != .erase {
-            let distance = abs(point.tick - start.tick)
-            let direction = point.tick >= start.tick ? 1 : -1
-            for offset in stride(from: 0, to: distance, by: 8) {
-                let fraction = Double(offset) / Double(distance)
-                let value = Double(start.value) + Double(point.value - start.value) * fraction
-                points.append(MIDIControlPoint(tick: start.tick + direction * offset, kind: kind,
-                                               value: Int(value.rounded())))
-            }
-            points.append(point)
+            appendLine(from: start, to: point, into: &points)
         }
         track.controls = points
+    }
+
+    private func control(_ tick: Int, _ value: Int) -> MIDIControlPoint {
+        MIDIControlPoint(tick: tick, kind: kind, value: max(kind.range.lowerBound, min(kind.range.upperBound, value)))
+    }
+
+    private func appendLine(from a: MIDIControlPoint, to b: MIDIControlPoint, into points: inout [MIDIControlPoint]) {
+        guard a.tick != b.tick else { points.append(b); return }
+        // A curve has the same musical shape when drawn right to left.
+        let reverse = a.tick > b.tick && (grid != nil || curve != .linear)
+        let (start, finish) = reverse ? (b, a) : (a, b)
+        let distance = finish.tick - start.tick
+        let step = distance > 0 ? 8 : -8
+        var tick = start.tick
+        var previous: Int?
+        while distance > 0 ? tick < finish.tick : tick > finish.tick {
+            let fraction = Double(tick - start.tick) / Double(distance)
+            let raw = Double(start.value) + Double(finish.value - start.value) * curve.progress(fraction)
+            let value = Int(raw.rounded())
+            // Long selections can span millions of ticks but only 128 distinct CC values.
+            if mode == .pencil || abs(distance) <= 65536 || previous != value {
+                points.append(control(tick, value))
+                previous = value
+            }
+            if let grid {
+                tick = source.meter.cell(at: tick, step: grid).upperBound
+            } else {
+                tick += step
+            }
+        }
+        points.append(finish)
+    }
+
+    func filling(_ selection: Range<Int>, from: Int, to: Int) -> MIDITrack {
+        guard mode == .ramp, end > 0 else { return source }
+        let range = selection.clamped(to: 0..<end)
+        guard range.count > 1 else { return source }
+        var track = source
+        for block in source.loopedRegions where (block.startTick..<block.endTick).overlaps(range) {
+            track.makeLoopEditable(block.id)
+        }
+        let restore = track.controls.last { $0.kind == kind && $0.tick <= range.upperBound }
+        var points = track.controls.filter { $0.kind != kind || !range.contains($0.tick) }
+        let finish = control(range.upperBound - 1, to)
+        appendLine(from: control(range.lowerBound, from), to: finish, into: &points)
+        let after = restore?.value ?? kind.neutral
+        if restore?.tick != range.upperBound && after != finish.value {
+            points.append(control(range.upperBound, after))
+        }
+        track.controls = points
+        return track
     }
 
     private mutating func restoreRamp(_ track: inout MIDITrack, replacing range: ClosedRange<Int>) {
