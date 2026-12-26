@@ -2,6 +2,35 @@ import XCTest
 @testable import Resona
 
 final class SessionArrangementTests: XCTestCase {
+    func testChordChangesFollowOnlyUneditedPartsAndPreserveMutedRegion() throws {
+        for role in [SessionRole.keys, .bass] {
+            var song = MIDIComposition(bars: 2)
+            let ticks = 0..<1920
+            song.chords = [block(ticks)]
+            let recipe = SessionSettings(role: role)
+            let part = SessionArrangement(ticks: ticks, meter: song.meter, chords: song.chords, settings: recipe)
+            XCTAssertTrue(song.commitSession(part, notes: part.generate(), replace: false))
+            song.current.regionLayout?[0].isMuted = true
+            let original = song.notes
+            song.chords.append(block(1920..<3840))
+            XCTAssertEqual(song.notes, original)
+            song.chords[0] = block(ticks, root: 3)
+            XCTAssertNotEqual(performance(song.notes), performance(original))
+            XCTAssertTrue(song.current.regions[0].isMuted)
+            song.chords = []
+            XCTAssertTrue(song.notes.isEmpty)
+            song = try MIDIProject.read(MIDIProject(song).data()).composition
+            XCTAssertEqual(song.current.session, recipe)
+            song.chords = [block(ticks)]
+            XCTAssertEqual(performance(song.notes), performance(original))
+            guard !song.notes.isEmpty else { return }
+            song.notes[0].velocity = 1
+            let edited = song.notes
+            song.chords = []
+            XCTAssertEqual(song.notes, edited)
+        }
+    }
+
     private func block(_ ticks: Range<Int>, root: Int = 0) -> ChordBlock {
         ChordBlock(chord: MIDIChord(root: root, quality: .minor7, bass: root),
                    startTick: ticks.lowerBound, durationTicks: ticks.count)

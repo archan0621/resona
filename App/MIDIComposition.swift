@@ -60,7 +60,12 @@ struct MIDITrack: Codable, Equatable, Identifiable, Sendable {
         didSet {
             if regionLayout != oldValue {
                 if accompaniment != nil { accompaniment = nil }
-                session = nil
+                if session != nil, oldValue?.count != 1 || regionLayout?.count != 1 ||
+                    oldValue?.first?.id != regionLayout?.first?.id ||
+                    oldValue?.first?.ticks != regionLayout?.first?.ticks ||
+                    regionLayout?.first?.loopPeriod != nil {
+                    session = nil
+                }
             }
         }
     }
@@ -182,6 +187,8 @@ struct MIDIComposition: Codable, Equatable, Sendable {
             for index in tracks.indices {
                 if let pattern = tracks[index].accompaniment {
                     tracks[index].follow(chords, using: pattern)
+                } else if tracks[index].session != nil {
+                    tracks[index].followSessionChords(from: oldValue, to: chords)
                 }
             }
         }

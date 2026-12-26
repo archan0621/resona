@@ -96,3 +96,31 @@ extension MIDIComposition {
         return true
     }
 }
+
+extension MIDITrack {
+    mutating func followSessionChords(from old: [ChordBlock], to new: [ChordBlock]) {
+        guard let recipe = session, recipe.valid, recipe.role != .drums,
+              let layout = regionLayout, layout.count == 1, layout[0].loopPeriod == nil else { return }
+        let range = layout[0].ticks
+        let before = old.filter { $0.ticks.overlaps(range) }
+        let after = new.filter { $0.ticks.overlaps(range) }
+        guard before != after else { return }
+        func render(_ blocks: [ChordBlock]) -> [MIDINote] {
+            SessionArrangement(ticks: range, meter: meter, chords: blocks, settings: recipe).generate()
+        }
+        func matches(_ generated: [MIDINote]) -> Bool {
+            notes.elementsEqual(generated) { existing, proposed in
+                var candidate = proposed
+                candidate.id = existing.id
+                return candidate == existing
+            }
+        }
+        // A restored project can contain a performance made by a different generator.
+        // Retain its exact notes if the original take cannot be reproduced.
+        guard matches(render(before)) else { session = nil; return }
+        let next = render(after)
+        guard !matches(next) else { return }
+        notes = next
+        session = recipe
+    }
+}
