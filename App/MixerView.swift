@@ -126,12 +126,8 @@ private struct MixerStrip: View {
 
     var body: some View {
         VStack(spacing: 5) {
-            HStack(spacing: 4) {
-                Image(systemName: icon).foregroundStyle(color)
-                Text(number.map { "Ch \($0)" } ?? "Output")
-            }
-            .frame(maxWidth: .infinity).frame(height: 17)
-            .background(.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 4))
+            ProcessingMenu(title: title, strip: number.map { "Ch \($0)" } ?? "Output",
+                           icon: icon, color: color, eq: $eq)
             HStack(spacing: 3) {
                 ChannelEQSlot(title: title, value: $eq, open: openEQ)
                 ChannelEffectsSlot(title: title, eq: $eq, editing: editing)
@@ -256,5 +252,208 @@ private struct MixerStrip: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(title) Level")
         .accessibilityValue("L \(db(peak.left)) R \(db(peak.right)) dBFS")
+    }
+}
+
+/// Presets travel between projects and windows. Channel routing and levels stay in the song.
+@MainActor
+final class ChannelPresetLibrary: ObservableObject {
+    struct Entry: Codable, Identifiable, Equatable {
+        let id: UUID
+        let name: String
+        let processing: ChannelEQ
+    }
+
+    private struct Archive: Codable {
+        var version = 1
+        let entries: [Entry]
+    }
+
+    enum Failure: LocalizedError {
+        case invalidName, duplicate, invalid, tooLarge, unreadable
+        var errorDescription: String? {
+            switch self {
+            case .invalidName: "Use a single line of 1–64 characters."
+            case .duplicate: "That name is in use. Choose another name."
+            case .invalid: "The channel settings are invalid."
+            case .tooLarge: "The preset library is full. Remove a preset to free space."
+            case .unreadable: "Could not read the channel preset library. The existing file has been preserved."
+            }
+        }
+    }
+
+    static let shared = ChannelPresetLibrary(file: URL.applicationSupportDirectory
+        .appendingPathComponent(Bundle.main.bundleIdentifier ?? "com.archan.resona", isDirectory: true)
+        .appendingPathComponent("ChannelPresets.plist"))
+    private static let maxBytes = 32 * 1024 * 1024
+    private let file: URL
+    @Published private(set) var entries = [Entry]()
+    @Published private(set) var clipboard: ChannelEQ?
+    private(set) var loadError: String?
+
+    init(file: URL) {
+        self.file = file
+        guard FileManager.default.fileExists(atPath: file.path) else { return }
+        do {
+            let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize
+            guard let size, size <= Self.maxBytes else { throw Failure.unreadable }
+            let archive = try PropertyListDecoder().decode(Archive.self, from: Data(contentsOf: file))
+            let list = archive.entries
+            guard archive.version == 1, list.count <= 128, Set(list.map(\.id)).count == list.count,
+                  Set(list.map { Self.key($0.name) }).count == list.count,
+                  list.allSatisfy({ Self.name($0.name) == $0.name && $0.processing.valid }) else {
+                throw Failure.unreadable
+            }
+            entries = list
+        } catch {
+            loadError = Failure.unreadable.localizedDescription
+        }
+    }
+
+    private static func key(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+    }
+
+    static func name(_ text: String) -> String? {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
+        guard (1...64).contains(clean.count), clean.utf8.count <= 512,
+              clean.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil else { return nil }
+        return clean
+    }
+
+    func matching(_ text: String) -> Entry? {
+        guard let name = Self.name(text) else { return nil }
+        let key = Self.key(name)
+        return entries.first { Self.key($0.name) == key }
+    }
+
+    func copy(_ eq: ChannelEQ?) {
+        guard eq?.valid != false else { return }
+        clipboard = eq ?? ChannelEQ()
+    }
+
+    func save(_ eq: ChannelEQ?, name text: String, replacing id: UUID? = nil) throws {
+        guard let name = Self.name(text) else { throw Failure.invalidName }
+        guard eq?.valid != false else { throw Failure.invalid }
+        guard matching(name)?.id == id else { throw Failure.duplicate }
+        var next = entries.filter { $0.id != id }
+        next.append(Entry(id: id ?? UUID(), name: name, processing: eq ?? ChannelEQ()))
+        next.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        try commit(next)
+    }
+
+    func remove(_ entry: Entry) throws {
+        guard entries.contains(entry) else { return }
+        try commit(entries.filter { $0.id != entry.id })
+    }
+
+    private func commit(_ next: [Entry]) throws {
+        guard loadError == nil else { throw Failure.unreadable }
+        guard next.count <= 128 else { throw Failure.tooLarge }
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        let data = try encoder.encode(Archive(entries: next))
+        guard data.count <= Self.maxBytes else { throw Failure.tooLarge }
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: file, options: .atomic)
+        entries = next
+    }
+}
+
+private struct ProcessingMenu: View {
+    let title: String
+    let strip: String
+    let icon: String
+    let color: Color
+    @Binding var eq: ChannelEQ?
+    @ObservedObject private var library = ChannelPresetLibrary.shared
+    @State private var naming = false
+    @State private var name = ""
+    @State private var removing: ChannelPresetLibrary.Entry?
+    @State private var errorMessage: String?
+
+    private func apply(_ processing: ChannelEQ) {
+        eq = processing == ChannelEQ() ? nil : processing
+    }
+
+    var body: some View {
+        Menu {
+            Button("Copy Processing") { library.copy(eq) }
+            Button("Paste Processing") {
+                if let clipboard = library.clipboard { apply(clipboard) }
+            }.disabled(library.clipboard == nil)
+            Button("Reset Processing") { eq = nil }.disabled(eq == nil)
+            Divider()
+            Button("Save Preset…") {
+                if let issue = library.loadError { errorMessage = issue }
+                else { name = ""; naming = true }
+            }
+            if !library.entries.isEmpty {
+                Menu("Apply Preset") {
+                    ForEach(library.entries) { entry in
+                        Button(entry.name) { apply(entry.processing) }
+                    }
+                }
+                Menu("Delete Preset") {
+                    ForEach(library.entries) { entry in
+                        Button(entry.name) { removing = entry }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: icon).foregroundStyle(color)
+                Text(strip).lineLimit(1)
+                Image(systemName: "chevron.down").font(.system(size: 8))
+            }
+            .frame(maxWidth: .infinity).frame(height: 17)
+            .background(.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 4))
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden)
+        .accessibilityLabel("\(title) Processing Presets")
+        .help("Save, copy or apply EQ, delay, reverb and insert settings")
+        .sheet(isPresented: $naming) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Save Processing Preset").font(.headline)
+                Text("Save EQ, delay, reverb and the Audio Unit insert from \(title).")
+                    .lineLimit(3).foregroundStyle(.secondary)
+                TextField("Preset name", text: $name)
+                let existing = library.matching(name)
+                if let existing {
+                    Text("This will replace “\(existing.name)” in all projects’ preset menus.")
+                        .foregroundStyle(.orange)
+                } else {
+                    Text("Use 1–64 characters. Levels and pan stay on the channel.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                HStack {
+                    Spacer()
+                    Button("Cancel") { naming = false }.keyboardShortcut(.cancelAction)
+                    Button(existing == nil ? "Save" : "Replace") {
+                        do {
+                            try library.save(eq, name: name, replacing: existing?.id)
+                            naming = false
+                        } catch {
+                            naming = false
+                            errorMessage = error.localizedDescription
+                        }
+                    }.keyboardShortcut(.defaultAction).disabled(ChannelPresetLibrary.name(name) == nil)
+                }
+            }.frame(width: 356).padding(20)
+        }
+        .alert("Delete Processing Preset?", isPresented: Binding(
+            get: { removing != nil }, set: { if !$0 { removing = nil } }
+        ), presenting: removing) { entry in
+            Button("Cancel", role: .cancel) {}
+            Button("Delete", role: .destructive) {
+                do { try library.remove(entry) }
+                catch { errorMessage = error.localizedDescription }
+            }
+        } message: { entry in
+            Text("Delete “\(entry.name)” from the library? Channels already using these settings will keep them.")
+        }
+        .alert("Processing Presets", isPresented: Binding(
+            get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } }
+        )) { Button("OK") {} } message: { Text(errorMessage ?? "") }
     }
 }

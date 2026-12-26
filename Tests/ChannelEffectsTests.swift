@@ -94,3 +94,62 @@ final class ChannelEffectsTests: XCTestCase {
         XCTAssertEqual(engine.attachedNodes.filter { $0 is AVAudioUnitReverb }.count, 1)
     }
 }
+
+extension ChannelEffectsTests {
+    @MainActor
+    func testProcessingPresetsCopyAndPersistWithoutSharingMutableState() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("Presets.plist")
+        let library = ChannelPresetLibrary(file: file)
+        let state = try PropertyListSerialization.data(fromPropertyList: ["gain": 0.25], format: .binary, options: 0)
+        let insert = HostedEffect(component: .init(subtype: 1, manufacturer: 2, name: "Test Insert"),
+                                  state: state, bypassed: true)
+        var eq = ChannelEQ(effects: ChannelEffects(delayMix: 20, reverbMix: 42, space: .chamber), audioUnit: insert)
+        eq.bands[2].gain = -3
+        let original = eq
+        library.copy(eq)
+        try library.save(eq, name: "  보컬 Room  ")
+        eq.bands[2].gain = 6
+        eq.effects?.reverbMix = 1
+        XCTAssertEqual(library.clipboard, original)
+        let restored = ChannelPresetLibrary(file: file)
+        XCTAssertNil(restored.clipboard)
+        let entry = try XCTUnwrap(restored.matching("보컬 room"))
+        XCTAssertEqual(entry.name, "보컬 Room")
+        XCTAssertEqual(entry.processing, original)
+        XCTAssertThrowsError(try restored.save(eq, name: "보컬 ROOM"))
+        try restored.save(eq, name: "보컬 ROOM", replacing: entry.id)
+        XCTAssertEqual(restored.entries.count, 1)
+        XCTAssertEqual(restored.entries.first?.processing, eq)
+        try restored.remove(entry)
+        XCTAssertEqual(restored.entries.count, 1)
+        try restored.remove(try XCTUnwrap(restored.entries.first))
+        XCTAssertTrue(ChannelPresetLibrary(file: file).entries.isEmpty)
+        restored.copy(nil)
+        XCTAssertEqual(restored.clipboard, ChannelEQ())
+    }
+
+    @MainActor
+    func testPresetLibraryProtectsCorruptFilesAndRejectsInvalidInput() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("Presets.plist")
+        let library = ChannelPresetLibrary(file: file)
+        for invalid in ["", "   ", "a\nb", String(repeating: "a", count: 65)] {
+            XCTAssertThrowsError(try library.save(nil, name: invalid))
+        }
+        XCTAssertThrowsError(try library.save(ChannelEQ(gain: 100), name: "Invalid gain"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        try library.save(nil, name: "Clean")
+        let bad = Data("Damaged archive".utf8)
+        try bad.write(to: file)
+        let restored = ChannelPresetLibrary(file: file)
+        XCTAssertNotNil(restored.loadError)
+        XCTAssertThrowsError(try restored.save(nil, name: "Clean"))
+        XCTAssertEqual(try Data(contentsOf: file), bad)
+        let blocked = ChannelPresetLibrary(file: file.appendingPathComponent("Child"))
+        XCTAssertThrowsError(try blocked.save(nil, name: "No write"))
+        XCTAssertTrue(blocked.entries.isEmpty)
+    }
+}
