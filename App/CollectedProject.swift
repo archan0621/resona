@@ -39,7 +39,8 @@ enum CollectedProject {
             updated.stems[index] = AudioStem(id: stem.id, name: stem.name, bookmark: data, scoped: scoped,
                                               rate: stem.rate, frames: stem.frames, peaks: stem.peaks,
                                               regions: stem.regions, volume: stem.volume, pan: stem.pan,
-                                              equalizer: stem.equalizer, muted: stem.muted, solo: stem.solo, trackColor: stem.trackColor)
+                                              equalizer: stem.equalizer, muted: stem.muted, solo: stem.solo,
+                                              trackColor: stem.trackColor, trackNotes: stem.trackNotes)
         }
         for (index, track) in song.tracks.enumerated() {
             guard let patch = track.customPatch else { continue }

@@ -8,7 +8,8 @@ struct MIDIProject: Codable, Equatable {
     let composition: MIDIComposition
 
     init(_ song: MIDIComposition) {
-        if Self.hasColors(song) { version = 16 }
+        if Self.hasNotes(song) { version = 17 }
+        else if Self.hasColors(song) { version = 16 }
         else if Self.needsExtendedMix(song) { version = 15 }
         else if !song.markers.isEmpty { version = 14 }
         else if !song.meter.changes.isEmpty { version = 13 }
@@ -44,6 +45,11 @@ struct MIDIProject: Codable, Equatable {
         let project = try JSONDecoder().decode(Self.self, from: data)
         try project.validate()
         return project
+    }
+
+    private static func hasNotes(_ song: MIDIComposition) -> Bool {
+        song.projectNotes != nil || song.tracks.contains { $0.trackNotes != nil } ||
+            song.stems.contains { $0.trackNotes != nil }
     }
 
     private static func hasColors(_ song: MIDIComposition) -> Bool {
@@ -83,7 +89,8 @@ struct MIDIProject: Codable, Equatable {
         let compatibleChanges = composition.meter.changes.isEmpty ? compatibleTempo : version == 13
         let compatibleMarkers = composition.markers.isEmpty ? compatibleChanges : version == 14
         let compatibleMix = Self.needsExtendedMix(composition) ? version == 15 : compatibleMarkers
-        guard Self.hasColors(composition) ? version == 16 : compatibleMix else { throw Failure.unsupported }
+        let compatibleColors = Self.hasColors(composition) ? version == 16 : compatibleMix
+        guard Self.hasNotes(composition) ? version == 17 : compatibleColors else { throw Failure.unsupported }
         let song = composition
         guard song.outputEQ?.valid != false, (0...1).contains(song.outputVolume), (1...1024).contains(song.bars),
               (song.meter.changes.last?.tick ?? 0) < song.endTick,
@@ -214,12 +221,13 @@ final class MIDIProjectSession: ObservableObject {
 
     func hasChanges(_ song: MIDIComposition) -> Bool {
         if let saved {
-            return saved.markers != song.markers || saved.keyChanges != song.keyChanges || saved.chords != song.chords ||
+            return saved.projectNotes != song.projectNotes ||
+                saved.markers != song.markers || saved.keyChanges != song.keyChanges || saved.chords != song.chords ||
                 saved.outputEQ != song.outputEQ || saved.outputVolume != song.outputVolume || saved.stems != song.stems ||
                 saved.tracks != song.tracks || saved.bpm != song.bpm || saved.tempoEvents != song.tempoEvents ||
                 saved.bars != song.bars || saved.meter != song.meter
         }
-        guard song.markers.isEmpty, song.tempoEvents.isEmpty, song.meter == .common, song.keyChanges.isEmpty, song.chords.isEmpty,
+        guard song.projectNotes == nil, song.markers.isEmpty, song.tempoEvents.isEmpty, song.meter == .common, song.keyChanges.isEmpty, song.chords.isEmpty,
               song.stems.isEmpty, song.tracks.count == 1 else { return true }
         return song.outputEQ != nil || song.outputVolume != 1 || song.bpm != 120 || song.bars != 16 || song.current != MIDITrack(id: song.current.id)
     }
