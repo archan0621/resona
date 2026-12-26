@@ -187,7 +187,7 @@ struct ScoreEditor: View {
                 })
             }
             .accessibilityLabel("Score bar \(number + 1)")
-            .accessibilityValue("\(notes.count) notes")
+            .accessibilityValue(notes.count == 1 ? "1 note" : "\(notes.count) notes")
             .accessibilityAction(named: "Go to bar") { seek(ticks.lowerBound) }
     }
 }
