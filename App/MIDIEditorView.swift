@@ -26,7 +26,7 @@ struct MIDIEditorView: View {
     @State private var wavName = ""
     private static let storageKey = "resona.midi.composition"
     private static let rulerHeight = 28.0
-    private static let arrangementRulerHeight = 30.0
+    private static let arrangementRulerHeight = 40.0
     @AppStorage("resona.trackHeight") private var laneHeight = TrackZoom.defaultHeight
     @AppStorage("resona.trackHeaderWidth") private var preferredHeaderWidth = Double(TrackHeaderLayout.standard)
     @State private var trackViewportHeight = 0.0
@@ -192,6 +192,18 @@ struct MIDIEditorView: View {
     @State private var isFocused = false
     @State private var beatWidth = 36.0
     @State private var rowHeight = 16.0
+    private enum RegionTool: String, CaseIterable {
+        case pointer = "Pointer", marquee = "Marquee", scissors = "Scissors", mute = "Mute"
+        var symbol: String {
+            switch self {
+            case .pointer: "cursorarrow"
+            case .marquee: "rectangle.dashed"
+            case .scissors: "scissors"
+            case .mute: "speaker.slash"
+            }
+        }
+    }
+    @State private var regionTool = RegionTool.pointer
     @State private var arrangementSnap = ArrangementSnap.smart
     @State private var quantization = QuantizeSettings()
     @State private var keyAnalysis: KeyAnalysis?
@@ -1767,7 +1779,7 @@ struct MIDIEditorView: View {
 
     private var trackAreaMinimum: CGFloat {
         let base: CGFloat = showsLivePiano && pianoDocked ? 100 : 130
-        return base + (showsTempo ? 78 : 0) + (showsChords ? 42 : 0) + (showsSignatures ? 34 : 0) + (showsMarkers ? 28 : 0)
+        return base + 36 + (showsTempo ? 78 : 0) + (showsChords ? 42 : 0) + (showsSignatures ? 34 : 0) + (showsMarkers ? 28 : 0)
     }
 
     private var trackArea: some View {
@@ -1776,6 +1788,8 @@ struct MIDIEditorView: View {
             let view = ArrangementViewport(bars: composition.bars, width: proxy.size.width - headerWidth,
                                            zoom: arrangementZoom, start: arrangementStart, meter: composition.meter)
             VStack(spacing: 0) {
+                arrangementControls(view, headerWidth: headerWidth)
+                Divider()
                 arrangementRuler(view, headerWidth: headerWidth)
                 if showsMarkers {
                     MIDIMarkerTrackView(song: composition, view: view, playhead: signatureCursor,
@@ -1835,7 +1849,13 @@ struct MIDIEditorView: View {
                     .onChange(of: composition.current.id) { _, id in rows.scrollTo(id) }
                     .onAppear { rows.scrollTo(composition.current.id) }
                 }
-                arrangementControls(view, headerWidth: headerWidth)
+                if view.zoom > 0 {
+                    ArrangementScrollBar(viewport: view) { start in
+                        followsPlayhead = false
+                        navigate(view.scrolled(to: start))
+                    }
+                    .padding(.leading, headerWidth).frame(height: 14).background(panel)
+                }
             }
             .environment(\.trackHeaderWidth, headerWidth)
             .overlay(alignment: .topLeading) {
@@ -1995,47 +2015,80 @@ struct MIDIEditorView: View {
     }
 
     private func arrangementControls(_ view: ArrangementViewport, headerWidth: CGFloat) -> some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 8) {
             HStack(spacing: 6) {
-                TrackZoomControl(height: $laneHeight, availableHeight: trackViewportHeight,
-                                 trackCount: composition.tracks.count + composition.stems.count)
-                Button {
-                    navigate(view.zoomed(to: 0, at: 0))
-                    laneHeight = TrackZoom.defaultHeight
-                } label: { Image(systemName: "arrow.left.and.right.square") }
-                .accessibilityLabel("Fit project")
-                .help("Show all bars and reset track height")
-            }
-            .padding(.horizontal, 10)
-            .frame(width: headerWidth)
-            Picker("Snap", selection: $arrangementSnap) {
-                ForEach(ArrangementSnap.allCases, id: \.self) { mode in
-                    Text(mode.rawValue).tag(mode)
+                Menu("Edit") {
+                    Button("Select All Regions on Track") { selectTrackRegions(composition.active) }
+                    joinCommand
+                    muteCommand
+                    if selectedTime != nil {
+                        Divider()
+                        timeActions(composition.active, includeSharedCommands: false)
+                    }
+                    Divider()
+                    Button("Delete Selection", action: deleteSelected).disabled(!canDeleteSelection)
                 }
+                Divider().frame(height: 14)
+                Menu("Functions") {
+                    Menu("Track") { trackCommands(composition.active) }
+                    Menu("Markers") { markerCommands(view) }
+                    Button("Tempo Operations…", action: openTempoOperations)
+                    Button("Toggle Region Loops") { toggleSelectedLoops() }.disabled(!regionSelected)
+                }
+                Divider().frame(height: 14)
+                Menu("View") {
+                    Toggle("Marker Track", isOn: $showsMarkers)
+                    Toggle("Signature Track", isOn: $showsSignatures)
+                    Toggle("Tempo Track", isOn: $showsTempo)
+                    Toggle("Chord Track", isOn: $showsChords)
+                    Divider()
+                    Button("Zoom to Selection") { zoomSelection(view) }
+                    Button("Reset Track Header Width") { preferredHeaderWidth = TrackHeaderLayout.standard }
+                    Button("Show Piano Roll") { stepEditor = false; showsMixer = false }
+                    Button("Show Step Sequencer") { stepEditor = true; showsMixer = false }
+                }
+            }
+            .menuStyle(.borderlessButton).fixedSize()
+            .padding(.horizontal, 7).frame(height: 24)
+            .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 6))
+            Spacer(minLength: 0)
+            Menu {
+                Picker("MIDI Region Tool", selection: $regionTool) {
+                    ForEach(RegionTool.allCases, id: \.self) { tool in
+                        Label(tool.rawValue, systemImage: tool.symbol).tag(tool)
+                    }
+                }.pickerStyle(.inline)
+            } label: { Image(systemName: regionTool.symbol) }
+            .fixedSize().accessibilityLabel("MIDI Region Tool").accessibilityValue(regionTool.rawValue)
+            .help("MIDI regions · " + regionTool.rawValue)
+            Picker("Snap", selection: $arrangementSnap) {
+                ForEach(ArrangementSnap.allCases, id: \.self) { mode in Text(mode.rawValue).tag(mode) }
             }
             .accessibilityLabel("Region Snap")
             .help("Smart follows zoom · Division uses the piano roll grid")
             .frame(width: 118)
-            .padding(.trailing, 8)
-            ArrangementScrollBar(viewport: view) { start in
-                followsPlayhead = false
-                navigate(view.scrolled(to: start))
-            }
+            Divider().frame(height: 18)
+            Button {
+                navigate(view.zoomed(to: 0, at: 0))
+                laneHeight = TrackZoom.defaultHeight
+            } label: { Image(systemName: "arrow.left.and.right.square") }
+            .accessibilityLabel("Fit project")
+            .help("Show all bars and reset track height")
+            TrackZoomControl(height: $laneHeight, availableHeight: trackViewportHeight,
+                             trackCount: composition.tracks.count + composition.stems.count)
+                .frame(width: view.width + headerWidth < 900 ? 110 : 134)
             HStack(spacing: 5) {
                 Image(systemName: "arrow.left.and.right")
-                Slider(value: Binding(get: { view.zoom }, set: { value in
-                    zoomTracks(view, to: value)
-                }), in: 0...1)
-                .accessibilityLabel("Arrangement zoom")
-                .help("Horizontal zoom · Pinch or Option-scroll over the tracks")
+                Slider(value: Binding(get: { view.zoom }, set: { zoomTracks(view, to: $0) }), in: 0...1)
+                    .accessibilityLabel("Arrangement zoom")
+                    .help("Horizontal zoom · Pinch or Option-scroll over the tracks")
             }
-            .padding(.horizontal, 10)
-            .frame(width: 150)
+            .frame(width: view.width + headerWidth < 900 ? 88 : 120)
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 10)
         .controlSize(.small)
-        .font(.caption)
-        .frame(height: 24)
+        .font(.system(size: 12))
+        .frame(height: 38)
         .background(panel)
     }
 
@@ -2429,7 +2482,7 @@ struct MIDIEditorView: View {
                         selectRegions(selectedRegions.symmetricDifference([key]), track: track)
                         return
                     }
-                    if editorTool == .mute && !flags.contains(.option) {
+                    if regionTool == .mute && !flags.contains(.option) {
                         togglingRegion = true
                         if !selectedRegions.contains(key) { focusRegion(region.id, track: track) }
                         muteSelection(!selectionMuted)
@@ -2508,13 +2561,39 @@ struct MIDIEditorView: View {
         let active = composition.active == track && focusedRegion?.id == region.id
         let width = view.tickWidth(region.durationTicks)
         return ZStack(alignment: .trailing) {
-            Color.clear
-                .contentShape(Rectangle())
-                .gesture(regionDrag(region, track: track, view: view))
-                .accessibilityLabel("Region at \(beatPosition(region.startTick)), \(beatLength(region.durationTicks, from: region.startTick))")
-                .accessibilityValue(region.isMuted ? "Muted" : "Unmuted")
-                .help(editorTool == .mute ? "Click to mute or unmute this region" : "Shift-click to toggle · Drag to move · Option-drag to copy")
-            if active && selectedRegions.count <= 1 {
+            Group {
+                switch regionTool {
+                case .marquee:
+                    Color.clear.contentShape(Rectangle())
+                        .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
+                            if composition.active != track || focusedRegionID != region.id || regionSelected || !selectedNotes.isEmpty {
+                                activate(track)
+                                focusedRegionID = region.id
+                            }
+                            selectedTime = RegionRangeSelection.ticks(from: drag.startLocation.x, to: drag.location.x,
+                                                                      region: region, view: view, snap: arrangementSnap,
+                                                                      division: snapTicks)
+                        })
+                        .help("Drag inside this region to select a range · Right-click to split or export")
+                case .scissors:
+                    Color.clear.contentShape(Rectangle())
+                        .onTapGesture { point in
+                            let x = view.xForTick(region.startTick) + point.x
+                            let tick = view.snappedTick(at: x, snap: arrangementSnap, division: snapTicks)
+                            guard tick > region.startTick, tick < region.endTick,
+                                  let id = composition.tracks[track].splitRegion(atTick: tick) else { return }
+                            focusRegion(id, track: track)
+                        }
+                        .help("Click inside the MIDI region to split at the snap position")
+                case .pointer, .mute:
+                    Color.clear.contentShape(Rectangle())
+                        .gesture(regionDrag(region, track: track, view: view))
+                        .help(regionTool == .mute ? "Click to mute or unmute this region" : "Shift-click to toggle · Drag to move · Option-drag to copy")
+                }
+            }
+            .accessibilityLabel("Region at \(beatPosition(region.startTick)), \(beatLength(region.durationTicks, from: region.startTick))")
+            .accessibilityValue(region.isMuted ? "Muted" : "Unmuted")
+            if active && selectedRegions.count <= 1 && regionTool == .pointer {
                 HStack(spacing: 0) {
                     if region.loopPeriod == nil {
                         regionEdge(region, view: view, leading: true)
@@ -2528,7 +2607,13 @@ struct MIDIEditorView: View {
             }
         }
         .frame(width: width, height: laneHeight - 16)
-        .contextMenu { regionActions(region, track: track) }
+        .contextMenu {
+            if composition.active == track, let ticks = selectedTime, region.ticks.overlaps(ticks) {
+                timeActions(track)
+                Divider()
+            }
+            regionActions(region, track: track)
+        }
         .offset(x: view.xForTick(region.startTick), y: 8)
     }
 
@@ -2716,7 +2801,7 @@ struct MIDIEditorView: View {
                                      view: ArrangementViewport, ruler: Bool) {
         let interval = view.labelInterval
         let splitRuler = ruler && !showsSignatures && !composition.keyChanges.isEmpty
-        let labelY = splitRuler ? 8.0 : size.height / 2
+        let labelY = splitRuler ? 8.0 : 11.0
         var nextLabel = -Double.infinity
         for bar in view.visible {
             let ticks = view.meter.range(ofBar: bar)
