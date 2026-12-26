@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct MIDIMarkerTrackView: View {
+    @Environment(\.trackHeaderWidth) private var headerWidth
     let song: MIDIComposition
     let view: ArrangementViewport
     let playhead: Int
@@ -137,7 +138,7 @@ struct MIDIMarkerTrackView: View {
             Button { add(at: cursor) } label: { Image(systemName: "plus") }
                 .accessibilityLabel("Add Marker at Playhead").help("Add a marker at the playhead")
         }
-        .controlSize(.small).padding(.horizontal, 10).frame(width: 185, height: 28)
+        .controlSize(.small).padding(.horizontal, 10).frame(width: headerWidth, height: 28)
         .background(Color(white: 0.18))
     }
 

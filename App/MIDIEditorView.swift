@@ -28,6 +28,7 @@ struct MIDIEditorView: View {
     private static let rulerHeight = 28.0
     private static let arrangementRulerHeight = 30.0
     @AppStorage("resona.trackHeight") private var laneHeight = TrackZoom.defaultHeight
+    @AppStorage("resona.trackHeaderWidth") private var preferredHeaderWidth = Double(TrackHeaderLayout.standard)
     @State private var trackViewportHeight = 0.0
     @State private var arrangementZoom = 0.0
     @State private var pendingCommand: String?
@@ -1770,10 +1771,11 @@ struct MIDIEditorView: View {
 
     private var trackArea: some View {
         GeometryReader { proxy in
-            let view = ArrangementViewport(bars: composition.bars, width: proxy.size.width - 185,
+            let headerWidth = TrackHeaderLayout.width(preferred: preferredHeaderWidth, available: proxy.size.width)
+            let view = ArrangementViewport(bars: composition.bars, width: proxy.size.width - headerWidth,
                                            zoom: arrangementZoom, start: arrangementStart, meter: composition.meter)
             VStack(spacing: 0) {
-                arrangementRuler(view)
+                arrangementRuler(view, headerWidth: headerWidth)
                 if showsMarkers {
                     MIDIMarkerTrackView(song: composition, view: view, playhead: signatureCursor,
                                         selected: selectedMarker, snap: arrangementSnap, division: snapTicks,
@@ -1804,7 +1806,7 @@ struct MIDIEditorView: View {
                     ScrollView(.vertical) {
                         LazyVStack(spacing: 0) {
                             ForEach(composition.tracks.indices, id: \.self) { index in
-                                trackRow(index, view: view).id(composition.tracks[index].id)
+                                trackRow(index, view: view, headerWidth: headerWidth).id(composition.tracks[index].id)
                             }
                             ForEach(composition.stems) { stem in
                                 audioRow(stem, view: view).id(stem.id)
@@ -1815,13 +1817,13 @@ struct MIDIEditorView: View {
                         Canvas { context, size in
                             drawArrangementGrid(in: &context, size: size, view: view, ruler: false)
                         }
-                        .padding(.leading, 185)
+                        .padding(.leading, headerWidth)
                     }
                     .overlay {
                         Canvas { context, size in
                             drawPlayhead(in: &context, x: view.xForTick(transport.tick(bpm: composition.bpm)), height: size.height, ruler: 0)
                         }
-                        .padding(.leading, 185)
+                        .padding(.leading, headerWidth)
                         .allowsHitTesting(false)
                     }
                     .onGeometryChange(for: Double.self) { Double($0.size.height) } action: { trackViewportHeight = $0 }
@@ -1832,7 +1834,12 @@ struct MIDIEditorView: View {
                     .onChange(of: composition.current.id) { _, id in rows.scrollTo(id) }
                     .onAppear { rows.scrollTo(composition.current.id) }
                 }
-                arrangementControls(view)
+                arrangementControls(view, headerWidth: headerWidth)
+            }
+            .environment(\.trackHeaderWidth, headerWidth)
+            .overlay(alignment: .topLeading) {
+                TrackWidthHandle(width: headerWidth, available: proxy.size.width, preferred: $preferredHeaderWidth)
+                    .offset(x: headerWidth - 6)
             }
             .onChange(of: playheadBar) { _, bar in
                 if followsPlayhead && placement == nil && resizingRegionFrom == nil && marquee == nil {
@@ -1842,8 +1849,8 @@ struct MIDIEditorView: View {
             }
             .background(MIDIKeyInput { event in arrangementShortcut(event, view: view) })
             .background(ArrangementInput { event, x in
-                guard x >= 185, placement == nil, resizingRegionFrom == nil else { return false }
-                let pointer = x - 185
+                guard x >= headerWidth, placement == nil, resizingRegionFrom == nil else { return false }
+                let pointer = x - headerWidth
                 let head = view.xForTick(transport.tick(bpm: composition.bpm))
                 let anchor = abs(pointer - head) < 14 ? head : pointer
                 if event.type == .magnify {
@@ -1964,7 +1971,8 @@ struct MIDIEditorView: View {
                 }
             })
         let number = composition.tracks.count + (composition.stems.firstIndex { $0.id == stem.id } ?? 0) + 1
-        return AudioStemRow(stem: binding, number: number, tempoMap: composition.tempoMap, view: view, height: laneHeight,
+        return AudioStemRow(stem: binding, number: number, peak: { TrackFader.peak(for: stem.id, transport: transport) },
+                            tempoMap: composition.tempoMap, view: view, height: laneHeight,
                             snap: arrangementSnap, division: snapTicks,
                             editing: { started in
                                 editingStem = started
@@ -1985,7 +1993,7 @@ struct MIDIEditorView: View {
                             })
     }
 
-    private func arrangementControls(_ view: ArrangementViewport) -> some View {
+    private func arrangementControls(_ view: ArrangementViewport, headerWidth: CGFloat) -> some View {
         HStack(spacing: 0) {
             HStack(spacing: 6) {
                 TrackZoomControl(height: $laneHeight, availableHeight: trackViewportHeight,
@@ -1998,7 +2006,7 @@ struct MIDIEditorView: View {
                 .help("Show all bars and reset track height")
             }
             .padding(.horizontal, 10)
-            .frame(width: 185)
+            .frame(width: headerWidth)
             Picker("Snap", selection: $arrangementSnap) {
                 ForEach(ArrangementSnap.allCases, id: \.self) { mode in
                     Text(mode.rawValue).tag(mode)
@@ -2030,7 +2038,7 @@ struct MIDIEditorView: View {
         .background(panel)
     }
 
-    private func arrangementRuler(_ view: ArrangementViewport) -> some View {
+    private func arrangementRuler(_ view: ArrangementViewport, headerWidth: CGFloat) -> some View {
         HStack(spacing: 0) {
             HStack(spacing: 3) {
                 Button {
@@ -2083,7 +2091,7 @@ struct MIDIEditorView: View {
             .controlSize(.small)
             .buttonStyle(TrackHeaderButtonStyle())
             .padding(.horizontal, 6)
-            .frame(width: 185)
+            .frame(width: headerWidth)
             Canvas { context, size in
                 drawArrangementGrid(in: &context, size: size, view: view, ruler: true)
                 drawArrangementOverlay(in: &context, size: size, view: view, active: true, ruler: true)
@@ -2239,7 +2247,58 @@ struct MIDIEditorView: View {
         .controlSize(header && laneHeight < 60 ? .mini : .small)
     }
 
-    private func trackRow(_ index: Int, view: ArrangementViewport) -> some View {
+    private func instrumentHeader(_ index: Int, part: MIDITrack, binding: Binding<MIDITrack>, width: CGFloat) -> some View {
+        let compact = laneHeight < 60
+        let tint = part.trackColor?.color ?? (part.drums ? Color.orange : Color.mint)
+        return HStack(spacing: 7) {
+            Button("\(index + 1)") { selectTrackRegions(index) }
+                .buttonStyle(.plain).font(.caption.monospacedDigit())
+                .frame(minWidth: 18, maxHeight: .infinity)
+                .overlay(alignment: .trailing) { Divider() }
+                .help("Select all regions on this track")
+            if width >= 230 {
+                Button { activate(index); showsLibrary = true } label: {
+                    Image(systemName: part.drums ? "square.grid.3x3.fill" : "pianokeys")
+                        .font(.system(size: width >= 280 ? 22 : 17)).foregroundStyle(tint)
+                        .frame(width: width >= 280 ? 36 : 26, height: 30)
+                }.buttonStyle(.plain).accessibilityLabel("Browse instruments for " + part.title)
+            }
+            VStack(alignment: .leading, spacing: compact ? 0 : 4) {
+                HStack(spacing: 4) {
+                    if let pattern = part.accompaniment {
+                        Image(systemName: "link").foregroundStyle(.purple)
+                            .accessibilityLabel("Following chords · " + pattern.rawValue)
+                            .help("Follows the chord track · Editing notes or regions unlinks this track")
+                    }
+                    instrumentMenu(index, header: true)
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden)
+                        .font(.system(size: compact ? 11 : 13, weight: .medium))
+                    Spacer(minLength: 0)
+                }
+                HStack(spacing: 3) {
+                    Toggle("M", isOn: binding.muted).toggleStyle(TrackSwitchStyle(tint: .blue)).help("Mute Track (M)")
+                    Toggle("S", isOn: binding.solo).toggleStyle(TrackSwitchStyle(tint: .yellow)).help("Solo")
+                    TrackFader(volume: binding.volume,
+                               peak: TrackFader.peak(for: part.id, transport: transport, piano: piano, preview: preview.player),
+                               editing: editMixer)
+                    if !compact {
+                        TrackPanKnob(pan: binding.pan, editing: editMixer)
+                    }
+                }
+                if laneHeight >= 96 {
+                    Text(part.instrument).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                if laneHeight >= 120, let notes = part.trackNotes {
+                    Text(notes).lineLimit(1).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .controlSize(compact ? .mini : .small)
+        .padding(.trailing, 9)
+        .overlay(alignment: .bottom) { Divider() }
+    }
+
+    private func trackRow(_ index: Int, view: ArrangementViewport, headerWidth: CGFloat) -> some View {
         let part = composition.tracks[index]
         let binding = Binding<MIDITrack>(
             get: { composition.tracks.first { $0.id == part.id } ?? part },
@@ -2250,44 +2309,8 @@ struct MIDIEditorView: View {
             })
         let active = index == composition.active
         return HStack(spacing: 0) {
-            VStack(spacing: 0) {
-                VStack(spacing: laneHeight < 60 ? 0 : 5) {
-                    HStack {
-                        Button("\(index + 1)") { selectTrackRegions(index) }.buttonStyle(.plain)
-                            .foregroundStyle(part.trackColor?.color ?? Color.primary)
-                        if let pattern = part.accompaniment {
-                            Image(systemName: "link").foregroundStyle(.purple)
-                                .accessibilityLabel("Following chords · " + pattern.rawValue)
-                                .help("Follows the chord track · Editing notes or regions unlinks this track")
-                        }
-                        instrumentMenu(index, header: true)
-                    }
-                    HStack(spacing: 5) {
-                        Toggle("M", isOn: binding.muted).tint(.blue).help("Mute Track (M)")
-                        Toggle("S", isOn: binding.solo).tint(.yellow).help("Solo")
-                        Slider(value: binding.volume, in: 0...1, onEditingChanged: workspace.editing)
-                            .tint(accent).accessibilityLabel("Volume")
-                    }
-                    .toggleStyle(.button)
-                    if laneHeight >= 96 {
-                        HStack {
-                            Image(systemName: part.drums ? "square.grid.3x3.fill" : "pianokeys")
-                                .foregroundStyle(part.trackColor?.color ?? .mint)
-                            Text(part.instrument).lineLimit(1).font(.caption)
-                            Spacer()
-                            TrackPanKnob(pan: binding.pan, editing: workspace.editing)
-                        }
-                    }
-                    if laneHeight >= 120 {
-                        Text(part.trackNotes ?? part.instrument).lineLimit(1)
-                            .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-                .frame(height: laneHeight)
-            }
-            .controlSize(laneHeight < 60 ? .mini : .small)
-            .padding(.horizontal, 10)
-            .frame(width: 184)
+            instrumentHeader(index, part: part, binding: binding, width: headerWidth)
+                .frame(width: headerWidth - 1, height: laneHeight)
             .background(active ? Color(white: 0.245) : panel)
             .contentShape(Rectangle())
             .onTapGesture { selectTrackRegions(index) }

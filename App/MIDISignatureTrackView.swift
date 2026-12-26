@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct MIDISignatureTrackView: View {
+    @Environment(\.trackHeaderWidth) private var headerWidth
     let song: MIDIComposition
     let view: ArrangementViewport
     let playhead: Int
@@ -77,7 +78,7 @@ struct MIDISignatureTrackView: View {
                     .help("Set the time signature at the start of this bar")
             }
             .lineLimit(1).minimumScaleFactor(0.8)
-            .controlSize(.small).padding(.horizontal, 10).frame(width: 185, height: 34)
+            .controlSize(.small).padding(.horizontal, 10).frame(width: headerWidth, height: 34)
             .background(Color(white: 0.18))
             ZStack(alignment: .topLeading) {
                 Canvas { context, size in drawGrid(in: &context, size: size) }

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct TempoTrackView: View {
+    @Environment(\.trackHeaderWidth) private var headerWidth
     @Binding var song: MIDIComposition
     let view: ArrangementViewport
     let snap: ArrangementSnap
@@ -237,7 +238,7 @@ struct TempoTrackView: View {
                 }
                 .monospacedDigit().foregroundStyle(.secondary).frame(width: 25).padding(.vertical, 4)
             }
-            .controlSize(.small).padding(.horizontal, 10).frame(width: 185, height: height)
+            .controlSize(.small).padding(.horizontal, 10).frame(width: headerWidth, height: height)
             .background(Color(white: 0.18))
             lane(chart)
         }

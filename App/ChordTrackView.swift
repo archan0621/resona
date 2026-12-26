@@ -9,6 +9,7 @@ private struct ChordDraft: Identifiable {
 }
 
 struct ChordTrackView: View {
+    @Environment(\.trackHeaderWidth) private var headerWidth
     @Binding var song: MIDIComposition
     let view: ArrangementViewport
     let snap: ArrangementSnap
@@ -51,7 +52,7 @@ struct ChordTrackView: View {
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 .accessibilityLabel("Chord Track Options")
             }
-            .controlSize(.small).padding(.horizontal, 10).frame(width: 185, height: 34)
+            .controlSize(.small).padding(.horizontal, 10).frame(width: headerWidth, height: 34)
             .background(Color(white: 0.18))
             ZStack(alignment: .leading) {
                 Canvas { context, size in
