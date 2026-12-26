@@ -102,7 +102,6 @@ final class MixerLevels {
         engine.detach(bus.input)
         engine.detach(bus.unit)
         engine.detach(bus.ambience.delay)
-        engine.detach(bus.ambience.reverb)
         bus.insert.detach()
     }
 

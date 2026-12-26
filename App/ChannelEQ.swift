@@ -96,15 +96,15 @@ final class EqualizerBus {
     private var applied: ChannelEQ?
 
     init(engine: AVAudioEngine, output: AVAudioMixerNode, format: AVAudioFormat?) {
-        insert = HostedInsert(engine: engine, output: output, format: format)
+        // A second unconnected mixer leaves newly added live sources pending.
+        insert = HostedInsert(engine: engine, output: output, format: format, input: ambience.reverb)
         engine.attach(input)
         engine.attach(unit)
         engine.attach(ambience.delay)
-        engine.attach(ambience.reverb)
-        engine.connect(input, to: unit, format: format)
-        engine.connect(unit, to: ambience.delay, format: format)
+        // Build from the running mixer's sink so every new node has a path to output.
         engine.connect(ambience.delay, to: ambience.reverb, format: format)
-        engine.connect(ambience.reverb, to: insert.input, format: format)
+        engine.connect(unit, to: ambience.delay, format: format)
+        engine.connect(input, to: unit, format: format)
         unit.bypass = true
     }
 

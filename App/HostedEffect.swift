@@ -108,14 +108,15 @@ struct HostedEffect: Codable, Equatable, Sendable {
 }
 
 final class HostedInsert {
-    let input = AVAudioMixerNode()
+    let input: AVAudioNode
     private let output: AVAudioMixerNode
     private let format: AVAudioFormat?
     private var effect: AVAudioUnitEffect?
     private var current: HostedEffect?
     private(set) var issue: Error?
 
-    init(engine: AVAudioEngine, output: AVAudioMixerNode, format: AVAudioFormat?) {
+    init(engine: AVAudioEngine, output: AVAudioMixerNode, format: AVAudioFormat?, input: AVAudioNode = AVAudioMixerNode()) {
+        self.input = input
         self.output = output
         self.format = format
         engine.attach(input)
