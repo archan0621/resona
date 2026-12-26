@@ -3,11 +3,37 @@ import SwiftUI
 enum StepVoice {
     private static let kit = [36, 38, 37, 39, 42, 46, 44, 41, 45, 48, 49, 51]
 
-    static func pitches(track: MIDITrack, range: Range<Int>) -> [Int] {
-        // A step belongs to the page containing its attack, even when muted.
+    // Visit visible attacks once for both the pitch list and the grid. Repeats
+    // retain their source note here because the grid only needs the attack tick.
+    static func pitches(track: MIDITrack, range: Range<Int>,
+                        attack: (MIDINote, Int) -> Void = { _, _ in }) -> [Int] {
+        let loops = track.loopedRegions.filter { $0.ticks.overlaps(range) }
         var used = Set<Int>()
-        for note in track.expandedNotes where range.contains(note.startTick) && (0...127).contains(note.pitch) {
-            used.insert(note.pitch)
+        for note in track.notes where note.startTick < range.upperBound && (0...127).contains(note.pitch) {
+            let onset = note.startTick
+            if range.contains(onset) {
+                used.insert(note.pitch)
+                attack(note, onset)
+            }
+            // Notes can be unsorted. Regions are ordered and disjoint.
+            var low = 0
+            var high = loops.count
+            while low < high {
+                let mid = (low + high) / 2
+                if loops[mid].endTick <= onset { low = mid + 1 } else { high = mid }
+            }
+            guard low < loops.count else { continue }
+            let loop = loops[low]
+            guard (loop.startTick..<loop.sourceEnd).contains(onset) else { continue }
+            let period = loop.sourceLength
+            let first = max(1, (range.lowerBound - onset + period - 1) / period)
+            let end = min(range.upperBound, loop.endTick)
+            var tick = onset + first * period
+            while tick < end {
+                used.insert(note.pitch)
+                attack(note, tick)
+                tick += period
+            }
         }
         if track.drums {
             return kit + used.subtracting(kit).sorted()

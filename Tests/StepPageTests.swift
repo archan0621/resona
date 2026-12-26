@@ -63,4 +63,46 @@ final class StepPageTests: XCTestCase {
         StepRowEdit.rotateLeft.apply(to: &song, page: page, pitch: 36)
         XCTAssertEqual(song.notes.map(\.startTick), [7560, 7680])
     }
+
+    func testSnapshotIsReusedUntilGridInputsChange() {
+        let cache = StepPageCache()
+        var track = MIDITrack(notes: [.init(pitch: 80, startTick: 120, durationTicks: 30)])
+        let page = StepPage(tick: 0, division: 120, endTick: 7680)
+        let initial = cache.snapshot(page: page, track: track)
+        track.volume = 0.6
+        let later = StepPage(tick: 1919, division: 120, endTick: 7680)
+        XCTAssertTrue(initial === cache.snapshot(page: later, track: track))
+        track.notes[0].velocity = 54
+        let updated = cache.snapshot(page: page, track: track)
+        XCTAssertEqual(updated.rows[80]?.velocities[1], 54)
+        XCTAssertFalse(initial === updated)
+        track.drums = true
+        XCTAssertEqual(cache.snapshot(page: page, track: track).pitches.first, 36)
+        let next = StepPage(tick: 1920, division: 120, endTick: 7680)
+        XCTAssertTrue(cache.snapshot(page: next, track: track).rows.isEmpty)
+        var loop = MIDIRegion(startTick: 0, durationTicks: 7680)
+        loop.loopPeriod = 480
+        track.regionLayout = [loop]
+        let repeated = cache.snapshot(page: next, track: track)
+        XCTAssertEqual(repeated.rows[80]?.hits, 4)
+        XCTAssertEqual(repeated.rows[80]?.velocities[13], 54)
+        track.id = UUID()
+        XCTAssertFalse(repeated === cache.snapshot(page: next, track: track))
+    }
+
+    func testFollowScrollsOnlyWhenStepLeavesViewport() {
+        let page = StepPage(tick: 0, division: 120, endTick: 7680, length: 64)
+        func destination(_ index: Int?, width: CGFloat = 384, offset: CGFloat = 0) -> Int? {
+            StepFollow(page: page, index: index, width: width).target(offset: offset)
+        }
+        XCTAssertNil(destination(nil))
+        XCTAssertNil(destination(15))
+        XCTAssertEqual(destination(16), 16)
+        XCTAssertNil(destination(31, offset: 384))
+        XCTAssertEqual(destination(0, offset: 384), 0)
+        XCTAssertEqual(destination(63, offset: 384), 48)
+        XCTAssertNil(destination(63, width: 1536))
+        XCTAssertEqual(destination(10, width: 240), 10)
+        XCTAssertNil(destination(10, width: 240, offset: 240))
+    }
 }

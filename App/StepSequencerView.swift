@@ -21,25 +21,79 @@ struct StepPage: Equatable {
     struct Row {
         var velocities: [Int?]
         var muted = true
-        var hits: Int { velocities.compactMap { $0 }.count }
+        var hits = 0
+    }
+
+    func include(_ note: MIDINote, at tick: Int, in rows: inout [Int: Row]) {
+        guard let column = column(at: tick) else { return }
+        if rows[note.pitch] == nil {
+            rows[note.pitch] = Row(velocities: Array(repeating: nil, count: count))
+        }
+        let previous = rows[note.pitch]?.velocities[column]
+        if previous == nil { rows[note.pitch]?.hits += 1 }
+        rows[note.pitch]?.velocities[column] = max(note.velocity, previous ?? 0)
+        if !note.isMuted { rows[note.pitch]?.muted = false }
     }
 
     func rows(_ notes: [MIDINote]) -> [Int: Row] {
         var rows = [Int: Row]()
-        for note in notes {
-            guard let column = column(at: note.startTick) else { continue }
-            if rows[note.pitch] == nil {
-                rows[note.pitch] = Row(velocities: Array(repeating: nil, count: count))
-            }
-            let value = max(note.velocity, rows[note.pitch]?.velocities[column] ?? 0)
-            rows[note.pitch]?.velocities[column] = value
-            if !note.isMuted { rows[note.pitch]?.muted = false }
-        }
+        for note in notes { include(note, at: note.startTick, in: &rows) }
         return rows
     }
 
     func cells(_ notes: [MIDINote]) -> [Int: [Int?]] {
         rows(notes).mapValues(\.velocities)
+    }
+}
+
+// One entry per editor. Unchanged arrays share storage across playhead updates.
+final class StepPageCache {
+    private struct Key: Equatable {
+        let page: StepPage
+        let trackID: UUID
+        let drums: Bool
+        let notes: [MIDINote]
+        let regions: [MIDIRegion]?
+    }
+
+    final class Snapshot {
+        let pitches: [Int]
+        let rows: [Int: StepPage.Row]
+
+        init(page: StepPage, track: MIDITrack) {
+            var result = [Int: StepPage.Row]()
+            pitches = StepVoice.pitches(track: track, range: page.start..<page.end) { note, tick in
+                page.include(note, at: tick, in: &result)
+            }
+            rows = result
+        }
+    }
+
+    private var entry: (key: Key, value: Snapshot)?
+
+    func snapshot(page: StepPage, track: MIDITrack) -> Snapshot {
+        let key = Key(page: page, trackID: track.id, drums: track.drums, notes: track.notes, regions: track.regionLayout)
+        if let entry, entry.key == key { return entry.value }
+        let result = Snapshot(page: page, track: track)
+        entry = (key, result)
+        return result
+    }
+}
+
+struct StepFollow: Equatable {
+    static let cellWidth: CGFloat = 24
+    let page: StepPage
+    let index: Int?
+    let width: CGFloat
+
+    func target(offset: CGFloat) -> Int? {
+        guard let index, (0..<page.count).contains(index), width > 0,
+              CGFloat(page.count) * Self.cellWidth > width else { return nil }
+        let left = CGFloat(index) * Self.cellWidth
+        if left >= offset - 0.5 && left + Self.cellWidth <= offset + width + 0.5 { return nil }
+        // Leave room for subsequent hits rather than following one column at a time.
+        let group = min(16, max(1, Int(width / Self.cellWidth)))
+        return index / group * group
     }
 }
 
@@ -49,6 +103,8 @@ struct StepSequencerView: View {
     let playing: Bool
     let audition: (Int) -> Void
     let editing: (Bool) -> Void
+    @State private var cache = StepPageCache()
+    @State private var offset: CGFloat = 0
     @State private var cursor: Int?
     @State private var division = 120
     @State private var pageLength = 16
@@ -60,8 +116,9 @@ struct StepSequencerView: View {
     var body: some View {
         let page = editingPage ?? StepPage(tick: cursor ?? tick, division: division, endTick: song.endTick, length: pageLength)
         let track = song.current
-        let rows = page.rows(track.expandedNotes)
-        let primary = StepVoice.pitches(track: track, range: page.start..<page.end)
+        let snapshot = cache.snapshot(page: page, track: track)
+        let rows = snapshot.rows
+        let primary = snapshot.pitches
         let pitches = frozenPitches ?? (primary + extra.subtracting(primary).sorted())
         let current = (page.start..<page.end).contains(tick) ? (tick - page.start) / page.division : nil
         VStack(spacing: 0) {
@@ -124,43 +181,50 @@ struct StepSequencerView: View {
     }
 
     private func grid(page: StepPage, pitches: [Int], rows: [Int: StepPage.Row], current: Int?, drums: Bool) -> some View {
-        ScrollViewReader { reader in
-            ScrollView(.horizontal) {
-                VStack(spacing: 2) {
-                    HStack(spacing: 0) {
-                        ForEach(0..<page.count, id: \.self) { index in
-                            Text("\(index + 1)")
-                                .font(.system(size: 10, weight: index % 4 == 0 ? .bold : .regular, design: .monospaced))
-                                .foregroundStyle(current == index ? Color.cyan : .white.opacity(index % 4 == 0 ? 0.9 : 0.5))
-                                .frame(maxWidth: .infinity).id("step-\(index)")
-                        }
-                    }.frame(height: 18)
-                    ForEach(pitches, id: \.self) { pitch in
-                        StepCellRow(velocities: rows[pitch]?.velocities ?? Array(repeating: nil, count: page.count),
-                                    activeStep: current, color: StepVoice.color(pitch: pitch, drums: drums),
-                                    velocityMode: velocity, pitchName: StepVoice.name(pitch: pitch, drums: drums),
-                                    change: { index, value in
-                            let onset = page.start + index * page.division
-                            StepGrid.apply(to: &song, pitch: pitch, tick: onset,
-                                           length: min(page.division, page.end - onset), velocity: value)
-                            if !playing && !velocity && value != nil { audition(pitch) }
-                        }, editing: { began in
-                            editingPage = began ? page : nil
-                            frozenPitches = began ? pitches : nil
-                            editing(began)
-                        })
-                        .opacity(rows[pitch]?.muted == true ? 0.56 : 1)
-                    }
+        GeometryReader { proxy in
+            let follow = StepFollow(page: page, index: cursor == nil ? current : 0, width: proxy.size.width)
+            ScrollViewReader { reader in
+                ScrollView(.horizontal) {
+                    gridContent(page: page, pitches: pitches, rows: rows, current: current, drums: drums)
+                        .frame(width: max(proxy.size.width, CGFloat(page.count) * StepFollow.cellWidth))
+                        .onGeometryChange(for: CGFloat.self) { geometry in
+                            -geometry.frame(in: .named("stepGrid")).minX
+                        } action: { offset = $0 }
                 }
-                .containerRelativeFrame(.horizontal) { width, _ in max(width, CGFloat(page.count) * 24) }
+                .coordinateSpace(name: "stepGrid")
+                .onChange(of: follow, initial: true) {
+                    guard editingPage == nil, let target = follow.target(offset: offset) else { return }
+                    reader.scrollTo("step-\(target)", anchor: .leading)
+                }
             }
-            .onChange(of: page, initial: true) {
-                guard editingPage == nil else { return }
-                let index = cursor == nil ? current ?? 0 : 0
-                reader.scrollTo("step-\(index)")
-            }
-            .onChange(of: current) {
-                if cursor == nil, playing, editingPage == nil, let current { reader.scrollTo("step-\(current)") }
+        }
+    }
+
+    private func gridContent(page: StepPage, pitches: [Int], rows: [Int: StepPage.Row], current: Int?, drums: Bool) -> some View {
+        VStack(spacing: 2) {
+            HStack(spacing: 0) {
+                ForEach(0..<page.count, id: \.self) { index in
+                    Text("\(index + 1)")
+                        .font(.system(size: 10, weight: index % 4 == 0 ? .bold : .regular, design: .monospaced))
+                        .foregroundStyle(current == index ? Color.cyan : .white.opacity(index % 4 == 0 ? 0.9 : 0.5))
+                        .frame(maxWidth: .infinity).id("step-\(index)")
+                }
+            }.frame(height: 18)
+            ForEach(pitches, id: \.self) { pitch in
+                StepCellRow(velocities: rows[pitch]?.velocities ?? Array(repeating: nil, count: page.count),
+                            activeStep: current, color: StepVoice.color(pitch: pitch, drums: drums),
+                            velocityMode: velocity, pitchName: StepVoice.name(pitch: pitch, drums: drums),
+                            change: { index, value in
+                    let onset = page.start + index * page.division
+                    StepGrid.apply(to: &song, pitch: pitch, tick: onset,
+                                   length: min(page.division, page.end - onset), velocity: value)
+                    if !playing && !velocity && value != nil { audition(pitch) }
+                }, editing: { began in
+                    editingPage = began ? page : nil
+                    frozenPitches = began ? pitches : nil
+                    editing(began)
+                })
+                .opacity(rows[pitch]?.muted == true ? 0.56 : 1)
             }
         }
     }

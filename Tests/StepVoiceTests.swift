@@ -57,4 +57,38 @@ final class StepVoiceTests: XCTestCase {
             XCTAssertNotNil(NSImage(systemSymbolName: symbol, accessibilityDescription: nil), symbol)
         }
     }
+
+    func testBoundedVisitMatchesExpandedAttacksAcrossPartialRepeats() {
+        var a = MIDIRegion(startTick: 10, durationTicks: 987)
+        a.loopPeriod = 253
+        var b = MIDIRegion(startTick: 1000, durationTicks: 420)
+        b.loopPeriod = 200
+        let track = MIDITrack(notes: [
+            .init(pitch: 80, startTick: 1000, durationTicks: 20),
+            .init(pitch: 81, startTick: 252, durationTicks: 10, muted: true),
+            .init(pitch: 82, startTick: 10, durationTicks: 10),
+            .init(pitch: 83, startTick: 1420, durationTicks: 10)
+        ], regionLayout: [a, b], drums: true)
+        for range in [0..<1, 10..<253, 253..<600, 600..<1000, 997..<1401, 1401..<1450] {
+            var ticks = [Int]()
+            let pitches = StepVoice.pitches(track: track, range: range) { _, tick in ticks.append(tick) }
+            let expected = track.expandedNotes.filter { range.contains($0.startTick) }
+            XCTAssertEqual(ticks.sorted(), expected.map(\.startTick).sorted())
+            XCTAssertEqual(Set(pitches.filter { $0 >= 80 }), Set(expected.map(\.pitch)))
+        }
+    }
+
+    func testLatePageOnlyVisitsLocalAttacksAndKeepsOffGridVoice() {
+        var loop = MIDIRegion(startTick: 0, durationTicks: 480000)
+        loop.loopPeriod = 240
+        let track = MIDITrack(notes: [.init(pitch: 81, startTick: 1, durationTicks: 1)],
+                              regionLayout: [loop], drums: true)
+        let page = StepPage(tick: 479999, division: 120, endTick: 480000)
+        var visits = 0
+        _ = StepVoice.pitches(track: track, range: page.start..<page.end) { _, _ in visits += 1 }
+        XCTAssertEqual(visits, 8)
+        let snapshot = StepPageCache().snapshot(page: page, track: track)
+        XCTAssertTrue(snapshot.pitches.contains(81))
+        XCTAssertTrue(snapshot.rows.isEmpty)
+    }
 }
