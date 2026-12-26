@@ -2047,6 +2047,12 @@ struct MIDIEditorView: View {
                     activate(composition.tracks.count - 1)
                 } label: { Image(systemName: "plus") }
                 .accessibilityLabel("Add Instrument Track")
+                if headerWidth >= 215 {
+                    Button { duplicateSettings(composition.active) } label: { Image(systemName: "plus.square.on.square") }
+                        .help("New Track with Duplicate Settings")
+                        .accessibilityLabel("New Track with Duplicate Settings")
+                        .disabled(composition.tracks.count >= 65_534 || rendering || take != nil)
+                }
                 Button {
                     showsChords.toggle()
                     if !showsChords { chordSelection = nil }
@@ -2170,6 +2176,11 @@ struct MIDIEditorView: View {
         } catch { errorMessage = error.localizedDescription }
     }
 
+    private func duplicateSettings(_ index: Int) {
+        guard take == nil, !rendering, composition.duplicateTrackSettings(index) else { return }
+        activate(composition.active)
+    }
+
     @ViewBuilder
     private func trackCommands(_ index: Int) -> some View {
         if composition.tracks[index].accompaniment != nil {
@@ -2210,6 +2221,8 @@ struct MIDIEditorView: View {
         Button("Move Track Down") { composition.moveTrack(index, to: index + 1) }
             .disabled(index + 1 >= composition.tracks.count)
         Divider()
+        Button("New Track with Duplicate Settings") { duplicateSettings(index) }
+            .disabled(composition.tracks.count >= 65_534 || rendering || take != nil)
         Button("Duplicate Track") {
             composition.duplicateTrack(index)
             activate(composition.active)
@@ -4781,6 +4794,9 @@ private extension MIDIEditorView {
         add("capture", "Flashback Capture", "Transport", "최근 연주 복원 녹음", "⇧R", reason: canRecall ? nil : "No recent performance", action: recallPerformance)
         add("keyboard", "Musical Typing", "View", "가상 악기 피아노 건반 키보드 piano keyboard", "⌘K") {
             if showsLivePiano { closeKeyboard() } else { showsLivePiano = true }
+        }
+        add("duplicateSettings", "New Track with Duplicate Settings", "Tracks", "설정 복제 빈 트랙") {
+            duplicateSettings(composition.active)
         }
         add("mixer", "Toggle Mixer", "View", "믹서 효과 믹싱", "X") { showsMixer.toggle() }
         add("quickHelp", "Quick Help", "View", "도움말 안내") { togglePane(.help) }
