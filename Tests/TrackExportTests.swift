@@ -90,3 +90,88 @@ final class TrackExportTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [])
     }
 }
+
+extension TrackExportTests {
+    func testSeparateMIDIClipsKeepTimingChannelsAndMetadata() async throws {
+        let directory = try scratch()
+        var song = MIDIComposition(bars: 2, notes: [.init(pitch: 60, startTick: 0, durationTicks: 840)],
+                                   meter: MIDIMeter(3, 4))
+        song.tempoEvents = [.init(tick: 720, bpm: 90)]
+        song.setKey(.init(fifths: 2, minor: false), at: 0)
+        song.markers = [.init(tick: 960, name: "후렴")]
+        song.current.rename("Keys")
+        song.current.sourceChannel = 3
+        song.current.controls = [.init(tick: 120, kind: .modulation, value: 45)]
+        var drums = MIDITrack(notes: [.init(pitch: 36, startTick: 1200, durationTicks: 480)])
+        drums.drums = true
+        drums.rename("Kit")
+        song.tracks.append(drums)
+        song.tracks.append(MIDITrack(notes: [.init(pitch: 52, startTick: 1440)]))
+        var automation = MIDITrack()
+        automation.rename("Control")
+        automation.sourceChannel = 7
+        automation.controls = [.init(tick: 840, kind: .bend, value: 1900)]
+        song.tracks.append(automation)
+        song.stems = [try stem(directory)]
+
+        let batch = TrackExport(song: song, title: "Song", format: .midi)
+        let range = 480..<1440
+        XCTAssertEqual(batch.lanes.count, 4)
+        let lanes = batch.available(in: range)
+        XCTAssertEqual(lanes.map(\.filename), ["01 Keys.mid", "02 Kit.mid", "04 Control.mid"])
+        let output = try await batch.write(to: directory, options: .init(selected: [0, 1, 2, 3], range: range)) { _, _ in }
+        XCTAssertEqual(output.lastPathComponent, "Song - MIDI Tracks")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: output.path).count, 3)
+        for lane in lanes {
+            let data = try Data(contentsOf: output.appendingPathComponent(lane.filename))
+            let decoded = try MIDIComposition.readMIDI(data)
+            XCTAssertEqual(decoded.tracks.count, 1)
+            XCTAssertEqual(decoded.current.title, lane.name)
+            XCTAssertEqual(decoded.tempoMap.bpm(at: 240), 90)
+            XCTAssertEqual(decoded.markers, [.init(tick: 480, name: "후렴")])
+            XCTAssertEqual(decoded.keyChanges, song.keyChanges)
+            XCTAssertEqual(decoded.meter, song.meter)
+            let sequencer = AVAudioSequencer(audioEngine: AVAudioEngine())
+            try sequencer.load(from: data, options: [])
+            XCTAssertEqual(try XCTUnwrap(sequencer.tracks.last).lengthInBeats, 2, accuracy: 0.01)
+            switch lane.id {
+            case 0:
+                XCTAssertEqual(decoded.current.sourceChannel, 3)
+                XCTAssertEqual(decoded.current.controls, [.init(tick: 0, kind: .modulation, value: 45)])
+                XCTAssertEqual(decoded.notes.first?.startTick, 0)
+                XCTAssertEqual(decoded.notes.first?.durationTicks, 360)
+            case 1:
+                XCTAssertTrue(decoded.current.drums)
+                XCTAssertEqual(decoded.notes.first?.startTick, 720)
+                XCTAssertEqual(decoded.notes.first?.durationTicks, 240)
+            case 3:
+                XCTAssertTrue(decoded.notes.isEmpty)
+                XCTAssertEqual(decoded.current.controls, [.init(tick: 360, kind: .bend, value: 1900)])
+            default: XCTFail("Unexpected lane")
+            }
+        }
+    }
+
+    func testMIDIExportWholeTrackSubsetAndEmptyRange() async throws {
+        let directory = try scratch()
+        var song = MIDIComposition(bars: 2, notes: [.init(pitch: 60, startTick: 0, durationTicks: 480)])
+        var track = MIDITrack(notes: [.init(pitch: 67, startTick: 0, durationTicks: 480)])
+        track.muted = true
+        track.controls = [.init(tick: 0, kind: .modulation, value: 100)]
+        song.tracks.append(track)
+        let batch = TrackExport(song: song, title: "Track", format: .midi)
+        let output = try await batch.write(to: directory, options: .init(selected: [1])) { _, _ in }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: output.path), [batch.lanes[1].filename])
+        let data = try Data(contentsOf: output.appendingPathComponent(batch.lanes[1].filename))
+        let decoded = try MIDIComposition.readMIDI(data)
+        XCTAssertEqual(decoded.notes.first?.pitch, 67)
+        XCTAssertEqual(decoded.bars, 2)
+        XCTAssertTrue(batch.available(in: 480..<960).isEmpty)
+        do {
+            _ = try await batch.write(to: directory, options: .init(selected: [1], range: 480..<960)) { _, _ in }
+            XCTFail("A carried controller state without any events was exported")
+        } catch {
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [batch.folder])
+        }
+    }
+}

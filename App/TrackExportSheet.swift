@@ -3,32 +3,41 @@ import SwiftUI
 
 /// Track indices stay relative to the original arrangement, even for a subset.
 struct TrackExport: Sendable {
+    enum Format: String, Sendable {
+        case wav = "WAV", midi = "MIDI"
+    }
+
     struct Lane: Identifiable, Sendable {
+        let format: Format
         let id: Int
         let audio: Bool
         let name: String
         let audible: Bool
         var filename: String {
-            String(format: "%02d ", id + 1) + TrackExport.clean(name, fallback: "Track") + ".wav"
+            String(format: "%02d ", id + 1) + TrackExport.clean(name, fallback: "Track")
+                + (format == .midi ? ".mid" : ".wav")
         }
     }
 
+    let format: Format
     let song: MIDIComposition
     let folder: String
     let lanes: [Lane]
 
-    init(song: MIDIComposition, title: String) {
+    init(song: MIDIComposition, title: String, format: Format = .wav) {
+        self.format = format
         self.song = song
-        folder = Self.clean(title, fallback: "Project") + " - Tracks"
+        folder = Self.clean(title, fallback: "Project") + (format == .midi ? " - MIDI Tracks" : " - Tracks")
         let soloing = song.soloing
         var lanes = [Lane]()
-        for (index, track) in song.tracks.enumerated() where track.hasPlayingNotes {
-            lanes.append(Lane(id: index, audio: false, name: track.title,
+        for (index, track) in song.tracks.enumerated() where
+            format == .midi ? track.hasExportableMIDI : track.hasPlayingNotes {
+            lanes.append(Lane(format: format, id: index, audio: false, name: track.title,
                               audible: !track.muted && (!soloing || track.solo)))
         }
-        for (index, stem) in song.stems.enumerated() where !stem.regions.isEmpty {
+        for (index, stem) in song.stems.enumerated() where format == .wav && !stem.regions.isEmpty {
             let name = (stem.name as NSString).deletingPathExtension
-            lanes.append(Lane(id: song.tracks.count + index, audio: true, name: name,
+            lanes.append(Lane(format: format, id: song.tracks.count + index, audio: true, name: name,
                               audible: !stem.muted && (!soloing || stem.solo)))
         }
         self.lanes = lanes
@@ -44,6 +53,16 @@ struct TrackExport: Sendable {
             result.append(character)
         }
         return result.isEmpty ? fallback : result
+    }
+
+    func available(in range: Range<Int>?) -> [Lane] {
+        guard format == .midi, let range else { return lanes }
+        return lanes.filter { lane in
+            let track = song.tracks[lane.id]
+            return track.playbackNotes.contains {
+                $0.startTick < range.upperBound && $0.startTick + $0.durationTicks > range.lowerBound
+            } || track.playbackControls.contains { range.contains($0.tick) }
+        }
     }
 
     func isolated(_ lane: Lane, includeOutput: Bool) -> MIDIComposition {
@@ -84,17 +103,25 @@ struct TrackExport: Sendable {
     func write(to destination: URL, options: Options,
                progress: @MainActor @Sendable (Int, String) -> Void) async throws -> URL {
         try Task.checkCancellation()
-        let selected = lanes.filter { options.selected.contains($0.id) }
+        if let range = options.range {
+            guard !range.isEmpty, range.lowerBound >= 0, range.upperBound <= song.endTick else {
+                throw MIDIComposerError.invalidBounceRange
+            }
+        }
+        let selected = available(in: options.range).filter { options.selected.contains($0.id) }
         guard !selected.isEmpty else { throw Failure(message: "Select one or more tracks.") }
         let tail = options.range == nil && options.tail
-        let frames = try MIDITransport.bounceFrameCount(song, range: options.range, tail: tail)
+        let frames = format == .wav
+            ? try MIDITransport.bounceFrameCount(song, range: options.range, tail: tail) : nil
         let access = destination.startAccessingSecurityScopedResource()
         defer { if access { destination.stopAccessingSecurityScopedResource() } }
-        let space = try? destination.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-        let required = (frames * 6 + 4096) * Int64(selected.count)
-        if let available = space?.volumeAvailableCapacityForImportantUsage, available < required {
-            throw Failure(message: "Free up space or choose another disk. This export needs about " +
-                          ByteCountFormatter.string(fromByteCount: required, countStyle: .file) + ".")
+        if let frames {
+            let space = try? destination.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+            let required = (frames * 6 + 4096) * Int64(selected.count)
+            if let available = space?.volumeAvailableCapacityForImportantUsage, available < required {
+                throw Failure(message: "Free up space or choose another disk. This export needs about " +
+                              ByteCountFormatter.string(fromByteCount: required, countStyle: .file) + ".")
+            }
         }
         let files = FileManager.default
         // Stage beside the final directory so all tracks become visible together.
@@ -108,13 +135,25 @@ struct TrackExport: Sendable {
             try Task.checkCancellation()
             let url = staging.appendingPathComponent(lane.filename)
             do {
-                try autoreleasepool {
-                    try MIDITransport.renderWAV(isolated(lane, includeOutput: options.includeOutput),
-                                                to: url, range: options.range, tail: tail)
+                let part = isolated(lane, includeOutput: options.includeOutput)
+                if let frames {
+                    try autoreleasepool {
+                        try MIDITransport.renderWAV(part, to: url, range: options.range, tail: tail)
+                    }
+                    let info = try WavInfo(url: url)
+                    guard info.sampleCount == frames, info.bitsPerSample == 24, info.channelCount == 2,
+                          info.sampleRate == 44_100 else { throw MIDIComposerError.renderingFailed }
+                } else {
+                    let data: Data
+                    if let range = options.range {
+                        guard let excerpt = part.excerpt(in: range) else { throw MIDIComposerError.invalidBounceRange }
+                        data = excerpt.midiData(endTick: range.count)
+                    } else {
+                        data = part.midiData()
+                    }
+                    try Task.checkCancellation()
+                    try data.write(to: url, options: .withoutOverwriting)
                 }
-                let info = try WavInfo(url: url)
-                guard info.sampleCount == frames, info.bitsPerSample == 24, info.channelCount == 2,
-                      info.sampleRate == 44_100 else { throw MIDIComposerError.renderingFailed }
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -140,6 +179,10 @@ struct TrackExport: Sendable {
 struct TrackExportSheet: View {
     private let export: TrackExport
     private let selection: Range<Int>?
+    private let selectionLanes: [TrackExport.Lane]
+    private var lanes: [TrackExport.Lane] { options.range == nil ? export.lanes : selectionLanes }
+    private var selectedCount: Int { lanes.filter { options.selected.contains($0.id) }.count }
+    private var isMIDI: Bool { export.format == .midi }
     @Environment(\.dismiss) private var dismiss
     @State private var options: TrackExport.Options
     @State private var job: Task<Void, Never>?
@@ -149,20 +192,21 @@ struct TrackExportSheet: View {
     @State private var result: URL?
     private let mint = Color(red: 0.35, green: 0.89, blue: 0.78)
 
-    init(song: MIDIComposition, title: String, selection: Range<Int>?) {
-        let export = TrackExport(song: song, title: title)
+    init(song: MIDIComposition, title: String, selection: Range<Int>?, format: TrackExport.Format = .wav) {
+        let export = TrackExport(song: song, title: title, format: format)
+        self.selectionLanes = export.available(in: selection)
         self.export = export
         self.selection = selection
-        _options = State(initialValue: TrackExport.Options(selected: Set(export.lanes.filter(\.audible).map(\.id)),
+        _options = State(initialValue: TrackExport.Options(selected: Set(export.lanes.filter { format == .midi || $0.audible }.map(\.id)),
                                                           range: selection))
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Label("Export Tracks as WAV", systemImage: "waveform")
+            Label("Export Tracks as \(export.format.rawValue)", systemImage: isMIDI ? "pianokeys" : "waveform")
                 .font(.title2.bold()).accessibilityAddTraits(.isHeader)
             if let result {
-                Label("Saved \(options.selected.count) aligned WAV files", systemImage: "checkmark.circle")
+                Label("Saved \(selectedCount) aligned \(export.format.rawValue) files", systemImage: "checkmark.circle")
                     .foregroundStyle(mint)
                 Text(result.path).textSelection(.enabled)
                 HStack {
@@ -171,7 +215,8 @@ struct TrackExportSheet: View {
                     Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
                 }
             } else if export.lanes.isEmpty {
-                Text("Add audio regions or unmute MIDI notes before exporting tracks.")
+                Text(isMIDI ? "Add MIDI notes or controller events before exporting."
+                            : "Add audio regions or unmute MIDI notes before exporting tracks.")
                 Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
             } else {
                 controls.disabled(job != nil)
@@ -180,8 +225,8 @@ struct TrackExportSheet: View {
                         .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                 }
                 if let job {
-                    ProgressView(value: Double(completed), total: Double(options.selected.count)) {
-                        Text("\(completed + 1) / \(options.selected.count)   \(filename)")
+                    ProgressView(value: Double(completed), total: Double(selectedCount)) {
+                        Text("\(completed + 1) / \(selectedCount)   \(filename)")
                             .lineLimit(1).truncationMode(.middle)
                     }
                     HStack {
@@ -194,7 +239,7 @@ struct TrackExportSheet: View {
                         Spacer()
                         Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                         Button("Choose Folder…", action: chooseFolder)
-                            .keyboardShortcut(.defaultAction).disabled(options.selected.isEmpty)
+                            .keyboardShortcut(.defaultAction).disabled(selectedCount == 0)
                     }
                 }
             }
@@ -216,15 +261,19 @@ struct TrackExportSheet: View {
             }
         }
         HStack {
-            Text("\(options.selected.count) of \(export.lanes.count) tracks").monospacedDigit()
+            Text("\(selectedCount) of \(lanes.count) tracks").monospacedDigit()
             Spacer()
             Button("All") { options.selected = Set(export.lanes.map(\.id)) }
             Button("In Mix") { options.selected = Set(export.lanes.filter(\.audible).map(\.id)) }
             Button("None") { options.selected.removeAll() }
         }.controlSize(.small)
+        if lanes.isEmpty {
+            Text("No MIDI events in this range. Choose the entire project to see other tracks.")
+                .font(.callout).foregroundStyle(.orange)
+        }
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 8) {
-                ForEach(export.lanes) { lane in
+                ForEach(lanes) { lane in
                     Toggle(isOn: Binding(get: { options.selected.contains(lane.id) }, set: { selected in
                         if selected { options.selected.insert(lane.id) } else { options.selected.remove(lane.id) }
                     })) {
@@ -238,8 +287,18 @@ struct TrackExportSheet: View {
                 }
             }.padding(10)
         }
-        .frame(height: min(157, CGFloat(export.lanes.count) * 27 + 16))
+        .frame(height: min(157, CGFloat(lanes.count) * 27 + 16))
         .background(.black.opacity(0.2), in: RoundedRectangle(cornerRadius: 8))
+        if isMIDI {
+            Text("One .mid per track, with the same start and end, tempo, key, meter and markers. Tracks without events in the chosen range are omitted.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        } else {
+            wavOptions
+        }
+        Text("New folder   \(export.folder)").lineLimit(1).truncationMode(.middle)
+    }
+
+    @ViewBuilder private var wavOptions: some View {
         Toggle("Include output strip processing and volume", isOn: $options.includeOutput)
         if options.range == nil {
             Toggle("Include one second for release tails", isOn: $options.tail)
@@ -249,12 +308,11 @@ struct TrackExportSheet: View {
         if !options.selected.isEmpty,
            let frames = try? MIDITransport.bounceFrameCount(export.song, range: options.range,
                                                             tail: options.tail && options.range == nil) {
-            let bytes = (frames * 6 + 4096) * Int64(options.selected.count)
+            let bytes = (frames * 6 + 4096) * Int64(selectedCount)
             let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
             Text(String(format: "%.3f s each  ·  About %@ total", Double(frames) / 44_100, size))
                 .monospacedDigit().foregroundStyle(mint)
         }
-        Text("New folder   \(export.folder)").lineLimit(1).truncationMode(.middle)
     }
 
     private func chooseFolder() {
