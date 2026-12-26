@@ -31,6 +31,12 @@ struct MIDIEditorView: View {
     @State private var arrangementZoom = 0.0
     @State private var pendingCommand: String?
     @State private var showsCommands = false
+    @AppStorage("resona.controlBar.visible") private var showControlBar = true
+    @AppStorage("resona.controlBar.items") private var barItems = BarItem.defaults
+    @AppStorage("resona.controlBar.position") private var positionMode = PositionMode.beats
+    @State private var customizingControlBar = false
+    @State private var showBeats = false
+    @State private var showTime = false
     @State private var showsPosition = false
     @State private var rollDestination: Int?
     @State private var arrangementStart = 0.0
@@ -296,7 +302,9 @@ struct MIDIEditorView: View {
                        importAudio: { chooseAudio() }, templates: { templates = true },
                        openCollected: { chooseCollection(open: true) }, openRecent: openDocument,
                        previous: project.url == nil ? nil : { previousSaves = true },
-                       health: { stopPlayback(); checkingMedia = true }, collect: { chooseCollection(open: false) })
+                       health: { stopPlayback(); checkingMedia = true }, collect: { chooseCollection(open: false) },
+                       controlBar: $showControlBar, customizeControlBar: { customizingControlBar = true },
+                       largeBeats: $showBeats, largeTime: $showTime)
     }
 
     private func confirmReplacement() -> Bool {
@@ -689,6 +697,14 @@ struct MIDIEditorView: View {
                 showsCommands = false
             }
         }
+        .largeTimeDisplays(song: composition, transport: transport, beats: $showBeats, time: $showTime)
+        .sheet(isPresented: $customizingControlBar) {
+            ControlBarSettings(items: barItems, mode: positionMode) { items, mode in
+                barItems = items
+                positionMode = mode
+                showControlBar = true
+            }
+        }
         .sheet(isPresented: $showsPosition) {
             GoToPositionSheet(song: composition, tick: signatureCursor, go: goToPosition)
         }
@@ -842,6 +858,8 @@ struct MIDIEditorView: View {
         .onReceive(Timer.publish(every: 0.05, on: .main, in: .common).autoconnect()) { _ in
             let playing = transport.isPlaying
             transport.update()
+            piano.levels.update()
+            preview.player.levels.update()
             if playing && !transport.isPlaying { finishFlashbacks(at: composition.endTick) }
             if !transport.isPlaying, let take { finishRecording(at: take.endTick) }
         }
@@ -910,25 +928,32 @@ struct MIDIEditorView: View {
 
     private var transportBar: some View {
         GeometryReader { geometry in
-            let compact = geometry.size.width < 1000
-            HStack(spacing: compact ? 5 : 10) {
+            let layout = BarLayout(width: geometry.size.width, items: barItems, mode: positionMode)
+            HStack(spacing: 5) {
                 Button { showsLibrary.toggle() } label: { Image(systemName: "books.vertical") }
                     .keyboardShortcut("y", modifiers: [])
                     .tint(showsLibrary ? .blue : nil)
                     .accessibilityLabel("Instrument Library")
                     .help("Instrument Library (Y when the keyboard is closed)")
+                Button {
+                    if showsMixer { showsMixer = false; showsInspector = true; isFocused = false }
+                    else { showsInspector.toggle() }
+                } label: { Image(systemName: "sidebar.left") }
+                    .tint(showsInspector && !showsMixer ? .blue : nil)
+                    .accessibilityLabel("Inspector")
+                    .help("Toggle Inspector")
                 Button { showsMixer.toggle() } label: { Image(systemName: "slider.vertical.3") }
                     .keyboardShortcut("x", modifiers: [])
                     .tint(showsMixer ? .blue : nil)
                     .accessibilityLabel("Mixer")
                     .help("Mixer (X when the keyboard is closed)")
-                projectMenu.frame(maxWidth: compact ? 78 : 148)
+                if layout.shows(.project) { projectMenu.frame(width: 102) }
                 Button(action: requestCommands) { Image(systemName: "magnifyingglass") }
                     .keyboardShortcut("p", modifiers: [.command, .shift])
                     .disabled(take != nil || rendering)
                     .accessibilityLabel("Find Command")
                     .help("Find Command (⇧⌘P) · Search tools, tracks and markers")
-                if !compact {
+                if layout.shows(.imports) {
                     Menu {
                         Button("Import MIDI…") { importing = true }
                         Button("Import MIDI at Playhead…", action: insertMIDI)
@@ -943,9 +968,15 @@ struct MIDIEditorView: View {
                     .help("Import MIDI (⌘I) or audio files (⇧⌘I)")
                 }
                 Spacer(minLength: 0)
-                playbackButtons
-                positionDisplay(compact: compact)
+                playbackButtons(shuttle: layout.shows(.shuttle))
+                positionDisplay(layout)
                 clickButtons
+                if layout.shows(.output) {
+                    ControlBarOutput(transport: transport, piano: piano, preview: preview.player,
+                                     volume: $workspace.composition.outputVolume,
+                                     showVolume: layout.shows(.volume), editing: editMixer)
+                        .id(projectID)
+                }
                 Spacer(minLength: 0)
                 Menu {
                     Button("MIDI File…") { exportMIDI(composition, filename: "Resona MIDI") }
@@ -990,11 +1021,6 @@ struct MIDIEditorView: View {
                 .accessibilityLabel("Piano")
                 .help("Play the selected instrument (⌘K) · Right-click for MIDI inputs")
                 .contextMenu { MIDIInputOptions(midi: midiInput) }
-                Button {
-                    if showsMixer { showsMixer = false; showsInspector = true; isFocused = false }
-                    else { showsInspector.toggle() }
-                } label: { Image(systemName: "sidebar.left") }
-                    .help("Toggle Inspector")
                 Button { isFocused.toggle() } label: {
                     Image(systemName: isFocused ? "arrow.down.right.and.arrow.up.left" : "viewfinder")
                 }
@@ -1002,10 +1028,14 @@ struct MIDIEditorView: View {
                 .help(isFocused ? "Show Track Area" : (showsMixer ? "Focus Mixer" : "Focus Piano Roll"))
             }
             .controlSize(.small)
-            .padding(.horizontal, compact ? 6 : 14)
+            .padding(.horizontal, 6)
+            .contentShape(Rectangle())
+            .contextMenu { barMenu }
             .frame(height: geometry.size.height)
         }
-        .frame(height: 60)
+        .frame(height: showControlBar ? 58 : 0)
+        .clipped()
+        .opacity(showControlBar ? 1 : 0)
         .background(MIDIKeyInput { event in
             guard !readingAudio else { return false }
             let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
@@ -1125,10 +1155,12 @@ struct MIDIEditorView: View {
         }
     }
 
-    private var playbackButtons: some View {
+    private func playbackButtons(shuttle: Bool) -> some View {
         HStack(spacing: 1) {
-            TransportShuttle(song: composition, transport: transport, seek: seek)
-                .disabled(take != nil || rendering)
+            if shuttle {
+                TransportShuttle(song: composition, transport: transport, seek: seek)
+                    .disabled(take != nil || rendering)
+            }
             Button { seek(to: 0) } label: { controlIcon("backward.end.fill") }
                 .keyboardShortcut(.return, modifiers: [])
                 .disabled(take != nil || rendering)
@@ -1342,22 +1374,35 @@ struct MIDIEditorView: View {
         .disabled(take != nil || rendering)
     }
 
-    private func positionDisplay(compact: Bool) -> some View {
-        HStack(spacing: 8) {
+    @ViewBuilder private var barMenu: some View {
+        Picker("Position", selection: $positionMode) {
+            ForEach(PositionMode.allCases, id: \.self) { Text($0.rawValue) }
+        }.pickerStyle(.inline)
+        Divider()
+        Toggle("Large Beats Display", isOn: $showBeats)
+        Toggle("Large Time Display", isOn: $showTime)
+        Divider()
+        Button("Customize Control Bar…") { customizingControlBar = true }
+        Button("Hide Control Bar") { showControlBar = false }
+    }
+
+    private func positionDisplay(_ layout: BarLayout) -> some View {
+        let elapsed = LargeTimeReading.clock(composition.tempoMap.seconds(at: Double(transport.tick(bpm: composition.bpm))))
+        return HStack(spacing: 8) {
             Button { showsPosition = true } label: {
                 VStack(alignment: .leading, spacing: 1) {
-                Text(transport.remainingBeats > 0 ? "COUNT IN" : take == nil ? "BAR / BEAT" : "● REC")
+                Text(transport.remainingBeats > 0 ? "COUNT IN" : take != nil ? "● REC" : positionMode == .both ? elapsed : positionMode == .time ? "TIME" : "BAR / BEAT")
                     .font(.system(size: 9, weight: .semibold))
-                Text(transport.remainingBeats > 0 ? "\(transport.remainingBeats)" : playheadLabel)
+                Text(transport.remainingBeats > 0 ? "\(transport.remainingBeats)" : positionMode == .time ? elapsed : playheadLabel)
                     .font(.system(size: 17, weight: .medium, design: .monospaced))
             }
             .lineLimit(1).minimumScaleFactor(0.72)
-            .frame(width: 82, alignment: .leading)
+            .frame(width: positionMode == .beats ? 82 : 120, alignment: .leading)
             .foregroundStyle(take == nil ? accent : Color.red)
             .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Go to Position").accessibilityValue(playheadLabel)
+            .accessibilityLabel("Go to Position").accessibilityValue(positionMode == .time ? elapsed : playheadLabel)
             .disabled(take != nil || rendering)
             .help("Go to Position (⌥⌘G) · Bar, beat, time or marker")
             .keyboardShortcut("g", modifiers: [.command, .option])
@@ -1368,7 +1413,7 @@ struct MIDIEditorView: View {
             meterMenu
             Divider().frame(height: 28)
             keyDisplay
-            if !compact {
+            if layout.shows(.chord) {
                 let display = harmonyDisplay
                 Divider().frame(height: 28)
                 VStack(alignment: .leading, spacing: 1) {
@@ -1381,8 +1426,17 @@ struct MIDIEditorView: View {
                 .accessibilityLabel("Chord Display").accessibilityValue(display.title)
                 .help("Live MIDI input, or the chord on the selected instrument track")
             }
+            if layout.shows(.activity) {
+                Divider().frame(height: 28)
+                MIDIActivityDisplay(input: midiInput, piano: piano.activity, preview: preview.player.activity,
+                                    track: composition.current, tick: transport.tick(bpm: composition.bpm),
+                                    playing: transport.isPlaying && (!composition.soloing || composition.current.solo))
+            }
+            Menu { barMenu } label: { Image(systemName: "chevron.down").font(.caption2) }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .accessibilityLabel("Display Options")
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 8)
         .frame(height: 43)
         .background(Color(white: 0.085), in: RoundedRectangle(cornerRadius: 5))
         .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(.white.opacity(0.16)).allowsHitTesting(false) }
@@ -4586,6 +4640,10 @@ private extension MIDIEditorView {
             bounceTrack(composition.active, range: selectedTime ?? cycle)
         }
         add("master", "Send to Auto Master", "Export", "오토 자동 마스터링 mastering", reason: sound) { chooseBounce(mastering: true) }
+        add("barSettings", "Customize Control Bar", "View", "컨트롤 바 설정 LCD") { customizingControlBar = true }
+        add("bar", showControlBar ? "Hide Control Bar" : "Show Control Bar", "View", "컨트롤 바") { showControlBar.toggle() }
+        add("largeBeats", "Toggle Large Beats Display", "View", "박자") { showBeats.toggle() }
+        add("largeTime", "Toggle Large Time Display", "View", "시간") { showTime.toggle() }
         add("goto", "Go to Position", "Navigate", "이동 위치 마디 시간 박자 틱", "⌥⌘G") { showsPosition = true }
         add("start", "Go to Beginning", "Navigate", "처음 시작 맨앞", "Return") { goToPosition(0) }
         add("marker", "Add Marker at Playhead", "Navigate", "마커 추가 표시") { addMarker(at: signatureCursor) }
