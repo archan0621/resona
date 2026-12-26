@@ -56,6 +56,15 @@ final class ScoreXMLTests: XCTestCase {
         XCTAssertTrue(try excerpt.nodes(forXPath: "//tie | //tied").isEmpty)
     }
 
+    func testMidSongTruncationKeepsItsNumberEvenAtStartOfExcerpt() throws {
+        let meter = MIDIMeter(4, 4, changes: [.init(tick: 2400, meter: .init(3, 4))])
+        let song = MIDIComposition(bars: 3, meter: meter)
+        let xml = try document(song, 1..<3)
+        XCTAssertEqual(try values(xml, "//measure/@number"), ["2", "3"])
+        XCTAssertTrue(try values(xml, "//measure/@implicit").isEmpty)
+        XCTAssertEqual(try values(xml, "//measure[1]/backup/duration"), ["480"])
+    }
+
     func testPartialMeasureHarmonyTripletsAndExactRecordedGate() throws {
         let meter = MIDIMeter(4, 4, changes: [.init(tick: 900, meter: .init(6, 8))])
         var song = MIDIComposition(bars: 2, notes: [
@@ -64,7 +73,11 @@ final class ScoreXMLTests: XCTestCase {
         ], meter: meter)
         song.chords = [.init(chord: .init(root: 1, quality: .minor7, bass: 4), startTick: 120, durationTicks: 600)]
         let xml = try document(song, 0..<2)
-        XCTAssertEqual(try values(xml, "//measure[1]/@implicit"), ["yes"])
+        XCTAssertEqual(try values(xml, "//measure/@number"), ["0", "1"])
+        XCTAssertEqual(try values(xml, "//measure[@implicit='yes']/@number"), ["0"])
+        let excerpt = try document(song, 1..<2)
+        XCTAssertEqual(try values(excerpt, "//measure/@number"), ["1"])
+        XCTAssertTrue(try values(excerpt, "//measure/@implicit").isEmpty)
         XCTAssertEqual(try values(xml, "//time/beat-type"), ["4", "8"])
         XCTAssertEqual(try values(xml, "//note[pitch]/duration"), ["160", "173"])
         XCTAssertEqual(try values(xml, "//time-modification/actual-notes").first, "3")

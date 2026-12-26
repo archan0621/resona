@@ -62,6 +62,8 @@ enum ScoreXML {
         <part id="P1">
         """
         let authored = Set(song.tempoEvents.map(\.tick))
+        // Number from the project origin even when the export starts partway through it.
+        let hasPickup = song.meter.tick(atBar: 1) < song.meter.barTicks
         var previousMeter: MIDIMeter?
         for bar in bars {
             try Task.checkCancellation()
@@ -69,8 +71,9 @@ enum ScoreXML {
             let start = span.lowerBound
             let meter = song.meter.at(start)
             let first = bar == bars.lowerBound
-            let implicit = span.count == meter.barTicks ? "" : " implicit=\"yes\""
-            xml += "\n<measure number=\"\(bar + 1)\"\(implicit)>"
+            let number = hasPickup ? bar : bar + 1
+            let implicit = number == 0 ? " implicit=\"yes\"" : ""
+            xml += "\n<measure number=\"\(number)\"\(implicit)>"
             var attributes = first ? "<divisions>\(MIDIComposition.ticksPerBeat)</divisions>" : ""
             if let key = song.key(at: start), first || song.key(at: start - 1) != key {
                 attributes += keyElement(key)
