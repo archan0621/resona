@@ -91,7 +91,9 @@ final class SectionRenderTests: XCTestCase {
         try song.editSection(.move(sections[1].id, 3, copy: true))
         try check(song, in: folder, against: original, order: [b, c, a, b])
         try song.editSection(.delete(sections[2].id))
-        XCTAssertEqual(song.stems.map(\.id), [bed.id])
+        XCTAssertEqual(song.stems.map(\.id), [bed.id, accent.id])
+        accent.regions = []
+        XCTAssertEqual(song.stems.last, accent)
 
         let project = folder.appendingPathComponent("sections.resona")
         try MIDIProjectSession().write(song, to: project, replacing: true)
