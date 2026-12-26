@@ -28,6 +28,8 @@ struct MIDIEditorView: View {
     private static let arrangementRulerHeight = 30.0
     @State private var laneHeight = 76.0
     @State private var arrangementZoom = 0.0
+    @State private var pendingCommand: String?
+    @State private var showsCommands = false
     @State private var showsPosition = false
     @State private var rollDestination: Int?
     @State private var arrangementStart = 0.0
@@ -680,6 +682,12 @@ struct MIDIEditorView: View {
 
     private var projectDialogs: some View {
         projectFiles
+        .sheet(isPresented: $showsCommands, onDismiss: runCommand) {
+            EditorCommandPalette(commands: paletteItems.map(\.command)) { id in
+                pendingCommand = id
+                showsCommands = false
+            }
+        }
         .sheet(isPresented: $showsPosition) {
             GoToPositionSheet(song: composition, tick: signatureCursor, go: goToPosition)
         }
@@ -911,6 +919,11 @@ struct MIDIEditorView: View {
                     .accessibilityLabel("Mixer")
                     .help("Mixer (X when the keyboard is closed)")
                 projectMenu.frame(maxWidth: compact ? 78 : 148)
+                Button(action: requestCommands) { Image(systemName: "magnifyingglass") }
+                    .keyboardShortcut("p", modifiers: [.command, .shift])
+                    .disabled(take != nil || rendering)
+                    .accessibilityLabel("Find Command")
+                    .help("Find Command (⇧⌘P) · Search tools, tracks and markers")
                 if !compact {
                     Menu {
                         Button("Import MIDI…") { importing = true }
@@ -4485,6 +4498,132 @@ struct MIDIEditorView: View {
                 exportingWAV = true
             } catch { errorMessage = error.localizedDescription }
         }
+    }
+}
+
+private extension MIDIEditorView {
+    struct PaletteItem {
+        let command: EditorCommand
+        let perform: () -> Void
+    }
+
+    func requestCommands() {
+        guard take == nil, !readingAudio, !rendering, !editingVelocity, !editingMixer, !editingStem,
+              noteStroke == nil, placement == nil, drag == nil, brush == nil else { return }
+        pendingCommand = nil
+        showsCommands = true
+    }
+
+    func runCommand() {
+        guard let id = pendingCommand else { return }
+        pendingCommand = nil
+        guard take == nil, !readingAudio, !rendering,
+              let item = paletteItems.first(where: { $0.command.id == id }),
+              item.command.disabledReason == nil else { return }
+        item.perform()
+    }
+
+    var paletteItems: [PaletteItem] {
+        var items: [PaletteItem] = []
+        func add(_ id: String, _ title: String, _ group: String, _ keywords: String,
+                 _ keys: String = "", reason: String? = nil, action: @escaping () -> Void) {
+            let command = EditorCommand(id: id, title: title, category: group, keywords: keywords,
+                                        shortcut: keys, disabledReason: reason)
+            items.append(PaletteItem(command: command, perform: action))
+        }
+        let actions = projectActions
+        add("new", "New MIDI Project", "Project", "새 프로젝트", "⌥⌘N", action: actions.new)
+        add("open", "Open Project", "Project", "프로젝트 열기", "⌘O", action: actions.open)
+        add("save", "Save Project", "Project", "프로젝트 저장", "⌘S", action: actions.save)
+        add("saveAs", "Save Project As", "Project", "다른 이름으로 저장", "⇧⌘S", action: actions.saveAs)
+        add("previous", "Previous Saves", "Project", "백업 이전 저장본 복원", reason: project.url == nil ? "Save the project first" : nil) { previousSaves = true }
+        add("templates", "Project Templates", "Project", "템플릿 서식", action: actions.templates)
+        add("health", "Project Health", "Project", "진단 복구 누락 음원 플러그인 relink", action: actions.health)
+        add("collect", "Collect Project and Media", "Project", "프로젝트 음원 모으기 백업 폴더", action: actions.collect)
+        add("folder", "Open Collected Project", "Project", "폴더 열기 모은 프로젝트", action: actions.openCollected)
+        add("import", "Import MIDI", "Import", "미디 불러오기 가져오기", "⌘I", action: actions.importMIDI)
+        add("insert", "Import MIDI at Playhead", "Import", "현재 위치 미디 삽입", "⌥⌘I", action: actions.insertMIDI)
+        add("audio", "Import Audio Files", "Import", "오디오 파일 불러오기 wav", "⇧⌘I", action: actions.importAudio)
+        let midi = composition.tracks.contains(where: \.hasExportableMIDI) ? nil : "Add MIDI events first"
+        let sound = monitorState.mix.hasAudibleContent ? nil : "No audible tracks"
+        add("mid", "Export MIDI File", "Export", "미디 내보내기 추출 저장", reason: midi) {
+            exportMIDI(composition, filename: "Resona MIDI")
+        }
+        add("exportNotes", "Selected Notes as MIDI", "Export", "선택 음표 미디 추출", reason: canExportNotes ? nil : "Select notes first", action: exportSelectedNotes)
+        add("midTracks", "Tracks as Separate MIDI Files", "Export", "트랙별 미디 추출 일괄", reason: midi) {
+            stopPlayback()
+            exportFormat = .midi
+        }
+        add("wavTracks", "Tracks as Separate WAV Files", "Export", "트랙별 오디오 추출 스템 stems",
+            reason: composition.stems.isEmpty && !composition.tracks.contains(where: \.hasPlayingNotes) ? "Add notes or audio first" : nil) {
+            stopPlayback()
+            exportFormat = .wav
+        }
+        add("wav", "Export Audio WAV", "Export", "오디오 내보내기 추출 바운스 bounce", reason: sound) { chooseBounce(mastering: false) }
+        add("bounce", "Bounce Track in Place", "Export", "트랙 바운스 오디오 변환", reason: composition.current.hasPlayingNotes ? nil : "Choose a track with notes") {
+            bounceTrack(composition.active, range: selectedTime ?? cycle)
+        }
+        add("master", "Send to Auto Master", "Export", "오토 자동 마스터링 mastering", reason: sound) { chooseBounce(mastering: true) }
+        add("goto", "Go to Position", "Navigate", "이동 위치 마디 시간 박자 틱", "⌥⌘G") { showsPosition = true }
+        add("start", "Go to Beginning", "Navigate", "처음 시작 맨앞", "Return") { goToPosition(0) }
+        add("marker", "Add Marker at Playhead", "Navigate", "마커 추가 표시") { addMarker(at: signatureCursor) }
+        add("cycle", "Toggle Cycle", "Transport", "반복 재생 구간 loop", "⌘L", action: toggleCycle)
+        add("click", "Toggle Metronome", "Transport", "메트로놈 클릭", action: toggleMetronome)
+        add("capture", "Flashback Capture", "Transport", "최근 연주 복원 녹음", "⇧R", reason: canRecall ? nil : "No recent performance", action: recallPerformance)
+        add("keyboard", "Musical Typing", "View", "가상 악기 피아노 건반 키보드 piano keyboard", "⌘K") {
+            if showsLivePiano { closeKeyboard() } else { showsLivePiano = true }
+        }
+        add("mixer", "Toggle Mixer", "View", "믹서 효과 믹싱", "X") { showsMixer.toggle() }
+        add("library", "Instrument Library", "View", "악기 라이브러리 음원 soundfont sf2", "Y") { showsLibrary.toggle() }
+        add("roll", "Show Piano Roll", "View", "피아노 롤 음표 편집") { showsMixer = false }
+        add("focus", "Focus Editor", "View", "전체 화면 확대 집중") { isFocused.toggle() }
+        add("tempo", "Tempo Operations", "Arrangement", "템포 편집 속도 bpm", action: openTempoOperations)
+        add("chords", "Toggle Chord Track", "Arrangement", "코드 진행 화음", "G") {
+            isFocused = false
+            showsChords.toggle()
+            if !showsChords { chordSelection = nil }
+        }
+        add("markers", "Toggle Marker Track", "Arrangement", "마커 트랙") { isFocused = false; showsMarkers.toggle() }
+        add("events", "MIDI Event List", "Edit", "미디 이벤트 목록 리스트 수치 편집", action: showEvents)
+        add("select", "Select Notes by Condition", "Edit", "조건별 음표 선택 필터",
+            reason: canChangeSelection && !composition.notes.isEmpty ? nil : "Choose a MIDI track with notes") {
+            showsMixer = false
+            selectingNotes = true
+        }
+        add("lane", "Automation and MIDI Lane", "Edit", "자동화 레인 컨트롤러 벨로시티 CC", "⌥⌘V") {
+            showsMixer = false
+            showsVelocity.toggle()
+        }
+        let scope = QuantizeSelection(notes: selectedNotes, time: selectedTime, regions: selectedRegions)
+        let selection = canQuantize ? nil : "Select notes, regions or time"
+        add("quantize", "Quantize Timing", "Edit", "퀀타이즈 타이밍 박자 보정", reason: selection, action: quantizeSelected)
+        add("restoreTiming", "Restore Original Timing", "Edit", "타이밍 복원", reason: selection) { applyCorrection(.time(nil)) }
+        add("humanize", "Humanize", "Edit", "휴머나이즈 자연스럽게", reason: selection) { beginTransform(.humanize, selection: scope) }
+        add("time", "Time Transform", "Edit", "시간 변형 늘리기 줄이기", reason: selection) { beginTransform(.time, selection: scope) }
+        add("arp", "Arpeggiate", "Edit", "아르페지오", reason: pitchedSelection ? selection : "Select pitched notes") { beginTransform(.arpeggiate, selection: scope) }
+        let tools: [(EditorTool, String, String)] = [
+            (.draw, "Draw", "그리기 연필 찍기"), (.select, "Select", "선택"), (.brush, "Brush", "브러시 패턴"),
+            (.velocity, "Velocity", "벨로시티 세기"), (.mute, "Mute", "음소거"), (.eraser, "Eraser", "지우개 삭제"),
+            (.scissors, "Scissors", "가위 자르기 분할"), (.glue, "Glue", "접착 합치기 연결")]
+        for (tool, title, keywords) in tools {
+            add("tool." + title, title + " Tool", "Piano Roll", keywords + " 도구") {
+                showsMixer = false
+                editorTool = tool
+            }
+        }
+        for (index, track) in composition.tracks.enumerated() {
+            add("track." + track.id.uuidString, "\(index + 1)  " + track.title, "Track", "트랙 선택 악기") {
+                activate(index)
+                isFocused = false
+            }
+        }
+        for (index, marker) in composition.markers.enumerated() {
+            add("marker.\(marker.tick)", marker.title(index: index), "Marker", "마커 이동 " + composition.meter.position(marker.tick)) {
+                goToPosition(marker.tick)
+                selectMarker(marker.tick)
+            }
+        }
+        return items
     }
 }
 

@@ -110,7 +110,7 @@ struct EditorCommandPalette: View {
             }
             Divider()
             HStack(spacing: 16) {
-                Text("\(rows.count) commands").monospacedDigit()
+                Text(rows.count == 1 ? "1 command" : "\(rows.count) commands").monospacedDigit()
                 Spacer()
                 Text("↑ ↓  Navigate")
                 Text("↩  Run").foregroundStyle(active?.disabledReason == nil ? Color.mint : Color.secondary)
