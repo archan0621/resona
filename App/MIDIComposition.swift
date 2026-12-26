@@ -635,7 +635,7 @@ struct PlaybackWindow {
                 let event = AVMIDIPitchBendEvent(channel: channel, value: UInt32(point.value + 8192))
                 track.addEvent(event, at: beat)
             default:
-                guard let type = AVMIDIControlChangeMessageType(rawValue: point.kind.rawValue) else { return }
+                guard let type = AVMIDIControlChangeEvent.MessageType(rawValue: point.kind.rawValue) else { return }
                 let event = AVMIDIControlChangeEvent(channel: channel, messageType: type, value: UInt32(point.value))
                 track.addEvent(event, at: beat)
             }

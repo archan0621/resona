@@ -169,6 +169,7 @@ extension MIDIComposition {
         if !current.drums {
             track.program = current.program
             track.variation = current.variation
+            track.customPatch = current.customPatch
         }
         if let first = blocks.first, let last = blocks.last {
             track.regionLayout = [MIDIRegion(startTick: first.startTick - offset,
@@ -381,6 +382,7 @@ extension MIDIComposition {
         } else if !current.drums {
             part.program = current.program
             part.variation = current.variation
+            part.customPatch = current.customPatch
         }
         part.solo = soloing
         part.follow(chords, using: pattern)

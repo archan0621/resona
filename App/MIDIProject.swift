@@ -8,7 +8,8 @@ struct MIDIProject: Codable, Equatable {
     let composition: MIDIComposition
 
     init(_ song: MIDIComposition) {
-        if !song.markers.isEmpty { version = 14 }
+        if Self.needsExtendedMix(song) { version = 15 }
+        else if !song.markers.isEmpty { version = 14 }
         else if !song.meter.changes.isEmpty { version = 13 }
         else if let tempoVersion = Self.tempoVersion(song) { version = tempoVersion }
         else if song.meter != .common { version = 10 }
@@ -44,6 +45,13 @@ struct MIDIProject: Codable, Equatable {
         return project
     }
 
+    private static func needsExtendedMix(_ song: MIDIComposition) -> Bool {
+        song.hasChannelEffects || song.stems.contains { $0.regions.contains { $0.envelope != nil } } ||
+        song.tracks.contains { track in
+            track.customPatch != nil || track.controls.contains { $0.kind != .bend && $0.kind != .modulation }
+        }
+    }
+
     private static func hasEventMutes(_ song: MIDIComposition) -> Bool {
         song.tracks.contains { track in
             track.regionLayout?.contains(where: \.isMuted) == true || track.notes.contains(where: \.isMuted)
@@ -68,7 +76,8 @@ struct MIDIProject: Codable, Equatable {
         let compatibleMeter = composition.meter == .common ? compatibleMutes : version == 10
         let compatibleTempo = Self.tempoVersion(composition).map { version == $0 } ?? compatibleMeter
         let compatibleChanges = composition.meter.changes.isEmpty ? compatibleTempo : version == 13
-        guard composition.markers.isEmpty ? compatibleChanges : version == 14 else { throw Failure.unsupported }
+        let compatibleMarkers = composition.markers.isEmpty ? compatibleChanges : version == 14
+        guard Self.needsExtendedMix(composition) ? version == 15 : compatibleMarkers else { throw Failure.unsupported }
         let song = composition
         guard song.outputEQ?.valid != false, (0...1).contains(song.outputVolume), (1...1024).contains(song.bars),
               (song.meter.changes.last?.tick ?? 0) < song.endTick,
@@ -86,7 +95,8 @@ struct MIDIProject: Codable, Equatable {
         guard Set(audioIDs).count == audioIDs.count else { throw Failure.invalid }
         for track in song.tracks {
             guard track.meter == song.meter, track.validControls(limit: end), track.performance?.valid(limit: end) != false,
-                  track.matchesAccompaniment(song.chords), track.equalizer?.valid != false, track.program < 128, (track.variation ?? 0) < 128, (0...1).contains(track.volume), (-1...1).contains(track.pan),
+                  track.matchesAccompaniment(song.chords), track.equalizer?.valid != false,
+                  track.customPatch?.valid != false, track.program < 128, (track.variation ?? 0) < 128, (0...1).contains(track.volume), (-1...1).contains(track.pan),
                   Set(track.notes.map(\.id)).count == track.notes.count else { throw Failure.invalid }
             for note in track.notes {
                 if let pitch = note.originalPitch, !(0...127).contains(pitch) { throw Failure.invalid }

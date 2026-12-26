@@ -50,7 +50,8 @@ struct MIDIVelocityEdit {
         func restoreLinkIfUnchanged(_ part: inout MIDITrack) {
             guard source.accompaniment != nil, part.accompaniment == nil,
                   part.notes == source.notes, part.regionLayout == source.regionLayout,
-                  part.drums == source.drums, part.program == source.program else { return }
+                  part.drums == source.drums, part.program == source.program,
+                  part.variation == source.variation, part.customPatch == source.customPatch else { return }
             part.accompaniment = source.accompaniment
             part.performance = source.performance
         }
