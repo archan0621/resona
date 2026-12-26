@@ -6,23 +6,40 @@ struct StepPage: Equatable {
     let end: Int
     var count: Int { (end - start + division - 1) / division }
 
-    init(tick: Int, division: Int, endTick: Int) {
+    init(tick: Int, division: Int, endTick: Int, length: Int = 16) {
         self.division = division
-        let size = division * 16
+        let size = division * length
         start = max(0, min(endTick - 1, tick)) / size * size
         end = min(endTick, start + size)
     }
 
-    func cells(_ notes: [MIDINote]) -> [Int: [Int?]] {
-        var rows = [Int: [Int?]]()
-        for note in notes where (start..<end).contains(note.startTick) {
-            let offset = note.startTick - start
-            guard offset % division == 0 else { continue }
-            let column = offset / division
-            let value = max(note.velocity, rows[note.pitch]?[column] ?? 0)
-            rows[note.pitch, default: Array(repeating: nil, count: count)][column] = value
+    func column(at tick: Int) -> Int? {
+        guard (start..<end).contains(tick), (tick - start) % division == 0 else { return nil }
+        return (tick - start) / division
+    }
+
+    struct Row {
+        var velocities: [Int?]
+        var muted = true
+        var hits: Int { velocities.compactMap { $0 }.count }
+    }
+
+    func rows(_ notes: [MIDINote]) -> [Int: Row] {
+        var rows = [Int: Row]()
+        for note in notes {
+            guard let column = column(at: note.startTick) else { continue }
+            if rows[note.pitch] == nil {
+                rows[note.pitch] = Row(velocities: Array(repeating: nil, count: count))
+            }
+            let value = max(note.velocity, rows[note.pitch]?.velocities[column] ?? 0)
+            rows[note.pitch]?.velocities[column] = value
+            if !note.isMuted { rows[note.pitch]?.muted = false }
         }
         return rows
+    }
+
+    func cells(_ notes: [MIDINote]) -> [Int: [Int?]] {
+        rows(notes).mapValues(\.velocities)
     }
 }
 
@@ -34,18 +51,19 @@ struct StepSequencerView: View {
     let editing: (Bool) -> Void
     @State private var cursor: Int?
     @State private var division = 120
+    @State private var pageLength = 16
     @State private var velocity = false
     @State private var extra = Set<Int>()
     @State private var frozenPitches: [Int]?
     @State private var editingPage: StepPage?
 
     var body: some View {
-        let page = editingPage ?? StepPage(tick: cursor ?? tick, division: division, endTick: song.endTick)
+        let page = editingPage ?? StepPage(tick: cursor ?? tick, division: division, endTick: song.endTick, length: pageLength)
         let track = song.current
-        let cells = page.cells(track.expandedNotes)
+        let rows = page.rows(track.expandedNotes)
         let primary = StepVoice.pitches(track: track, range: page.start..<page.end)
         let pitches = frozenPitches ?? (primary + extra.subtracting(primary).sorted())
-        let current = (page.start..<page.end).contains(tick) ? (tick - page.start) / division : nil
+        let current = (page.start..<page.end).contains(tick) ? (tick - page.start) / page.division : nil
         VStack(spacing: 0) {
             HStack {
                 Menu {
@@ -61,6 +79,9 @@ struct StepSequencerView: View {
                 Picker("Rate", selection: $division) {
                     ForEach([240,120,60], id: \.self) { Text("1/\(1920 / $0)").tag($0) }
                 }.labelsHidden().frame(width: 74)
+                Picker("Page Length", selection: $pageLength) {
+                    ForEach([16, 32, 64], id: \.self) { Text("\($0) Steps").tag($0) }
+                }.labelsHidden().frame(width: 92).help("Steps per page")
                 Picker("Mode", selection: $velocity) {
                     Text("On / Off").tag(false)
                     Text("Velocity").tag(true)
@@ -73,42 +94,152 @@ struct StepSequencerView: View {
                 Button { cursor = page.end } label: { Image(systemName: "chevron.right") }
                     .disabled(page.end >= song.endTick).accessibilityLabel("Next steps")
             }
+            .disabled(editingPage != nil)
             .controlSize(.small).padding(.horizontal, 10).frame(height: 35)
             Divider()
-            ScrollView([.vertical, .horizontal]) {
-                LazyVStack(spacing: 2) {
-                    ForEach(pitches, id: \.self) { pitch in
-                        let name = StepVoice.name(pitch: pitch, drums: track.drums)
-                        let color = StepVoice.color(pitch: pitch, drums: track.drums)
-                        HStack(spacing: 2) {
-                            Button { audition(pitch) } label: {
-                                HStack {
-                                    Image(systemName: StepVoice.symbol(pitch: pitch, drums: track.drums))
-                                        .foregroundStyle(color).frame(width: 28)
-                                    Text(name).lineLimit(1)
-                                    Spacer()
-                                }.padding(.horizontal, 8).frame(width: 182, height: 40).background(.white.opacity(0.07))
-                            }.buttonStyle(.plain).help("Audition " + name)
-                            StepCellRow(velocities: cells[pitch] ?? Array(repeating: nil, count: page.count),
-                                        activeStep: current, color: color, velocityMode: velocity, pitchName: name,
-                                        change: { index, value in
-                                let onset = page.start + index * page.division
-                                StepGrid.apply(to: &song, pitch: pitch, tick: onset,
-                                               length: min(page.division, page.end - onset), velocity: value)
-                                if !playing && !velocity && value != nil { audition(pitch) }
-                            }, editing: { began in
-                                editingPage = began ? page : nil
-                                frozenPitches = began ? pitches : nil
-                                editing(began)
+            ScrollView(.vertical) {
+                HStack(alignment: .top, spacing: 2) {
+                    VStack(spacing: 2) {
+                        Text("PITCH    /    STEPS")
+                            .font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary)
+                            .padding(.leading, 12).frame(width: 206, height: 18, alignment: .leading)
+                        ForEach(pitches, id: \.self) { pitch in
+                            StepRowHeader(pitch: pitch, drums: track.drums, row: rows[pitch], count: page.count,
+                                          audition: { audition(pitch) }, edit: { action in
+                                editing(true)
+                                action.apply(to: &song, page: page, pitch: pitch)
+                                editing(false)
                             })
-                            .frame(minWidth: CGFloat(page.count) * 24)
-                        }.frame(height: 40)
+                            .disabled(editingPage != nil)
+                        }
                     }
-                }.containerRelativeFrame(.horizontal) { width, _ in max(width, 184 + CGFloat(page.count) * 24) }
+                    grid(page: page, pitches: pitches, rows: rows, current: current, drums: track.drums)
+                        .frame(height: CGFloat(pitches.count) * 42 + 18)
+                }
             }.background(Color(white: 0.07))
         }
         .background(Color(white: 0.15))
         .onChange(of: song.current.id) { extra.removeAll(); cursor = nil }
         .onDisappear { if frozenPitches != nil { editing(false) } }
+    }
+
+    private func grid(page: StepPage, pitches: [Int], rows: [Int: StepPage.Row], current: Int?, drums: Bool) -> some View {
+        ScrollViewReader { reader in
+            ScrollView(.horizontal) {
+                VStack(spacing: 2) {
+                    HStack(spacing: 0) {
+                        ForEach(0..<page.count, id: \.self) { index in
+                            Text("\(index + 1)")
+                                .font(.system(size: 10, weight: index % 4 == 0 ? .bold : .regular, design: .monospaced))
+                                .foregroundStyle(current == index ? Color.cyan : .white.opacity(index % 4 == 0 ? 0.9 : 0.5))
+                                .frame(maxWidth: .infinity).id("step-\(index)")
+                        }
+                    }.frame(height: 18)
+                    ForEach(pitches, id: \.self) { pitch in
+                        StepCellRow(velocities: rows[pitch]?.velocities ?? Array(repeating: nil, count: page.count),
+                                    activeStep: current, color: StepVoice.color(pitch: pitch, drums: drums),
+                                    velocityMode: velocity, pitchName: StepVoice.name(pitch: pitch, drums: drums),
+                                    change: { index, value in
+                            let onset = page.start + index * page.division
+                            StepGrid.apply(to: &song, pitch: pitch, tick: onset,
+                                           length: min(page.division, page.end - onset), velocity: value)
+                            if !playing && !velocity && value != nil { audition(pitch) }
+                        }, editing: { began in
+                            editingPage = began ? page : nil
+                            frozenPitches = began ? pitches : nil
+                            editing(began)
+                        })
+                        .opacity(rows[pitch]?.muted == true ? 0.56 : 1)
+                    }
+                }
+                .containerRelativeFrame(.horizontal) { width, _ in max(width, CGFloat(page.count) * 24) }
+            }
+            .onChange(of: page, initial: true) {
+                guard editingPage == nil else { return }
+                let index = cursor == nil ? current ?? 0 : 0
+                reader.scrollTo("step-\(index)")
+            }
+            .onChange(of: current) {
+                if cursor == nil, playing, editingPage == nil, let current { reader.scrollTo("step-\(current)") }
+            }
+        }
+    }
+}
+
+private struct StepRowHeader: View {
+    let pitch: Int
+    let drums: Bool
+    let row: StepPage.Row?
+    let count: Int
+    let audition: () -> Void
+    let edit: (StepRowEdit) -> Void
+
+    private var name: String { StepVoice.name(pitch: pitch, drums: drums) }
+    private var color: Color { StepVoice.color(pitch: pitch, drums: drums) }
+    private var muted: Bool { row?.muted == true }
+    private var hits: Int { row?.hits ?? 0 }
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Button(action: audition) {
+                HStack(spacing: 6) {
+                    Image(systemName: StepVoice.symbol(pitch: pitch, drums: drums))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(color).frame(width: 23, height: 26)
+                        .background(color.opacity(0.13), in: RoundedRectangle(cornerRadius: 4))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(name).font(.system(size: 11, weight: .medium)).lineLimit(1)
+                        Text("\(pitch)  ·  \(hits)/\(count)").font(.system(size: 9, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                }.frame(height: 38).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Audition " + name).help("Audition " + name)
+            Button { edit(muted ? .unmute : .mute) } label: {
+                Text("M").font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(muted ? Color.black : .white)
+                    .frame(width: 20, height: 21)
+                    .background(muted ? Color.cyan : .white.opacity(0.09), in: RoundedRectangle(cornerRadius: 4))
+            }
+            .disabled(row == nil)
+            .help(muted ? "Unmute steps on this page" : "Mute steps on this page")
+            .accessibilityLabel((muted ? "Unmute " : "Mute ") + name)
+            HStack(spacing: 0) {
+                rotation(left: true)
+                rotation(left: false)
+            }
+            .background(.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 4))
+            .disabled(row == nil || count < 2)
+            Menu { actions } label: {
+                Image(systemName: "ellipsis").frame(width: 18, height: 21)
+            }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .help("Edit steps on this page").accessibilityLabel("Edit " + name)
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 6)
+        .frame(width: 206, height: 40)
+        .background(Color(white: 0.16))
+        .overlay(alignment: .leading) { Rectangle().fill(color).frame(width: 2) }
+        .contextMenu { actions }
+    }
+
+    private func rotation(left: Bool) -> some View {
+        Button { edit(left ? .rotateLeft : .rotateRight) } label: {
+            Image(systemName: left ? "chevron.left" : "chevron.right")
+                .font(.system(size: 9, weight: .semibold))
+                .frame(width: 18, height: 21).contentShape(Rectangle())
+        }
+        .help(left ? "Rotate one step left" : "Rotate one step right")
+        .accessibilityLabel("Rotate \(name) " + (left ? "left" : "right"))
+    }
+
+    @ViewBuilder private var actions: some View {
+        Button("Randomize Steps") { edit(.randomize) }.disabled(row == nil || count < 2)
+        Button("Reverse Steps") { edit(.reverse) }.disabled(row == nil || count < 2)
+        Divider()
+        Button("Fill Empty Steps") { edit(.fill) }.disabled(hits == count)
+        Button("Clear Steps", role: .destructive) { edit(.clear) }.disabled(row == nil)
     }
 }
