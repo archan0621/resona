@@ -83,7 +83,7 @@ extension MIDIComposition {
     /// Return absolute ticks. Preserve authored anchors even when their tempo
     /// matches the preceding section, but avoid inserting redundant resets.
     /// Only ramps cut by a boundary need their sampled playback events.
-    private func tempoSlice(_ range: Range<Int>, after preceding: MIDITempoPoint? = nil) -> [MIDITempoPoint] {
+    func tempoSlice(_ range: Range<Int>, after preceding: MIDITempoPoint? = nil) -> [MIDITempoPoint] {
         guard !range.isEmpty else { return [] }
         let lower = range.lowerBound
         let upper = range.upperBound
