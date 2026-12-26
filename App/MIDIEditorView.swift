@@ -746,7 +746,8 @@ struct MIDIEditorView: View {
                     MIDIControllerLane(song: $workspace.composition, parameter: $laneParameter, kind: kind,
                                        beatWidth: beatWidth, scrollX: scrollX,
                                        playhead: playheadFraction * gridWidth,
-                                       recording: take?.controls ?? [], editing: editVelocity)
+                                       recording: take?.controls ?? [], editing: editVelocity,
+                                       selection: selectedTime, grid: snapTicks)
                         .id(kind)
                 } else if showsVelocity {
                     MIDIVelocityLane(song: $workspace.composition, parameter: $laneParameter, scope: rollScope, selected: selectedNotes,
