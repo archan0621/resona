@@ -1009,6 +1009,13 @@ struct MIDIEditorView: View {
         .background(MIDIKeyInput { event in
             guard !readingAudio else { return false }
             let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+            if event.type == .keyDown, [43, 47].contains(event.keyCode),
+               modifiers.isEmpty || modifiers == .option, take == nil, !rendering,
+               !(event.window?.firstResponder is NSTextView) {
+                seek(to: composition.shuttleTick(from: transport.tick(bpm: composition.bpm),
+                                                 forward: event.keyCode == 47, byBeat: modifiers == .option))
+                return true
+            }
             // Canvas selections can outlive the SwiftUI focus that receives delete commands.
             if event.type == .keyDown, modifiers.isEmpty, event.keyCode == 51 || event.keyCode == 117,
                !(event.window?.firstResponder is NSTextView), canDeleteSelection {
@@ -1120,6 +1127,8 @@ struct MIDIEditorView: View {
 
     private var playbackButtons: some View {
         HStack(spacing: 1) {
+            TransportShuttle(song: composition, transport: transport, seek: seek)
+                .disabled(take != nil || rendering)
             Button { seek(to: 0) } label: { controlIcon("backward.end.fill") }
                 .keyboardShortcut(.return, modifiers: [])
                 .disabled(take != nil || rendering)
