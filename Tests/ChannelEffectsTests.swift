@@ -153,3 +153,76 @@ extension ChannelEffectsTests {
         XCTAssertTrue(blocked.entries.isEmpty)
     }
 }
+
+extension ChannelEffectsTests {
+    func testMixSnapshotsMatchByIdentityAfterTrackAndClipEdits() {
+        var song = MIDIComposition()
+        song.tracks.append(MIDITrack(program: 24, muted: true, volume: 0.6, pan: -0.1))
+        song.tracks.append(MIDITrack(program: 18, volume: 0.7))
+        song.current.solo = true
+        song.current.equalizer = ChannelEQ(effects: ChannelEffects(delayMix: 30), gain: -4)
+        song.stems = [AudioStem(name: "Guide", bookmark: Data([1]), scoped: false, rate: 44100,
+                               frames: 44100, peaks: Data(), regions: [], volume: 0.45, pan: 0.5, muted: true)]
+        song.outputVolume = 0.75
+        let insert = HostedEffect(component: .init(subtype: 1, manufacturer: 2, name: "Test"), bypassed: true)
+        song.outputEQ = ChannelEQ(audioUnit: insert)
+        let a = MixerSnapshot(song)
+        var edited = song
+        edited.tracks.removeLast()
+        edited.tracks.swapAt(0, 1)
+        edited.tracks[0].muted = false
+        edited.tracks[0].volume = 0.5
+        edited.tracks[1].solo = false
+        edited.tracks[1].equalizer = nil
+        edited.tracks[1].program = 5
+        edited.tracks[1].notes = [MIDINote(pitch: 60, startTick: 480)]
+        edited.stems[0].regions = [AudioRegion(startTick: 960, firstFrame: 100, endFrame: 4000)]
+        edited.stems[0].pan = -1
+        edited.stems[0].muted = false
+        edited.outputVolume = 1
+        edited.outputEQ = nil
+        let extra = MIDITrack(program: 48, volume: 0.34, pan: 0.46)
+        edited.tracks.append(extra)
+        let b = MixerSnapshot(edited)
+        XCTAssertFalse(a.matches(edited))
+        let recalled = a.recalling(in: edited)
+        XCTAssertTrue(a.matches(recalled))
+        XCTAssertEqual(recalled.tracks.map(\.id), edited.tracks.map(\.id))
+        XCTAssertEqual(recalled.tracks[0], song.tracks[1])
+        XCTAssertEqual(recalled.tracks[1].equalizer, song.current.equalizer)
+        XCTAssertTrue(recalled.tracks[1].solo)
+        XCTAssertEqual(recalled.tracks[1].program, 5)
+        XCTAssertEqual(recalled.tracks[1].notes, edited.tracks[1].notes)
+        XCTAssertEqual(recalled.tracks[2], extra)
+        XCTAssertEqual(recalled.stems[0].regions, edited.stems[0].regions)
+        XCTAssertEqual(recalled.stems[0].pan, 0.5)
+        XCTAssertTrue(recalled.stems[0].muted)
+        XCTAssertEqual(recalled.outputVolume, 0.75)
+        XCTAssertEqual(recalled.outputEQ?.audioUnit, insert)
+        XCTAssertEqual(b.recalling(in: recalled), edited)
+    }
+
+    @MainActor
+    func testRecallingAllStripControlsIsOneUndoAndRedo() {
+        var song = MIDIComposition()
+        song.tracks.append(MIDITrack(program: 17))
+        let target = MixerSnapshot(song)
+        var mixed = song
+        mixed.tracks[0].volume = 0.3
+        mixed.tracks[1].pan = -0.5
+        mixed.outputEQ = ChannelEQ(effects: ChannelEffects(reverbMix: 15))
+        let workspace = MIDIWorkspace(mixed)
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        workspace.undoManager = undo
+        undo.beginUndoGrouping()
+        workspace.composition = target.recalling(in: workspace.composition)
+        undo.endUndoGrouping()
+        XCTAssertEqual(workspace.composition, song)
+        undo.undo()
+        XCTAssertEqual(workspace.composition, mixed)
+        XCTAssertFalse(undo.canUndo)
+        undo.redo()
+        XCTAssertEqual(workspace.composition, song)
+    }
+}

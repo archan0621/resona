@@ -36,6 +36,8 @@ struct MixerView: View {
                 }
                 .labelsHidden().pickerStyle(.segmented).frame(width: 200)
                 Spacer()
+                MixerSnapshotBar(song: $song)
+                Divider().frame(height: 14)
                 Button("Clear Solo") {
                     var next = song
                     for i in next.tracks.indices { next.tracks[i].solo = false }
@@ -455,5 +457,146 @@ private struct ProcessingMenu: View {
         .alert("Processing Presets", isPresented: Binding(
             get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } }
         )) { Button("OK") {} } message: { Text(errorMessage ?? "") }
+    }
+}
+
+private protocol SnapshotChannel: Identifiable where ID == UUID {
+    var volume: Float { get set }
+    var pan: Float { get set }
+    var muted: Bool { get set }
+    var solo: Bool { get set }
+    var equalizer: ChannelEQ? { get set }
+}
+
+extension MIDITrack: SnapshotChannel {}
+extension AudioStem: SnapshotChannel {}
+
+/// Capture just the routing-independent strip controls. Notes, clips and instruments
+/// can change between recalls, including moving a track or inserting another one.
+struct MixerSnapshot {
+    private struct Strip: Equatable {
+        let volume: Float
+        let pan: Float
+        let muted: Bool
+        let solo: Bool
+        let eq: ChannelEQ?
+
+        init(_ channel: some SnapshotChannel) {
+            volume = channel.volume
+            pan = channel.pan
+            muted = channel.muted
+            solo = channel.solo
+            eq = channel.equalizer
+        }
+
+        func apply(to channel: inout some SnapshotChannel) {
+            channel.volume = volume
+            channel.pan = pan
+            channel.muted = muted
+            channel.solo = solo
+            channel.equalizer = eq
+        }
+    }
+
+    private var channels = [UUID: Strip]()
+    private let outputVolume: Float
+    private let outputEQ: ChannelEQ?
+
+    init(_ song: MIDIComposition) {
+        outputVolume = song.outputVolume
+        outputEQ = song.outputEQ
+        for track in song.tracks { channels[track.id] = Strip(track) }
+        for stem in song.stems { channels[stem.id] = Strip(stem) }
+    }
+
+    func matches(_ song: MIDIComposition) -> Bool {
+        outputVolume == song.outputVolume && outputEQ == song.outputEQ &&
+            song.tracks.allSatisfy { matches($0) } && song.stems.allSatisfy { matches($0) }
+    }
+
+    private func matches(_ channel: some SnapshotChannel) -> Bool {
+        guard let saved = channels[channel.id] else { return true }
+        return saved == Strip(channel)
+    }
+
+    func recalling(in song: MIDIComposition) -> MIDIComposition {
+        var next = song
+        for (i, track) in song.tracks.enumerated() where !matches(track) {
+            channels[track.id]?.apply(to: &next.tracks[i])
+        }
+        for (i, stem) in song.stems.enumerated() where !matches(stem) {
+            channels[stem.id]?.apply(to: &next.stems[i])
+        }
+        next.outputVolume = outputVolume
+        next.outputEQ = outputEQ
+        return next
+    }
+}
+
+private struct MixerSnapshotBar: View {
+    @Binding var song: MIDIComposition
+    @Environment(\.undoManager) private var undo
+    @State private var slots: [Slot: MixerSnapshot] = [:]
+
+    private enum Slot: String, CaseIterable { case a = "A", b = "B" }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text("Mix").foregroundStyle(.secondary)
+            ForEach(Slot.allCases, id: \.self) { slot in
+                button(slot)
+            }
+            Menu {
+                ForEach(Slot.allCases, id: \.self) { slot in
+                    Button("Store Current Mix in \(slot.rawValue)") { slots[slot] = MixerSnapshot(song) }
+                }
+                Divider()
+                ForEach(Slot.allCases, id: \.self) { slot in
+                    Button("Clear Mix \(slot.rawValue)") { slots[slot] = nil }
+                        .disabled(slots[slot] == nil)
+                }
+                Divider()
+                Text("Snapshots last until the mixer closes.")
+            } label: {
+                Image(systemName: "chevron.down").frame(width: 15)
+            }
+            .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
+            .accessibilityLabel("Manage Mix Snapshots")
+            .help("Update or clear A and B. Snapshots last until the mixer closes.")
+        }
+    }
+
+    private func button(_ slot: Slot) -> some View {
+        let name = slot.rawValue
+        let snapshot = slots[slot]
+        let active = snapshot?.matches(song) == true
+        return Button {
+            if let snapshot {
+                guard !snapshot.matches(song) else { return }
+                // One assignment registers one workspace undo across all affected strips.
+                song = snapshot.recalling(in: song)
+                undo?.setActionName("Recall Mix \(name)")
+            } else {
+                slots[slot] = MixerSnapshot(song)
+            }
+        } label: {
+            Text(name).fontWeight(.semibold)
+                .foregroundStyle(active ? Color.black : Color.primary)
+                .frame(width: 27, height: 19)
+                .background(active ? Color.mint : Color.white.opacity(snapshot == nil ? 0.04 : 0.18),
+                            in: RoundedRectangle(cornerRadius: 4))
+                .overlay {
+                    if snapshot == nil {
+                        RoundedRectangle(cornerRadius: 4).strokeBorder(.secondary, style: StrokeStyle(dash: [3]))
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Mix Snapshot \(name)")
+        .accessibilityValue(snapshot == nil ? "Empty" : (active ? "Current" : "Saved"))
+        .help(snapshot == nil
+              ? "Store the current mix in \(name) until the mixer closes."
+              : "Recall mix \(name), including levels, pan, mute, solo, effects and output. New channels stay unchanged.")
     }
 }
