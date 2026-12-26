@@ -2806,6 +2806,20 @@ struct MIDIEditorView: View {
         let part = composition.tracks[track]
         let destination = region.endTick..<(region.endTick + region.durationTicks)
         let isTarget = selectedRegions == [RegionKey(track: part.id, region: region.id)]
+        if part.session != nil {
+            Button("Edit in Session Player") {
+                focusRegion(region.id, track: track)
+                showsMixer = false
+                editorPane = .session
+            }.disabled(take != nil || rendering)
+            Button("Convert to Independent MIDI") {
+                composition.tracks[track].session = nil
+                focusRegion(region.id, track: track)
+                showsMixer = false
+                editorPane = .roll
+            }.disabled(take != nil || rendering)
+            Divider()
+        }
         Button((region.isMuted ? "Unmute Region" : "Mute Region") + (isTarget ? "    ⌃M" : "")) {
             focusRegion(region.id, track: track)
             muteSelection(!region.isMuted)
@@ -2962,7 +2976,8 @@ struct MIDIEditorView: View {
             let path = Path(roundedRect: rect, cornerRadius: 5)
             let focused = selectedRegions.contains(RegionKey(track: part.id, region: block.id))
             let index = composition.tracks.firstIndex { $0.id == part.id } ?? 0
-            let trackColor = part.trackColor?.color ?? (layered ? rollColor(index) : Color(red: 0.28, green: 0.83, blue: 0.47))
+            let defaultColor: Color? = part.session == nil ? nil : TrackColor.gold.color
+            let trackColor = part.trackColor?.color ?? defaultColor ?? (layered ? rollColor(index) : Color(red: 0.28, green: 0.83, blue: 0.47))
             let soloed = soloTargets.contains(RegionKey(track: part.id, region: block.id))
             let trackMuted = part.muted || (regionSolo.mode == .off ? composition.soloing && !part.solo : !soloed)
             let color = block.isMuted || trackMuted ? Color.gray : trackColor
