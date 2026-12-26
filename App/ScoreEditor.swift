@@ -178,7 +178,14 @@ struct ScoreEditor: View {
                 if case .active(let point) = phase { hoverPitch = ScoreLayout.pitch(y: point.y - 100) }
                 else { hoverPitch = nil }
             }
-            .accessibilityElement(children: .ignore)
+            .accessibilityChildren {
+                ScoreAccessibility(glyphs: glyphs, selection: selection, select: { select([$0]) },
+                                   transpose: { id, delta in
+                    select([id])
+                    if ScoreEditing.move(in: &song, ids: [id], ticks: 0, semitones: delta),
+                       let note = song.current.notes.first(where: { $0.id == id }) { play(note.pitch) }
+                })
+            }
             .accessibilityLabel("Score bar \(number + 1)")
             .accessibilityValue("\(notes.count) notes")
             .accessibilityAction(named: "Go to bar") { seek(ticks.lowerBound) }

@@ -92,6 +92,18 @@ final class ScoreBarTests: XCTestCase {
         XCTAssertEqual(bass.map(\.showStem), [false, true])
     }
 
+    func testMixedLengthsRetainTheirStemsAndTinyGapsDoNotProduceFlags() {
+        let notes = [MIDINote(pitch: 60, startTick: 0, durationTicks: 479),
+                     MIDINote(pitch: 64, startTick: 0, durationTicks: 240),
+                     MIDINote(pitch: 65, startTick: 480)]
+        let events = ScoreMeasure(notes: notes, ticks: 0..<1920, meter: .common, preferFlats: false).events
+        let glyphs = ScoreGlyph.arrange(events: events, ticks: 0..<1920, width: 502, flats: false)
+        let heads = glyphs.filter { $0.event.tick == 0 && !$0.event.bass }
+        XCTAssertEqual(heads.filter(\.showStem).count, 2)
+        XCTAssertFalse(glyphs.contains { $0.event.pitch == nil && $0.event.duration == 1 })
+        XCTAssertEqual(Set(chord([60, 61, 62]).map(\.center.x)).count, 3)
+    }
+
     func testAdjacentAccidentalsOccupyDistinctAbsoluteColumns() {
         for flats in [false, true] {
             let glyphs = chord([61, 63], flats: flats)

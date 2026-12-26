@@ -73,20 +73,26 @@ struct ScoreGlyph {
                 event.pitch.map { ScoreLayout.y(pitch: $0, preferFlats: flats) } ?? middle
             }
             let up = heights.reduce(0, +) / CGFloat(group.count) >= middle
-            var shifted = false
+            let sameLength = group.allSatisfy { $0.duration == group[0].duration }
+            var heads: [CGFloat] = []
             var columns: [CGFloat] = []
             for (i, event) in group.enumerated() {
                 let y = heights[i]
-                shifted = i > 0 && abs(heights[i - 1] - y) < 9 && !shifted
+                if event.pitch == nil && event.duration < 30 && event.duration < ticks.count { continue }
+                var head = 0
+                while head < heads.count && abs(heads[head] - y) < 9 { head += 1 }
+                if head == heads.count { heads.append(y) } else { heads[head] = y }
+                let shift = CGFloat(head) * 10
                 let x = ScoreLayout.x(tick: event.tick, ticks: ticks, width: width)
                 var column = 0
                 if event.accidental != nil {
                     while column < columns.count && abs(columns[column] - y) < 18 { column += 1 }
                     if column == columns.count { columns.append(y) } else { columns[column] = y }
                 }
-                let stem = group.count == 1 || (up ? i == 0 : i == group.count - 1)
-                glyphs.append(Self(event: event, center: CGPoint(x: x + (shifted ? 10 : 0), y: y + 100),
-                                   stemUp: up, showStem: stem, accidentalOffset: 12 + CGFloat(column) * 10 + (shifted ? 10 : 0)))
+                let direction = sameLength ? up : i >= group.count / 2
+                let stem = !sameLength || (up ? i == 0 : i == group.count - 1)
+                glyphs.append(Self(event: event, center: CGPoint(x: x + shift, y: y + 100),
+                                   stemUp: direction, showStem: stem, accidentalOffset: 12 + CGFloat(column) * 10 + shift))
             }
         }
         return glyphs
@@ -122,20 +128,23 @@ struct ScoreBar: View {
             for top: CGFloat in [200, 290] {
                 for i in 0...4 { line(0, top + CGFloat(i) * 10, width, 0.75) }
                 ScoreSymbols.clef(in: &context, x: 6, top: top, bass: top == 290, ink: ink)
-                text(String(meter.numerator), 52, top + 10, 22)
-                text(String(meter.denominator), 52, top + 30, 22)
+                text(String(meter.numerator), 46, top + 10, 22)
+                text(String(meter.denominator), 46, top + 30, 22)
             }
             line(0, 200, 1, 131)
             line(width - 1, 200, 1, 131)
             if bar == song.bars - 1 { line(width - 6, 200, 3, 131) }
             text(String(bar + 1), 14, 170, 13)
             if let key = song.key(at: ticks.lowerBound) { text(key.shortName, 50, 170, 13) }
+            let beams = ScoreBeams(glyphs: glyphs, meter: meter, ticks: ticks)
+            beams.draw(in: &context, ink: ink)
             for glyph in glyphs {
                 let event = glyph.event
                 let duration = event.dotted ? event.baseDuration * 3 / 2 : event.baseDuration
                 let point = glyph.center
                 guard let pitch = event.pitch else {
                     ScoreSymbols.rest(in: &context, center: point, duration: duration, ink: ink)
+                    if event.triplet { text("3", point.x, point.y - 32, 12) }
                     continue
                 }
                 let selected = event.id.map(selection.contains) ?? false
@@ -147,8 +156,8 @@ struct ScoreBar: View {
                     text(accidental, point.x - glyph.accidentalOffset, point.y - 1, 17, color)
                 }
                 ScoreSymbols.note(in: &context, center: point, duration: duration,
-                                  stemUp: glyph.stemUp, showStem: glyph.showStem, ink: color)
-                if event.triplet { text("3", point.x, point.y + (glyph.stemUp ? -48 : 48), 12, color) }
+                                  stemUp: glyph.stemUp, showStem: glyph.showStem && !beams.contains(glyph), ink: color)
+                if event.triplet && !beams.contains(glyph) { text("3", point.x, point.y + (glyph.stemUp ? -48 : 48), 12, color) }
                 if event.tiedTo || (event.tiedFrom && event.tick == ticks.lowerBound) {
                     let sign: CGFloat = glyph.stemUp ? 1 : -1
                     func tie(_ a: CGFloat, _ b: CGFloat) {
