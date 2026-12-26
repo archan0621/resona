@@ -10,6 +10,7 @@ struct ResonaApp: App {
             ResonaWorkspace()
         }
         .defaultSize(width: 1280, height: 820)
+        .windowResizability(.contentMinSize)
         .windowToolbarStyle(.unifiedCompact(showsTitle: true))
         .commands {
             ProjectCommands()
@@ -21,10 +22,22 @@ struct ResonaApp: App {
 private struct ResonaWorkspace: View {
     @StateObject private var handoff = MasterHandoff()
     @State private var projectActions: ProjectActions?
+    @State private var editorWidth: CGFloat = 740
+
+    private var minimumSize: CGSize {
+        switch handoff.tab {
+        case .midi: CGSize(width: editorWidth, height: 520)
+        case .autoMaster: CGSize(width: 880, height: 460)
+        case .compare: CGSize(width: 700, height: 420)
+        case .master: CGSize(width: 740, height: 460)
+        }
+    }
 
     var body: some View {
-        WorkspacePages(tab: handoff.tab, handoff: handoff, projectActions: $projectActions)
-            .frame(minWidth: 740, maxWidth: .infinity, minHeight: 460, maxHeight: .infinity)
+        WorkspacePages(tab: handoff.tab, handoff: handoff,
+                       destination: WorkspaceDestination(actions: $projectActions, width: $editorWidth))
+            .frame(minWidth: minimumSize.width, maxWidth: .infinity,
+                   minHeight: minimumSize.height, maxHeight: .infinity)
             .focusedSceneValue(\.workspaceTab, $handoff.tab)
             .focusedSceneValue(\.projectActions, handoff.tab == .midi ? projectActions : nil)
             .toolbar {
@@ -50,7 +63,7 @@ private struct ResonaWorkspace: View {
 private struct WorkspacePages: NSViewControllerRepresentable {
     let tab: MasterHandoff.Tab
     let handoff: MasterHandoff
-    @Binding var projectActions: ProjectActions?
+    let destination: WorkspaceDestination
 
     final class Container: NSViewController {
         var pages = [MasterHandoff.Tab: NSViewController]()
@@ -73,36 +86,53 @@ private struct WorkspacePages: NSViewControllerRepresentable {
             pages[tab] = page
             active = tab
             addChild(page)
-            page.view.frame = view.bounds
-            page.view.autoresizingMask = [.width, .height]
-            view.addSubview(page.view)
-            view.window?.makeFirstResponder(page.view)
+            let content = page.view
+            content.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(content)
+            NSLayoutConstraint.activate([
+                content.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                content.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                content.topAnchor.constraint(equalTo: view.topAnchor),
+                content.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+            ])
+            view.window?.makeFirstResponder(content)
         }
     }
 
     func makeNSViewController(context: Context) -> Container { Container() }
 
+    private func host<Content: View>(_ content: Content) -> NSViewController {
+        let page = NSHostingController(rootView: content)
+        // Only the window scene owns size limits. Inactive pages must not constrain it.
+        page.sizingOptions = []
+        return page
+    }
+
     func updateNSViewController(_ controller: Container, context: Context) {
         controller.select(tab) {
             switch tab {
             case .midi:
-                NSHostingController(rootView: MIDIEditorView(handoff: handoff)
-                    .environment(\.workspaceProjectActions, $projectActions))
-            case .autoMaster: NSHostingController(rootView: AutoMasterView(handoff: handoff))
-            case .compare: NSHostingController(rootView: ContentView())
-            case .master: NSHostingController(rootView: MasteringView())
+                host(MIDIEditorView(handoff: handoff).environment(\.workspaceDestination, destination))
+            case .autoMaster: host(AutoMasterView(handoff: handoff))
+            case .compare: host(ContentView())
+            case .master: host(MasteringView())
             }
         }
     }
 }
 
-// Publish the editor's menu actions to the window scene across the hosting boundary.
+// Publish the editor's menu actions and minimum size across the hosting boundary.
+private struct WorkspaceDestination {
+    let actions: Binding<ProjectActions?>
+    let width: Binding<CGFloat>
+}
+
 private struct WorkspaceProjectKey: EnvironmentKey {
-    static var defaultValue: Binding<ProjectActions?>? { nil }
+    static var defaultValue: WorkspaceDestination? { nil }
 }
 
 private extension EnvironmentValues {
-    var workspaceProjectActions: Binding<ProjectActions?>? {
+    var workspaceDestination: WorkspaceDestination? {
         get { self[WorkspaceProjectKey.self] }
         set { self[WorkspaceProjectKey.self] = newValue }
     }
@@ -110,12 +140,16 @@ private extension EnvironmentValues {
 
 struct WorkspaceProjectBridge: View {
     let actions: ProjectActions?
-    @Environment(\.workspaceProjectActions) private var destination
+    let minimumWidth: CGFloat
+    @Environment(\.workspaceDestination) private var destination
 
     var body: some View {
         Color.clear.allowsHitTesting(false)
             .onChange(of: [actions != nil, actions?.previous != nil], initial: true) { _, _ in
-                destination?.wrappedValue = actions
+                destination?.actions.wrappedValue = actions
+            }
+            .onChange(of: minimumWidth, initial: true) { _, width in
+                destination?.width.wrappedValue = width
             }
     }
 }
