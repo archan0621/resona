@@ -132,7 +132,10 @@ private struct MixerStrip: View {
             }
             .frame(maxWidth: .infinity).frame(height: 17)
             .background(.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 4))
-            ChannelEQSlot(title: title, value: $eq, open: openEQ)
+            HStack(spacing: 3) {
+                ChannelEQSlot(title: title, value: $eq, open: openEQ)
+                ChannelEffectsSlot(title: title, eq: $eq, editing: editing)
+            }
             Group {
                 if let pan { knob(pan) }
                 else { Image(systemName: "hifispeaker.2.fill").font(.title3).foregroundStyle(.secondary) }

@@ -39,6 +39,17 @@ struct ChannelEQ: Codable, Equatable, Sendable {
         }
     }
 
+    var effects: ChannelEffects?
+    var audioUnit: HostedEffect?
+    var hasEffects: Bool { effects != nil || audioUnit != nil }
+
+    func replacingCurve(with curve: ChannelEQ = ChannelEQ()) -> ChannelEQ {
+        var result = curve
+        result.effects = effects
+        result.audioUnit = audioUnit
+        return result
+    }
+
     var bypassed = false
     var gain: Double = 0
     var bands = [
@@ -48,6 +59,7 @@ struct ChannelEQ: Codable, Equatable, Sendable {
     ]
 
     var valid: Bool {
+        effects?.valid != false && audioUnit?.valid != false &&
         bands.count == Kind.allCases.count && (-18...18).contains(gain) && bands.allSatisfy {
             (20...20000).contains($0.frequency) && (-18...18).contains($0.gain) && (0.05...5).contains($0.width)
         }
@@ -79,19 +91,29 @@ struct ChannelEQ: Codable, Equatable, Sendable {
 final class EqualizerBus {
     let input = AVAudioMixerNode()
     let unit = AVAudioUnitEQ(numberOfBands: ChannelEQ.Kind.allCases.count)
+    let ambience = ChannelAmbience()
+    let insert: HostedInsert
     private var applied: ChannelEQ?
 
     init(engine: AVAudioEngine, output: AVAudioMixerNode, format: AVAudioFormat?) {
+        insert = HostedInsert(engine: engine, output: output, format: format)
         engine.attach(input)
         engine.attach(unit)
+        engine.attach(ambience.delay)
+        engine.attach(ambience.reverb)
         engine.connect(input, to: unit, format: format)
-        engine.connect(unit, to: output, format: format)
+        engine.connect(unit, to: ambience.delay, format: format)
+        engine.connect(ambience.delay, to: ambience.reverb, format: format)
+        engine.connect(ambience.reverb, to: insert.input, format: format)
         unit.bypass = true
     }
 
     func update(_ value: ChannelEQ?) {
         guard value != applied else { return }
-        (value ?? ChannelEQ()).apply(to: unit)
+        if value?.effects != applied?.effects { ambience.update(value?.effects) }
+        if value?.audioUnit != applied?.audioUnit { insert.update(value?.audioUnit) }
+        let next = value ?? ChannelEQ()
+        if next != next.replacingCurve(with: applied ?? ChannelEQ()) { next.apply(to: unit) }
         applied = value
     }
 }

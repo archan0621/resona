@@ -64,7 +64,7 @@ struct ChannelEQSlot: View {
         .help("Channel EQ · Click to edit · Right-click to bypass or reset")
         .contextMenu {
             Button(setting.bypassed ? "Enable EQ" : "Bypass EQ") { value?.bypassed.toggle() }.disabled(value == nil)
-            Button("Reset EQ") { value = nil }.disabled(value == nil)
+            Button("Reset EQ") { value = setting.hasEffects ? setting.replacingCurve() : nil }.disabled(value == nil)
         }
         .onChange(of: value, initial: true) {
             response = value == nil ? [] : EQResponse.shared.measure(setting, frequencies: (0...320).map {
@@ -172,10 +172,10 @@ struct ChannelEQEditor: View {
                     })
                 Button("Compare") {
                     let previous = eq
-                    eq = alternate ?? ChannelEQ()
+                    eq = previous.replacingCurve(with: alternate ?? ChannelEQ())
                     alternate = previous
                 }.help("Swap the current settings with the alternate curve, initially flat")
-                Button("Reset") { alternate = eq; eq = ChannelEQ() }
+                Button("Reset") { alternate = eq; eq = eq.replacingCurve() }
                 Button(action: close) { Image(systemName: "xmark") }.accessibilityLabel("Close EQ")
             }
             HStack(spacing: 5) {

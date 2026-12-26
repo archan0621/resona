@@ -24,11 +24,8 @@ struct StereoPeak: Equatable, Sendable {
 private final class PeakReader: Sendable {
     private let pending = OSAllocatedUnfairLock(initialState: StereoPeak())
 
-    let spectrum = OSAllocatedUnfairLock<SpectrumCapture?>(initialState: nil)
-
     func attach(_ node: AVAudioNode) {
-        node.installTap(onBus: 0, bufferSize: 1024, format: nil) { [pending, spectrum] buffer, _ in
-            _ = spectrum.withLockIfAvailableUnchecked { $0?.append(buffer) }
+        node.installTap(onBus: 0, bufferSize: 1024, format: nil) { [pending] buffer, _ in
             let new = StereoPeak(buffer)
             _ = pending.withLockIfAvailable { $0.combine(new) }
         }
@@ -64,7 +61,7 @@ final class MixerLevels {
         buses[id] = bus
         if !offline {
             let reader = PeakReader()
-            reader.attach(bus.unit)
+            reader.attach(bus.ambience.reverb)
             readers[id] = reader
         }
         return bus.input
@@ -84,22 +81,14 @@ final class MixerLevels {
         }
         guard let bus else { return nil }
         let capture = SpectrumCapture()
-        if case .track(let id) = target, position == .post, let reader = readers[id] {
-            // A node supports one tap, so use the existing channel meter for post-EQ samples.
-            reader.spectrum.withLock { $0 = capture }
-        } else {
-            let node: AVAudioNode = position == .pre ? bus.input : bus.unit
-            node.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in capture.append(buffer) }
-            tappedNode = node
-        }
+        let node: AVAudioNode = position == .pre ? bus.input : bus.unit
+        node.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in capture.append(buffer) }
+        tappedNode = node
         analysis = (target, position, capture)
         return capture
     }
 
     func stopAnalysis() {
-        if let analysis, case .track(let id) = analysis.target {
-            readers[id]?.spectrum.withLock { $0 = nil }
-        }
         tappedNode?.removeTap(onBus: 0)
         tappedNode = nil
         analysis = nil
@@ -108,10 +97,19 @@ final class MixerLevels {
     func remove(_ id: UUID, from engine: AVAudioEngine) {
         guard let bus = buses.removeValue(forKey: id) else { return }
         if analysis?.target == .track(id) { stopAnalysis() }
-        if readers.removeValue(forKey: id) != nil { bus.unit.removeTap(onBus: 0) }
+        if readers.removeValue(forKey: id) != nil { bus.ambience.reverb.removeTap(onBus: 0) }
         tracks[id] = nil
         engine.detach(bus.input)
         engine.detach(bus.unit)
+        engine.detach(bus.ambience.delay)
+        engine.detach(bus.ambience.reverb)
+        bus.insert.detach()
+    }
+
+    func checkInserts() throws {
+        if let issue = stereo?.insert.issue ?? buses.values.lazy.compactMap({ $0.insert.issue }).first {
+            throw issue
+        }
     }
 
     func apply(_ song: MIDIComposition) {
