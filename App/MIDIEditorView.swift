@@ -1491,6 +1491,10 @@ struct MIDIEditorView: View {
                                     track: composition.current, tick: transport.tick(bpm: composition.bpm),
                                     playing: transport.isPlaying && (!composition.soloing || composition.current.solo))
             }
+            if layout.shows(.performance) {
+                Divider().frame(height: 28)
+                PerformanceDisplay()
+            }
             Menu { barMenu } label: { Image(systemName: "chevron.down").font(.caption2) }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 .accessibilityLabel("Display Options")

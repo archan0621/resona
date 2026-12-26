@@ -5,7 +5,7 @@ enum PositionMode: String, CaseIterable {
 }
 
 enum BarItem: Int, CaseIterable {
-    case shuttle = 1, chord = 2, activity = 4, output = 8, volume = 16, imports = 32, project = 64
+    case shuttle = 1, chord = 2, activity = 4, output = 8, volume = 16, imports = 32, project = 64, performance = 128
     static let defaults = allCases.reduce(0) { $0 | $1.rawValue }
 
     var title: String {
@@ -17,6 +17,7 @@ enum BarItem: Int, CaseIterable {
         case .volume: "Master Volume"
         case .imports: "Import"
         case .project: "Project Menu"
+        case .performance: "CPU and Memory"
         }
     }
 }
@@ -25,7 +26,7 @@ struct BarLayout {
     private var visible = 0
 
     init(width: CGFloat, items: Int, mode: PositionMode) {
-        var room = width - (mode == .beats ? 790 : 828)
+        var room = width - (mode == .beats ? 790 : 828) - (width >= 900 ? 99 : 36)
         func include(_ item: BarItem, _ cost: CGFloat) {
             guard items & item.rawValue != 0, room >= cost else { return }
             visible |= item.rawValue
@@ -37,6 +38,7 @@ struct BarLayout {
         if shows(.output) { include(.volume, 0) }
         include(.chord, 101)
         include(.activity, 107)
+        include(.performance, 113)
         include(.imports, 45)
     }
 
