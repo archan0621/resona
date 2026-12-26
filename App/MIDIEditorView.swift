@@ -173,7 +173,16 @@ struct MIDIEditorView: View {
     @State private var showsLivePiano = false
     @AppStorage("resona.piano.docked") private var pianoDocked = false
     @State private var inputNotes = ChordInput()
-    @State private var showsLibrary = false
+    private enum SidePane { case library, help, notes, files }
+    @State private var sidePane: SidePane?
+    private var showsLibrary: Bool {
+        get { sidePane == .library }
+        nonmutating set { sidePane = newValue ? .library : nil }
+    }
+
+    private func togglePane(_ pane: SidePane) {
+        sidePane = sidePane == pane ? nil : pane
+    }
     @State private var showsMixer = false
     @State private var editingMixer = false
     @State private var eqTarget: EQTarget?
@@ -548,6 +557,7 @@ struct MIDIEditorView: View {
             }
             if !transport.isPlaying && composition.meter.changes.isEmpty && composition.tempoEvents.isEmpty && composition.keyChanges.isEmpty && composition.markers.isEmpty &&
                 composition.chords.isEmpty && composition.stems.isEmpty &&
+                composition.projectNotes == nil && composition.current.trackNotes == nil &&
                 composition.tracks.count == 1 && composition.notes.isEmpty && composition.current.controls.isEmpty {
                 flashbacks.removeAll()
                 regionSolo.reset()
@@ -584,10 +594,31 @@ struct MIDIEditorView: View {
         }
     }
 
+    @ViewBuilder private var rightPane: some View {
+        if sidePane == .notes {
+            ProjectNotes(song: $workspace.composition, audioSelection: audioSelection,
+                         editing: workspace.editing, close: { sidePane = nil })
+                .id(projectID).frame(width: 260)
+                .disabled(take != nil || rendering || readingAudio)
+        } else if sidePane == .files {
+            MediaBrowser(playbackActive: transport.isPlaying || take != nil || rendering || readingAudio,
+                         importFile: { url in
+                             if MediaBrowser.isMIDI(url) { importFile(url) } else { importAudio([url]) }
+                         }, close: { sidePane = nil })
+                .frame(width: 274)
+        }
+    }
+
     private var projectView: some View {
         VStack(spacing: 0) {
             transportBar
             HStack(spacing: 0) {
+                if sidePane == .help {
+                    QuickHelpPane(song: composition, notes: selectedNotes, regions: selectedRegions.count,
+                                  range: selectedTime, audio: audioSelection != nil, recording: take != nil,
+                                  playing: transport.isPlaying) { sidePane = nil }
+                    Divider()
+                }
                 if showsLibrary {
                     MIDIInstrumentLibrary(part: composition.current, choose: chooseInstrument) {
                         showsLibrary = false
@@ -603,6 +634,10 @@ struct MIDIEditorView: View {
                         lowerPane.frame(minHeight: showsMixer ? (showsLivePiano && pianoDocked ? 240 : 330) : (showsLivePiano && pianoDocked ? 146 : 260))
                     }
                     .disabled(take != nil)
+                }
+                if sidePane == .notes || sidePane == .files {
+                    Divider()
+                    rightPane
                 }
             }
             LivePianoView(accent: accent, panel: panel, part: composition.current,
@@ -628,7 +663,7 @@ struct MIDIEditorView: View {
         }
         .background(surface)
         .foregroundStyle(.white)
-        .frame(minWidth: showsLibrary ? 960 : 740, minHeight: 520)
+        .frame(minWidth: sidePane == nil ? 740 : (sidePane == .notes || sidePane == .files ? 1015 : 960), minHeight: 520)
         .overlay {
             if let eqTarget, let title = eqTarget.title(in: composition) {
                 ChannelEQEditor(title: title, target: eqTarget,
@@ -927,6 +962,17 @@ struct MIDIEditorView: View {
         }
     }
 
+    private func paneButton(_ pane: SidePane, _ icon: String, _ title: String) -> some View {
+        Button { togglePane(pane) } label: {
+            Image(systemName: icon).font(.system(size: 14, weight: .medium))
+                .frame(width: 28, height: 28)
+                .background(sidePane == pane ? Color.blue : Color.black.opacity(0.18),
+                            in: RoundedRectangle(cornerRadius: 6))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).help(title).accessibilityLabel(title)
+            .accessibilityValue(sidePane == pane ? "Shown" : "Hidden")
+    }
+
     private var transportBar: some View {
         GeometryReader { geometry in
             let layout = BarLayout(width: geometry.size.width, items: barItems, mode: positionMode)
@@ -943,6 +989,7 @@ struct MIDIEditorView: View {
                     .tint(showsInspector && !showsMixer ? .blue : nil)
                     .accessibilityLabel("Inspector")
                     .help("Toggle Inspector")
+                if geometry.size.width >= 900 { paneButton(.help, "questionmark.circle", "Quick Help") }
                 Button { showsMixer.toggle() } label: { Image(systemName: "slider.vertical.3") }
                     .keyboardShortcut("x", modifiers: [])
                     .tint(showsMixer ? .blue : nil)
@@ -1022,6 +1069,17 @@ struct MIDIEditorView: View {
                 .accessibilityLabel("Piano")
                 .help("Play the selected instrument (⌘K) · Right-click for MIDI inputs")
                 .contextMenu { MIDIInputOptions(midi: midiInput) }
+                if geometry.size.width >= 900 {
+                    paneButton(.notes, "note.text", "Note Pads")
+                    paneButton(.files, "folder", "File Browser")
+                } else {
+                    Menu {
+                        Button("Quick Help") { togglePane(.help) }
+                        Button("Note Pads") { togglePane(.notes) }
+                        Button("File Browser") { togglePane(.files) }
+                    } label: { Image(systemName: "ellipsis.circle") }
+                    .menuIndicator(.hidden).fixedSize().accessibilityLabel("Side Panels")
+                }
                 Button { isFocused.toggle() } label: {
                     Image(systemName: isFocused ? "arrow.down.right.and.arrow.up.left" : "viewfinder")
                 }
@@ -4669,6 +4727,9 @@ private extension MIDIEditorView {
             if showsLivePiano { closeKeyboard() } else { showsLivePiano = true }
         }
         add("mixer", "Toggle Mixer", "View", "믹서 효과 믹싱", "X") { showsMixer.toggle() }
+        add("quickHelp", "Quick Help", "View", "도움말 안내") { togglePane(.help) }
+        add("notesPad", "Project and Track Note Pads", "View", "메모 노트") { togglePane(.notes) }
+        add("mediaBrowser", "File Browser", "View", "미디어 파일 탐색기") { togglePane(.files) }
         add("library", "Instrument Library", "View", "악기 라이브러리 음원 soundfont sf2", "Y") { showsLibrary.toggle() }
         add("roll", "Show Piano Roll", "View", "피아노 롤 음표 편집") { showsMixer = false }
         add("focus", "Focus Editor", "View", "전체 화면 확대 집중") { isFocused.toggle() }
