@@ -695,6 +695,7 @@ struct MIDIEditorView: View {
             Text((collectedFolder?.path ?? "") + "\nMove the entire folder together and choose Open Collected Project to load a copy.")
         }
         .focusedSceneValue(\.projectActions, take == nil && !rendering && !readingAudio ? projectActions : nil)
+        .background(WorkspaceProjectBridge(actions: take == nil && !rendering && !readingAudio ? projectActions : nil))
         .onAppear {
             workspace.undoManager = undoManager
             midiInput.start()
