@@ -1465,10 +1465,14 @@ private nonisolated func attachInstrument(_ part: MIDITrack, to engine: AVAudioE
     guard part.customPatch != nil || FileManager.default.fileExists(atPath: soundBank.path) else {
         throw MIDIComposerError.soundBankMissing
     }
+    // A live connection can render immediately. Load the bank off the graph
+    // so the engine never renders a sampler while its patch is being replaced.
+    // A failed load also leaves the mixer and its metering taps untouched.
     let sampler = AVAudioUnitSampler()
-    engine.attach(sampler)
-    engine.connect(sampler, to: levels?.destination(part.id, in: engine) ?? engine.mainMixerNode, format: nil)
     try loadVoice(part, into: sampler)
+    let destination = levels?.destination(part.id, in: engine) ?? engine.mainMixerNode
+    engine.attach(sampler)
+    engine.connect(sampler, to: destination, format: nil)
     return sampler
 }
 

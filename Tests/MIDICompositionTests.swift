@@ -3070,6 +3070,28 @@ extension MIDICompositionTests {
     }
 
     @MainActor
+    func testFailedLiveInstrumentLoadDoesNotAddAMixerStrip() throws {
+        let original = MIDIComposition(bars: 1, notes: [.init(pitch: 60, startTick: 0)])
+        let transport = MIDITransport()
+        try transport.play(original, cycle: 0..<480)
+        defer { transport.stop() }
+        let levels = transport.levels
+        var edited = original
+        edited.duplicateTrack(0)
+        let missing = SoundBankSource(id: UUID(), name: "Missing", bookmark: Data(), scoped: false)
+        edited.current.customPatch = SoundBankPatch(source: missing, msb: 121, name: "Missing")
+        XCTAssertThrowsError(try transport.synchronize(from: original, to: edited)) { error in
+            guard case SoundBankSource.Failure.missing = error else {
+                return XCTFail("Unexpected error: \(error)")
+            }
+        }
+        // A failed synchronization stops playback. Inspect the original mixer,
+        // not the fresh one created by stop().
+        levels.update()
+        XCTAssertEqual(Set(levels.tracks.keys), [original.current.id])
+    }
+
+    @MainActor
     func testJoinAndRemoveLiveInstrumentsDuringCycle() async throws {
         var song = MIDIComposition(bpm: 120, bars: 4, notes: [
             MIDINote(pitch: 60, startTick: 960, durationTicks: 180)
