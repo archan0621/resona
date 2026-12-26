@@ -47,6 +47,7 @@ struct AudioStemRow: View {
     @State private var editingEnvelope: AudioRegion?
     @State private var trimming: AudioRegion?
     @State private var slicing: AudioRegion?
+    @State private var adjustingPan = false
     private var trackTint: Color { stem.trackColor?.color ?? Color(red: 0.24, green: 0.65, blue: 1) }
     private var grid: AudioFrameGrid { AudioFrameGrid(rate: stem.rate, tempoMap: tempoMap) }
 
@@ -67,12 +68,6 @@ struct AudioStemRow: View {
         abs(stem.pan) < 0.01 ? "C" : String(format: "%+.0f", stem.pan * 100)
     }
 
-    private var panControl: some View {
-        Slider(value: $stem.pan, in: -1...1, onEditingChanged: editing)
-            .accessibilityLabel("Audio Pan").accessibilityValue(panLabel)
-            .help("Pan · Use the track menu to reset")
-    }
-
     private var active: Bool { stem.regions.contains { $0.id == selection } }
 
     private func selectTrack() {
@@ -80,39 +75,47 @@ struct AudioStemRow: View {
     }
 
     private var header: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 7) {
+            Button("\(number)", action: selectTrack)
+                .buttonStyle(.plain).font(.caption.monospacedDigit())
+                .frame(minWidth: 18, maxHeight: .infinity)
+                .overlay(alignment: .trailing) { Divider() }
+                .accessibilityLabel("Select audio track \(number)")
             if wide {
-                let size: CGFloat = compact ? 24 : 28
-                Image(systemName: "waveform")
-                    .font(.system(size: compact ? 14 : 17, weight: .medium))
-                    .foregroundStyle(trackTint)
-                    .frame(width: size, height: size)
-                    .background(trackTint.opacity(0.14), in: RoundedRectangle(cornerRadius: 6))
-                    .contentShape(Rectangle())
-                    .onTapGesture(perform: selectTrack)
-                    .accessibilityHidden(true)
+                Button(action: selectTrack) {
+                    Image(systemName: "waveform")
+                        .font(.system(size: headerWidth >= 280 ? 22 : 17))
+                        .foregroundStyle(trackTint)
+                        .frame(width: headerWidth >= 280 ? 36 : 26, height: 30)
+                }
+                .buttonStyle(.plain).accessibilityLabel("Select " + stem.name)
             }
             headerControls
-            if wide {
-                TrackPanKnob(pan: $stem.pan, editing: editing)
-            }
         }
         .controlSize(compact ? .mini : .small)
-        .font(compact ? .caption2 : .caption)
-        .padding(.horizontal, wide ? 8 : 10)
+        .padding(.trailing, 9)
         .frame(width: headerWidth - 1, height: height)
         .background(Color(white: active ? 0.245 : 0.145))
         .overlay(alignment: .leading) {
             if active { Rectangle().fill(trackTint).frame(width: 3) }
         }
+        .popover(isPresented: $adjustingPan) {
+            HStack {
+                Text("Pan")
+                Slider(value: $stem.pan, in: -1...1, onEditingChanged: editing)
+                    .accessibilityLabel("Audio Pan").accessibilityValue(panLabel)
+                Button(panLabel) { stem.pan = 0 }
+                    .frame(width: 42).help("Center pan")
+            }
+            .font(.caption.monospacedDigit()).padding(12).frame(width: 230)
+        }
     }
 
     private var headerControls: some View {
-        VStack(alignment: .leading, spacing: compact ? 2 : 6) {
-            HStack(spacing: 5) {
+        VStack(alignment: .leading, spacing: compact ? 0 : 4) {
+            HStack(spacing: 4) {
                 Button(action: selectTrack) {
-                    HStack(spacing: 5) {
-                        Text("\(number)").monospacedDigit().foregroundStyle(.secondary)
+                    HStack(spacing: 4) {
                         if !wide { Image(systemName: "waveform").foregroundStyle(trackTint) }
                         Text(stem.name).lineLimit(1).truncationMode(.middle)
                         Spacer(minLength: 0)
@@ -127,47 +130,35 @@ struct AudioStemRow: View {
                     .fixedSize()
                     .accessibilityLabel("Audio Track Options")
             }
+            .font(.system(size: compact ? 11 : 13, weight: .medium))
+            HStack(spacing: 3) {
+                Toggle("M", isOn: $stem.muted)
+                    .toggleStyle(TrackSwitchStyle(tint: .blue))
+                    .help("Mute audio").accessibilityLabel("Mute audio")
+                Toggle("S", isOn: $stem.solo)
+                    .toggleStyle(TrackSwitchStyle(tint: .yellow))
+                    .help("Solo audio").accessibilityLabel("Solo audio")
+                TrackFader(volume: $stem.volume, peak: self.peak(), editing: editing)
+                if !compact {
+                    TrackPanKnob(pan: $stem.pan, editing: editing)
+                }
+            }
+            if expanded {
+                HStack(spacing: 4) {
+                    Button(gainLabel) { stem.volume = 1 }.help("Reset volume to 0 dB")
+                    Spacer(minLength: 0)
+                    Button("Pan " + panLabel) { stem.pan = 0 }.help("Center pan")
+                }
+                .buttonStyle(.plain).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
             if height >= 120 {
                 if let notes = stem.trackNotes, !notes.isEmpty {
-                    Label(notes, systemImage: "note.text").lineLimit(1)
+                    Label(notes, systemImage: "note.text").font(.caption).lineLimit(1)
                         .foregroundStyle(.secondary).help(notes)
                 } else {
                     Text(String(format: "%.3g kHz  ·  %.2f s", stem.rate / 1000, Double(stem.frames) / stem.rate))
-                        .monospacedDigit().foregroundStyle(.secondary).help("Source sample rate and duration")
-                }
-            }
-            HStack(spacing: 4) {
-                if wide {
-                    Toggle("M", isOn: $stem.muted)
-                        .toggleStyle(TrackSwitchStyle(tint: .blue))
-                        .help("Mute audio").accessibilityLabel("Mute audio")
-                    Toggle("S", isOn: $stem.solo)
-                        .toggleStyle(TrackSwitchStyle(tint: .yellow))
-                        .help("Solo audio").accessibilityLabel("Solo audio")
-                    TrackFader(volume: $stem.volume, peak: self.peak(), editing: editing)
-                } else {
-                    Toggle("M", isOn: $stem.muted).tint(.blue).help("Mute audio")
-                        .accessibilityLabel("Mute audio")
-                    Toggle("S", isOn: $stem.solo).tint(.yellow).help("Solo audio")
-                        .accessibilityLabel("Solo audio")
-                    Slider(value: $stem.volume, in: 0...1, onEditingChanged: editing)
-                        .tint(trackTint).accessibilityLabel("Audio Volume").accessibilityValue(gainLabel)
-                }
-                if expanded {
-                    Button(gainLabel) { stem.volume = 1 }
-                        .buttonStyle(.plain).monospacedDigit().frame(width: 48, alignment: .trailing)
-                        .help("Reset volume to 0 dB")
-                } else if !wide {
-                    panControl.frame(width: 38)
-                }
-            }.toggleStyle(.button)
-            if expanded {
-                HStack(spacing: 6) {
-                    Text("Pan").foregroundStyle(.secondary)
-                    panControl.tint(trackTint)
-                    Button(panLabel) { stem.pan = 0 }
-                        .buttonStyle(.plain).monospacedDigit().frame(width: 30, alignment: .trailing)
-                        .help("Center pan")
+                        .font(.caption.monospacedDigit()).lineLimit(1)
+                        .foregroundStyle(.secondary).help("Source sample rate and duration")
                 }
             }
         }
@@ -368,6 +359,7 @@ struct AudioStemRow: View {
                 stem.regions = [AudioRegion(startTick: 0, firstFrame: 0, endFrame: stem.frames)]
             }.disabled(stem.frames > grid.frame(at: view.meter.tick(atBar: view.bars)))
         }
+        if compact { Button("Adjust Pan…") { adjustingPan = true } }
         Button("Center Pan") { stem.pan = 0 }
         Button("Relink Audio File…", action: relink)
         Divider()
