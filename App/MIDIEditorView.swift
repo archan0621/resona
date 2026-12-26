@@ -11,6 +11,14 @@ struct MIDIEditorView: View {
     @AppStorage("resona.midi.groove") private var grooveData = Data()
     @State private var selectingNotes = false
     @State private var showsEvents = false
+    private struct TrackBounceRequest: Identifiable {
+        let id = UUID()
+        let projectID: UUID
+        let song: MIDIComposition
+        let index: Int
+        let range: Range<Int>?
+    }
+    @State private var trackBounce: TrackBounceRequest?
     @State private var bounceRequest: BounceRequest?
     @State private var wavName = ""
     private static let storageKey = "resona.midi.composition"
@@ -642,6 +650,18 @@ struct MIDIEditorView: View {
                 selectedNotes.formIntersection(Set(composition.tracks.flatMap { $0.notes.map(\.id) }))
             }
         }
+        .sheet(item: $trackBounce) { item in
+            InPlaceBounceSheet(song: item.song, index: item.index, selection: item.range) { result in
+                guard item.projectID == projectID, item.song == composition else {
+                    errorMessage = "The project changed. Import the saved WAV to add it."
+                    return
+                }
+                composition = result
+                activate(item.index)
+                audioSelection = result.stems.last?.regions.first?.id
+                isFocused = false
+            }
+        }
         .sheet(item: $bounceRequest) { request in
             BounceSheet(request: request) { range, tail in
                 bounce(request, range: range, tail: tail)
@@ -856,6 +876,9 @@ struct MIDIEditorView: View {
                     }
                     Divider()
                     let audible = monitorState.mix.hasAudibleContent
+                    Button("Bounce Track in Place…") {
+                        bounceTrack(composition.active, range: selectedTime ?? cycle)
+                    }.disabled(!composition.current.hasPlayingNotes)
                     Button("Audio WAV…") { chooseBounce(mastering: false) }
                         .disabled(!audible)
                     Button("Tracks as Separate WAV Files…") {
@@ -1871,6 +1894,13 @@ struct MIDIEditorView: View {
         else { previewSelection() }
     }
 
+    private func bounceTrack(_ index: Int, range: Range<Int>?) {
+        guard take == nil, !rendering, !readingAudio else { return }
+        stopPlayback()
+        preview.stop()
+        trackBounce = TrackBounceRequest(projectID: projectID, song: composition, index: index, range: range)
+    }
+
     private func splitTrack(_ index: Int, by mode: MIDIPitchSplit) {
         var song = composition
         do {
@@ -1891,6 +1921,8 @@ struct MIDIEditorView: View {
             if composition.active != index { activate(index) }
             showEvents()
         }.disabled(take != nil || rendering)
+        Button("Bounce Track in Place…") { bounceTrack(index, range: selectedTime ?? cycle) }
+            .disabled(take != nil || rendering || !composition.tracks[index].hasPlayingNotes)
         Menu("Split Track") {
             Button("By Note Pitch") { splitTrack(index, by: .individual) }
             if composition.tracks[index].drums {
@@ -2288,6 +2320,8 @@ struct MIDIEditorView: View {
             focusRegion(region.id, track: track)
             muteSelection(!region.isMuted)
         }
+        Button("Bounce Region in Place…") { bounceTrack(track, range: region.ticks) }
+            .disabled(take != nil || rendering || region.isMuted)
         separationMenu([RegionKey(track: part.id, region: region.id)])
         transformMenu(.init(regions: [RegionKey(track: part.id, region: region.id)]))
         Button(region.loopPeriod == nil ? "Loop Region" : "Remove Loop") {
