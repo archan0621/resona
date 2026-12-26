@@ -8,7 +8,8 @@ struct MIDIProject: Codable, Equatable {
     let composition: MIDIComposition
 
     init(_ song: MIDIComposition) {
-        if Self.hasNotes(song) { version = 17 }
+        if Self.hasSessions(song) { version = 18 }
+        else if Self.hasNotes(song) { version = 17 }
         else if Self.hasColors(song) { version = 16 }
         else if Self.needsExtendedMix(song) { version = 15 }
         else if !song.markers.isEmpty { version = 14 }
@@ -45,6 +46,10 @@ struct MIDIProject: Codable, Equatable {
         let project = try JSONDecoder().decode(Self.self, from: data)
         try project.validate()
         return project
+    }
+
+    private static func hasSessions(_ song: MIDIComposition) -> Bool {
+        song.tracks.contains { $0.session != nil }
     }
 
     private static func hasNotes(_ song: MIDIComposition) -> Bool {
@@ -90,7 +95,8 @@ struct MIDIProject: Codable, Equatable {
         let compatibleMarkers = composition.markers.isEmpty ? compatibleChanges : version == 14
         let compatibleMix = Self.needsExtendedMix(composition) ? version == 15 : compatibleMarkers
         let compatibleColors = Self.hasColors(composition) ? version == 16 : compatibleMix
-        guard Self.hasNotes(composition) ? version == 17 : compatibleColors else { throw Failure.unsupported }
+        let compatibleNotes = Self.hasNotes(composition) ? version == 17 : compatibleColors
+        guard Self.hasSessions(composition) ? version == 18 : compatibleNotes else { throw Failure.unsupported }
         let song = composition
         guard song.outputEQ?.valid != false, (0...1).contains(song.outputVolume), (1...1024).contains(song.bars),
               (song.meter.changes.last?.tick ?? 0) < song.endTick,
@@ -108,7 +114,7 @@ struct MIDIProject: Codable, Equatable {
         guard Set(audioIDs).count == audioIDs.count else { throw Failure.invalid }
         for track in song.tracks {
             guard track.meter == song.meter, track.validControls(limit: end), track.performance?.valid(limit: end) != false,
-                  track.matchesAccompaniment(song.chords), track.equalizer?.valid != false,
+                  track.session?.valid != false, track.matchesAccompaniment(song.chords), track.equalizer?.valid != false,
                   track.customPatch?.valid != false, track.program < 128, (track.variation ?? 0) < 128, (0...1).contains(track.volume), (-1...1).contains(track.pan),
                   Set(track.notes.map(\.id)).count == track.notes.count else { throw Failure.invalid }
             for note in track.notes {
