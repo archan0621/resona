@@ -97,8 +97,12 @@ struct MIDIEditorView: View {
     @State private var rollClipboard: RollNotes?
     @State private var rollScope = RollScope.track
     @State private var previousScope: RollScope?
-    private var layered: Bool { rollScope != .track }
-    private var rollLayers: [RollScope.Layer] { rollScope.layers(in: composition) }
+    private var layered: Bool { editorPane != .score && rollScope != .track }
+    @State private var savedScoreSelection: (track: UUID, visible: Set<UUID>, all: Set<UUID>)?
+    private var scoreNotes: Set<UUID> {
+        Set(composition.current.notes.lazy.map(\.id)).intersection(selectedNotes)
+    }
+    private var rollLayers: [RollScope.Layer] { (editorPane == .score ? RollScope.track : rollScope).layers(in: composition) }
     private var rollEvents: [MIDINote] { layered ? rollLayers.flatMap(\.notes) : composition.notes }
     @State private var pastedSpan: (ids: Set<UUID>, time: Range<Int>)?
     @State private var selectedNotes: Set<UUID> = []
@@ -697,10 +701,17 @@ struct MIDIEditorView: View {
         }
         .onChange(of: editorPane) {
             if editorPane == .score {
-                rollScope = .track
-                selectedNotes.formIntersection(composition.current.notes.map(\.id))
-            } else if editorPane == .roll && !selectedNotes.isEmpty {
-                revealRollSelection()
+                let visible = scoreNotes
+                savedScoreSelection = (composition.current.id, visible, selectedNotes)
+                selectScoreNotes(visible)
+            } else {
+                if editorPane == .roll, let saved = savedScoreSelection, saved.track == composition.current.id,
+                   saved.visible == selectedNotes, !regionSelected, selectedTime == nil, audioSelection == nil,
+                   chordSelection == nil, selectedMarker == nil {
+                    selectedNotes = saved.all.intersection(rollEvents.map(\.id))
+                }
+                savedScoreSelection = nil
+                if editorPane == .roll && !selectedNotes.isEmpty { revealRollSelection() }
             }
         }
         .onChange(of: showsMixer) { if !showsMixer { eqTarget = nil } }
@@ -961,6 +972,20 @@ struct MIDIEditorView: View {
         if !started { checkpoint() }
     }
 
+    private func selectScoreNotes(_ ids: Set<UUID>) {
+        audioSelection = nil
+        chordSelection = nil
+        selectedMarker = nil
+        setNoteSelection(ids)
+    }
+
+    private func deleteScoreNotes() {
+        let ids = scoreNotes
+        guard !ids.isEmpty, canDeleteSelection else { return }
+        composition.editRollNotes(across: false) { ids.contains($0.id) ? nil : $0 }
+        selectScoreNotes([])
+    }
+
     private func outputScore(_ format: ScoreOutput, bars: Range<Int>) {
         guard !rendering, !readingAudio, take == nil else { return }
         stopPlayback()
@@ -983,9 +1008,9 @@ struct MIDIEditorView: View {
                 Divider()
                 if editorPane == .score {
                     ScoreEditor(song: $workspace.composition, tick: transport.tick(bpm: composition.bpm),
-                                selection: selectedNotes, select: setNoteSelection,
+                                selection: scoreNotes, select: selectScoreNotes,
                                 play: { if audition { previewKey($0, held: false) } },
-                                seek: goToPosition, remove: deleteSelected, output: outputScore, flats: $scoreFlats)
+                                seek: goToPosition, remove: deleteScoreNotes, output: outputScore, flats: $scoreFlats)
                         .id(projectID)
                         .disabled(rendering)
                 } else if editorPane == .steps {
@@ -4518,6 +4543,13 @@ struct MIDIEditorView: View {
 
     private func editPhrase(_ action: PhraseAction) {
         guard take == nil, !rendering, noteStroke == nil, brush == nil, drag == nil, !editingVelocity else { return }
+        if editorPane == .score && !showsMixer && (isFocused || !regionSelected) {
+            if action == .selectAll { selectScoreNotes(Set(composition.current.notes.map(\.id))); return }
+            if action == .paste && (regionClipboard != nil || (rollClipboard?.lanes.count ?? 0) > 1) {
+                errorMessage = "Paste regions or multiple tracks in the track area or Piano Roll."
+                return
+            }
+        }
         if action == .paste, let group = regionClipboard {
             let rows = composition.current.id == copiedFromTrack ? 0 : composition.active - group.firstTrack
             placeRegions(group, delta: transport.tick(bpm: composition.bpm) - group.ticks.lowerBound,
@@ -4602,6 +4634,10 @@ struct MIDIEditorView: View {
     }
 
     private func deleteSelected() {
+        if editorPane == .score && !showsMixer && (isFocused || !selectedNotes.isEmpty) {
+            deleteScoreNotes()
+            return
+        }
         if let chordSelection {
             composition.chords.removeAll { $0.id == chordSelection }
             self.chordSelection = nil
