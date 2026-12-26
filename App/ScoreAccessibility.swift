@@ -1,5 +1,30 @@
 import SwiftUI
 
+extension ScoreEvent {
+    var spokenDuration: String {
+        let ticks = duration == 1 ? "1 tick" : "\(duration) ticks"
+        let base = baseDuration
+        let unit: String
+        switch base {
+        case 1920: unit = "whole"
+        case 960: unit = "half"
+        case 480: unit = "quarter"
+        case 240: unit = "eighth"
+        case 120: unit = "sixteenth"
+        case 60: unit = "thirty-second"
+        case 30: unit = "sixty-fourth"
+        default: return ticks
+        }
+        let isDotted = dotted
+        let isTriplet = triplet
+        let writtenTicks = isDotted ? base * 3 / 2 : isTriplet ? base * 2 / 3 : base
+        // Humanized gates can differ from the nearest printed note value.
+        let prefix = writtenTicks == duration ? "" : "notated "
+        let value = (isDotted ? "dotted " : "") + unit + " note" + (isTriplet ? " triplet" : "")
+        return "\(prefix)\(value), \(ticks)"
+    }
+}
+
 /// Virtual children of a score measure. Positions use the same coordinates
 /// as the rendered noteheads, including displaced seconds within a chord.
 struct ScoreAccessibility: View {
@@ -68,8 +93,7 @@ struct ScoreAccessibility: View {
             } else {
                 name = MIDINote.name(pitch).replacingOccurrences(of: "♯", with: " sharp ")
             }
-            let duration = event.duration == 1 ? "1 tick" : "\(event.duration) ticks"
-            return "\(name), \(duration)" + (event.muted ? ", muted" : "")
+            return "\(name), \(event.spokenDuration)" + (event.muted ? ", muted" : "")
         }
     }
 }

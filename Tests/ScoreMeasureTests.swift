@@ -83,3 +83,37 @@ final class ScoreMeasureTests: XCTestCase {
         XCTAssertTrue(bar.events.allSatisfy { $0.id == nil })
     }
 }
+
+extension ScoreMeasureTests {
+    private func spoken(_ duration: Int) -> String {
+        ScoreEvent(id: UUID(), pitch: 60, tick: 0, duration: duration, bass: false,
+                   tiedFrom: false, tiedTo: false, muted: false).spokenDuration
+    }
+
+    func testSpokenValuesIncludeOrdinaryDottedAndTripletDurations() {
+        let values = [(1920, "whole"), (960, "half"), (480, "quarter"), (240, "eighth"),
+                      (120, "sixteenth"), (60, "thirty-second"), (30, "sixty-fourth")]
+        for (base, unit) in values {
+            let dotted = base * 3 / 2
+            let triplet = base * 2 / 3
+            XCTAssertEqual(spoken(base), "\(unit) note, \(base) ticks")
+            XCTAssertEqual(spoken(dotted), "dotted \(unit) note, \(dotted) ticks")
+            XCTAssertEqual(spoken(triplet), "\(unit) note triplet, \(triplet) ticks")
+        }
+    }
+
+    func testSpokenDurationsDistinguishNotationFromActualTiming() {
+        XCTAssertEqual(spoken(471), "notated quarter note, 471 ticks")
+        XCTAssertEqual(spoken(359), "notated dotted eighth note, 359 ticks")
+        XCTAssertEqual(spoken(1), "notated sixty-fourth note, 1 tick")
+    }
+
+    func testTiedFragmentsAnnounceTheirOwnLengths() {
+        let note = MIDINote(pitch: 60, startTick: 1680, durationTicks: 720)
+        let durations = [0..<1920, 1920..<3840].flatMap { span in
+            ScoreMeasure(notes: [note], ticks: span, meter: .common, preferFlats: false)
+                .events.filter { $0.id == note.id }.map(\.spokenDuration)
+        }
+        XCTAssertEqual(durations, ["eighth note, 240 ticks", "quarter note, 480 ticks"])
+    }
+}
