@@ -44,6 +44,7 @@ struct MIDITrack: Codable, Equatable, Identifiable, Sendable {
         }
     }
     var name: String?
+    var trackColor: TrackColor?
     var title: String { name ?? instrument }
 
     mutating func rename(_ text: String) {
