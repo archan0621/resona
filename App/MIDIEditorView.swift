@@ -59,6 +59,8 @@ struct MIDIEditorView: View {
     @State private var customMeter = false
     @State private var editingSignatureTick = 0
     @State private var showsSignatures = false
+    @State private var showsSections = false
+    @State private var sectionFocus: UUID?
     @State private var showsMarkers = false
     @State private var selectedMarker: Int?
     @State private var cycle: Range<Int>?
@@ -314,6 +316,7 @@ struct MIDIEditorView: View {
     private var minimumBars: Int { composition.requiredBars(at: composition.bpm) }
 
     private func activate(_ index: Int) {
+        sectionFocus = nil
         selectedMarker = nil
         previousScope = nil
         if rollScope != .project { rollScope = .track }
@@ -387,6 +390,7 @@ struct MIDIEditorView: View {
         showsChords = !song.chords.isEmpty
         showsTempo = !song.tempoEvents.isEmpty
         showsSignatures = !song.meter.changes.isEmpty
+        showsSections = !song.sections.isEmpty
         showsMarkers = !song.markers.isEmpty
         flashbacks.removeAll()
         workspace.replaceProject(song)
@@ -578,7 +582,7 @@ struct MIDIEditorView: View {
                 arrangementStart = 0
                 zoomRecall = nil
             }
-            if !transport.isPlaying && composition.meter.changes.isEmpty && composition.tempoEvents.isEmpty && composition.keyChanges.isEmpty && composition.markers.isEmpty &&
+            if !transport.isPlaying && composition.meter.changes.isEmpty && composition.tempoEvents.isEmpty && composition.keyChanges.isEmpty && composition.markers.isEmpty && composition.sections.isEmpty &&
                 composition.chords.isEmpty && composition.stems.isEmpty &&
                 composition.projectNotes == nil && composition.current.trackNotes == nil &&
                 composition.tracks.count == 1 && composition.notes.isEmpty && composition.current.controls.isEmpty {
@@ -746,6 +750,7 @@ struct MIDIEditorView: View {
             showsChords = !composition.chords.isEmpty
             showsTempo = !composition.tempoEvents.isEmpty
             showsSignatures = !composition.meter.changes.isEmpty
+            showsSections = !composition.sections.isEmpty
             showsMarkers = !composition.markers.isEmpty
             activate(composition.active)
         }
@@ -805,7 +810,7 @@ struct MIDIEditorView: View {
             MarkerBounceSheet(song: monitorState.mix, title: project.title)
         }
         .sheet(item: $exportFormat) { format in
-            TrackExportSheet(song: composition, title: project.title, selection: cycle ?? selectedTime ?? bounceRegions, format: format)
+            TrackExportSheet(song: composition, title: project.title, selection: cycle ?? sectionRange ?? selectedTime ?? bounceRegions, format: format)
         }
         .sheet(isPresented: $selectingNotes) {
             MIDISelectNotes(song: composition, selected: selectedNotes) { ids in
@@ -921,6 +926,8 @@ struct MIDIEditorView: View {
         .onChange(of: selectedNotes) { _, notes in
             if !notes.isEmpty { audioSelection = nil; chordSelection = nil; selectedMarker = nil }
         }
+        .onChange(of: showsSections) { if !showsSections { sectionFocus = nil } }
+        .onChange(of: focusedSection?.id) { if focusedSection == nil { sectionFocus = nil } }
         .onChange(of: showsMarkers) { if !showsMarkers { selectedMarker = nil } }
         .onChange(of: audioSelection) { if audioSelection != nil { selectedMarker = nil } }
         .onChange(of: chordSelection) { if chordSelection != nil { selectedMarker = nil } }
@@ -928,6 +935,7 @@ struct MIDIEditorView: View {
         .onChange(of: selectedRegions) { _, ids in if !ids.isEmpty { audioSelection = nil; chordSelection = nil; selectedMarker = nil } }
         .onExitCommand {
             if eqTarget != nil { eqTarget = nil; return }
+            sectionFocus = nil
             selectedMarker = nil
             audioSelection = nil
             chordSelection = nil
@@ -1014,7 +1022,7 @@ struct MIDIEditorView: View {
                         .id(projectID)
                         .disabled(rendering)
                 } else if editorPane == .session {
-                    SessionEditor(song: composition, selection: selectedTime ?? regionGroup?.ticks ?? cycle,
+                    SessionEditor(song: composition, selection: sectionRange ?? selectedTime ?? regionGroup?.ticks ?? cycle,
                                   tick: transport.tick(bpm: composition.bpm), playing: transport.isPlaying,
                                   showChords: { showsChords = true }, commit: commitSession)
                         .id(projectID)
@@ -1707,7 +1715,7 @@ struct MIDIEditorView: View {
     }
 
     private func zoomSelection(_ view: ArrangementViewport) {
-        let range = selectedTime ?? regionGroup?.ticks
+        let range = sectionRange ?? selectedTime ?? regionGroup?.ticks
             ?? selectedPhrase?.range ?? 0..<composition.endTick
         if let recall = zoomRecall, recall.range == range, recall.previous.bars == composition.bars {
             navigate(recall.previous)
@@ -1720,6 +1728,60 @@ struct MIDIEditorView: View {
     private func zoomTracks(_ view: ArrangementViewport, to value: Double) {
         let head = view.xForTick(transport.tick(bpm: composition.bpm))
         navigate(view.zoomed(to: value, at: (0...view.width).contains(head) ? head : view.width / 2))
+    }
+
+    private var focusedSection: SongSection? {
+        guard showsSections, !isFocused, selectedTime == nil, selectedNotes.isEmpty, !regionSelected,
+              selectedMarker == nil, chordSelection == nil, audioSelection == nil, let sectionFocus else { return nil }
+        return composition.sections.first { $0.id == sectionFocus }
+    }
+
+    private var sectionRange: Range<Int>? { focusedSection?.ticks(composition.meter) }
+
+    private func selectSection(_ id: UUID, looping: Bool) {
+        guard let section = composition.sections.first(where: { $0.id == id }), take == nil else { return }
+        let ticks = section.ticks(composition.meter)
+        activate(composition.active)
+        sectionFocus = id
+        if looping {
+            let resume = transport.isPlaying
+            if let time = transport.performanceTick(bpm: composition.bpm) { finishFlashbacks(at: time) }
+            transport.seek(to: ticks.lowerBound, in: composition)
+            cycle = ticks
+            if resume { play() }
+        }
+    }
+
+    private func editSection(_ edit: SectionEdit) {
+        guard take == nil, !rendering, !readingAudio else { return }
+        var next = composition
+        do {
+            let selected = try next.editSection(edit)
+            let changed = next != composition
+            if changed && edit.changesContent {
+                stopPlayback()
+                cycle = nil
+                regionSolo.reset()
+                zoomRecall = nil
+                activate(composition.active)
+            }
+            if changed { composition = next }
+            showsSections = true
+            isFocused = false
+            if let selected {
+                selectSection(selected, looping: false)
+                if let start = next.sections.first(where: { $0.id == selected })?.ticks(next.meter).lowerBound {
+                    let view = ArrangementViewport(bars: next.bars, width: 1, zoom: arrangementZoom,
+                                                   start: arrangementStart, meter: next.meter)
+                    navigate(view.following(tick: start))
+                    if changed && edit.changesContent { transport.seek(to: start, in: next) }
+                }
+            } else {
+                sectionFocus = nil
+                selectedTime = nil
+                if changed && edit.changesContent { transport.seek(to: min(signatureCursor, next.endTick - 1), in: next) }
+            }
+        } catch { errorMessage = error.localizedDescription }
     }
 
     private func selectMarker(_ tick: Int) {
@@ -1864,7 +1926,7 @@ struct MIDIEditorView: View {
 
     private var trackAreaMinimum: CGFloat {
         let base: CGFloat = showsLivePiano && pianoDocked ? 100 : 130
-        return base + 36 + (showsTempo ? 78 : 0) + (showsChords ? 42 : 0) + (showsSignatures ? 34 : 0) + (showsMarkers ? 28 : 0)
+        return base + 36 + (showsTempo ? 78 : 0) + (showsChords ? 42 : 0) + (showsSignatures ? 34 : 0) + (showsMarkers ? 28 : 0) + (showsSections ? 34 : 0)
     }
 
     private var trackArea: some View {
@@ -1876,6 +1938,12 @@ struct MIDIEditorView: View {
                 arrangementControls(view, headerWidth: headerWidth)
                 Divider()
                 arrangementRuler(view, headerWidth: headerWidth)
+                if showsSections {
+                    SectionLane(song: composition, view: view, selected: focusedSection?.id,
+                                select: { selectSection($0, looping: false) },
+                                cycle: { selectSection($0, looping: true) }, edit: editSection)
+                        .disabled(take != nil || rendering || readingAudio)
+                }
                 if showsMarkers {
                     MIDIMarkerTrackView(song: composition, view: view, playhead: signatureCursor,
                                         selected: selectedMarker, snap: arrangementSnap, division: snapTicks,
@@ -2122,6 +2190,7 @@ struct MIDIEditorView: View {
                 }
                 Divider().frame(height: 14)
                 Menu("View") {
+                    Toggle("Arrangement Track", isOn: $showsSections)
                     Toggle("Marker Track", isOn: $showsMarkers)
                     Toggle("Signature Track", isOn: $showsSignatures)
                     Toggle("Tempo Track", isOn: $showsTempo)
@@ -2202,6 +2271,14 @@ struct MIDIEditorView: View {
                 .accessibilityLabel("Chord Track")
                 .accessibilityValue(showsChords ? "On" : "Off")
                 .help("Show Chord Track (G when the keyboard is closed)")
+                if headerWidth >= 240 {
+                    Button { showsSections.toggle() } label: { Image(systemName: "rectangle.split.3x1") }
+                        .foregroundStyle(showsSections ? Color.indigo : .primary)
+                        .accessibilityLabel("Arrangement Track")
+                        .accessibilityValue(showsSections ? "On" : "Off")
+                        .help("Show arrangement sections · Right-click to add a section")
+                        .contextMenu { Button("Add Arrangement Section") { editSection(.add) } }
+                }
                 Button { showsMarkers.toggle() } label: { Image(systemName: "flag.fill") }
                     .foregroundStyle(showsMarkers ? Color.orange : .primary)
                     .accessibilityLabel("Marker Track")
@@ -4364,7 +4441,11 @@ struct MIDIEditorView: View {
             Button(regionSelected ? "Cut Regions    ⌘X" : "Cut Notes    ⌘X") { editPhrase(.cut) }.disabled(empty)
             Button(regionSelected ? "Copy Regions    ⌘C" : "Copy Notes    ⌘C") { editPhrase(.copy) }.disabled(empty)
             Button("Paste at Playhead    ⌘V") { editPhrase(.paste) }.disabled(clipboard == nil && regionClipboard == nil && rollClipboard == nil)
-            Button(regionSelected ? "Repeat Regions    ⌘R" : "Repeat Notes    ⌘R") { editPhrase(.repeatNotes) }.disabled(empty)
+            if focusedSection != nil {
+                Button("Duplicate Section    ⌘R") { editPhrase(.repeatNotes) }
+            } else {
+                Button(regionSelected ? "Repeat Regions    ⌘R" : "Repeat Notes    ⌘R") { editPhrase(.repeatNotes) }.disabled(empty)
+            }
             Divider()
             muteCommand
             if selectedRegions.count > 1 { joinCommand }
@@ -4576,6 +4657,13 @@ struct MIDIEditorView: View {
 
     private func editPhrase(_ action: PhraseAction) {
         guard take == nil, !rendering, noteStroke == nil, brush == nil, drag == nil, !editingVelocity else { return }
+        if let section = focusedSection {
+            switch action {
+            case .repeatNotes: editSection(.move(section.id, section.end, copy: true)); return
+            case .cut, .copy: return
+            case .paste, .selectAll: sectionFocus = nil
+            }
+        }
         if editorPane == .score && !showsMixer && (isFocused || !regionSelected) {
             if action == .selectAll { selectScoreNotes(Set(composition.current.notes.map(\.id))); return }
             if action == .paste && (regionClipboard != nil || (rollClipboard?.lanes.count ?? 0) > 1) {
@@ -4777,6 +4865,7 @@ struct MIDIEditorView: View {
 
     private func seek(to tick: Int) {
         guard take == nil else { return }
+        sectionFocus = nil
         selectedMarker = nil
         let resume = transport.isPlaying
         chordSelection = nil
@@ -4796,7 +4885,7 @@ struct MIDIEditorView: View {
 
     private func toggleCycle() {
         if cycle == nil {
-            cycle = selectedTime ?? regionGroup?.ticks ?? regionTicks
+            cycle = sectionRange ?? selectedTime ?? regionGroup?.ticks ?? regionTicks
         } else {
             cycle = nil
         }
@@ -4880,7 +4969,7 @@ struct MIDIEditorView: View {
         stopPlayback()
         let marker = selectedMarker.flatMap { composition.markerRange(at: $0) }
         bounceRequest = BounceRequest(song: monitorState.mix, title: project.title, cycle: cycle,
-                                      selection: selectedTime, regions: bounceRegions,
+                                      selection: sectionRange ?? selectedTime, regions: bounceRegions,
                                       marker: marker?.lowerBound == selectedMarker ? marker : nil,
                                       mastering: mastering)
     }
@@ -5020,6 +5109,8 @@ private extension MIDIEditorView {
             showsChords.toggle()
             if !showsChords { chordSelection = nil }
         }
+        add("sections", "Toggle Arrangement Track", "Arrangement", "편곡 구간 섹션") { isFocused = false; showsSections.toggle() }
+        add("addSection", "Add Arrangement Section", "Arrangement", "편곡 구간 추가 intro verse chorus") { editSection(.add) }
         add("markers", "Toggle Marker Track", "Arrangement", "마커 트랙") { isFocused = false; showsMarkers.toggle() }
         add("events", "MIDI Event List", "Edit", "미디 이벤트 목록 리스트 수치 편집", action: showEvents)
         add("select", "Select Notes by Condition", "Edit", "조건별 음표 선택 필터",

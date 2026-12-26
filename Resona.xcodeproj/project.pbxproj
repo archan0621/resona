@@ -83,6 +83,14 @@
 		50AC5B558C98FF5A9D1BD250 /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 21563F53145858050763BCA7 /* Security.framework */; };
 		527F809DA8DD9ED32D08C9A9 /* CoreAudio.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 1F8921109518F65F26B3B3F5 /* CoreAudio.framework */; };
 		55B55B203189892C548694FA /* MasteringTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 986820BF6F41924C50D2B71A /* MasteringTests.swift */; };
+		9E73CCFD6E4647198B299F83 /* SectionLinksTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3BFEF880614743ECA2CCFE22 /* SectionLinksTests.swift */; };
+		7BF8C781CCC248EDA64DE8E3 /* SectionRenderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D196F9021F8F4D7DB04B12A8 /* SectionRenderTests.swift */; };
+		8E858E6D492646FE80412BDE /* SongSectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A85AA55F90DC443A98E6AEC1 /* SongSectionTests.swift */; };
+		8877FDBC381A4ED287F870ED /* SectionTrackTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7CD6DFFDE35B4765A5820FCC /* SectionTrackTests.swift */; };
+		F549C03C1E904A89A59B9A74 /* SectionControlsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 97D0FBFE09134141A2C1BF36 /* SectionControlsTests.swift */; };
+		6C6339088B9C44C0979673E7 /* SectionTempoTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D238ADBC3454480B340EC6E /* SectionTempoTests.swift */; };
+		0B33EC3AB6614C7B99D2AFF6 /* SectionGlobalsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0993FDC6ED8D448AAFB50704 /* SectionGlobalsTests.swift */; };
+		E1E9B866897A4B58AC600926 /* SectionAudioTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2E5EC2612E24687B45BF135 /* SectionAudioTests.swift */; };
 		5FDF4E7E10C54390903D4C6D /* SessionProjectTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08738E277FFD4E1D8D9A8E82 /* SessionProjectTests.swift */; };
 		69A8B6235C2D472CA8768547 /* SessionPlaybackTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9E015EDF8514177ACEE2153 /* SessionPlaybackTests.swift */; };
 		B4A35A7895C343BBA70BEF92 /* SessionKeysTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 21B7B41470DE4A4CB1D8AE4D /* SessionKeysTests.swift */; };
@@ -153,6 +161,14 @@
 		774359BA6F2A9589E6162C1C /* PresetFit.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 1D031976069720B87ECD64E4 /* PresetFit.cpp */; };
 		8474EBFA178466C50FBA6222 /* juce_audio_basics.mm in Sources */ = {isa = PBXBuildFile; fileRef = 161E1C53619B3D8021F615AA /* juce_audio_basics.mm */; settings = {COMPILER_FLAGS = "-fno-objc-arc"; }; };
 		88C1BDC8A098E59FC21B435C /* AutoMasterView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56016A73CB9027C6F493520A /* AutoMasterView.swift */; };
+		1E7845B828854E91B778DC5E /* SectionLinks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3658822CF0054234AC8D4A88 /* SectionLinks.swift */; };
+		DD58012C833F4C06B78C5397 /* SongSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 382A06BF6BAC4AF5A4AEB822 /* SongSection.swift */; };
+		15E69CE14A5F4C4D92A2ACC8 /* SectionTrack.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7773529D82CB4D5BAA7BF82C /* SectionTrack.swift */; };
+		48A1CA0B4C614419A72624A8 /* SectionTempo.swift in Sources */ = {isa = PBXBuildFile; fileRef = B02A6A2552924396AA0E3962 /* SectionTempo.swift */; };
+		31ADD2EBEAC846539F44C73D /* SectionLane.swift in Sources */ = {isa = PBXBuildFile; fileRef = 631B73F5F3A54ECB83891E20 /* SectionLane.swift */; };
+		C462930F43A245F2A44A8DB5 /* SectionGlobals.swift in Sources */ = {isa = PBXBuildFile; fileRef = 677F222B104842E49CADC923 /* SectionGlobals.swift */; };
+		382A4114C0DE4D928A3D5DC0 /* SectionControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1AB5A0B0BDA4635A076EDD7 /* SectionControls.swift */; };
+		6F4CA86B87744108A47C3D48 /* SectionAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9AE89DED2814023BBFC21DE /* SectionAudio.swift */; };
 		8C47D5FB5BF048F0B606C34B /* SessionEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C04B48AECFC406182402FF5 /* SessionEditor.swift */; };
 		55D2FF3C387947F4A580064D /* SessionPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = C825C12B612248FE8557355D /* SessionPreview.swift */; };
 		411C8BA72AB8463195051558 /* SessionPad.swift in Sources */ = {isa = PBXBuildFile; fileRef = 638564BA0B9D437E8E9A10CF /* SessionPad.swift */; };
@@ -254,6 +270,14 @@
 		4ACD1D8692AC8D631068D5D2 /* AuditionMixTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AuditionMixTests.swift; sourceTree = "<group>"; };
 		50233D6185E664347394CD7B /* ComparisonResult.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ComparisonResult.swift; sourceTree = "<group>"; };
 		56016A73CB9027C6F493520A /* AutoMasterView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AutoMasterView.swift; sourceTree = "<group>"; };
+		3658822CF0054234AC8D4A88 /* SectionLinks.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SectionLinks.swift; sourceTree = "<group>"; };
+		382A06BF6BAC4AF5A4AEB822 /* SongSection.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SongSection.swift; sourceTree = "<group>"; };
+		7773529D82CB4D5BAA7BF82C /* SectionTrack.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SectionTrack.swift; sourceTree = "<group>"; };
+		B02A6A2552924396AA0E3962 /* SectionTempo.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SectionTempo.swift; sourceTree = "<group>"; };
+		631B73F5F3A54ECB83891E20 /* SectionLane.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SectionLane.swift; sourceTree = "<group>"; };
+		677F222B104842E49CADC923 /* SectionGlobals.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SectionGlobals.swift; sourceTree = "<group>"; };
+		B1AB5A0B0BDA4635A076EDD7 /* SectionControls.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SectionControls.swift; sourceTree = "<group>"; };
+		E9AE89DED2814023BBFC21DE /* SectionAudio.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SectionAudio.swift; sourceTree = "<group>"; };
 		5C04B48AECFC406182402FF5 /* SessionEditor.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SessionEditor.swift; sourceTree = "<group>"; };
 		C825C12B612248FE8557355D /* SessionPreview.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SessionPreview.swift; sourceTree = "<group>"; };
 		638564BA0B9D437E8E9A10CF /* SessionPad.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SessionPad.swift; sourceTree = "<group>"; };
@@ -327,6 +351,14 @@
 		9221956883B7EF4865F43600 /* libz.tbd */ = {isa = PBXFileReference; includeInIndex = 1; name = libz.tbd; path = usr/lib/libz.tbd; sourceTree = SDKROOT; };
 		97710617BDAC4C5085DFF6AE /* FactorySession.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = FactorySession.swift; sourceTree = "<group>"; };
 		986820BF6F41924C50D2B71A /* MasteringTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MasteringTests.swift; sourceTree = "<group>"; };
+		3BFEF880614743ECA2CCFE22 /* SectionLinksTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SectionLinksTests.swift; sourceTree = "<group>"; };
+		D196F9021F8F4D7DB04B12A8 /* SectionRenderTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SectionRenderTests.swift; sourceTree = "<group>"; };
+		A85AA55F90DC443A98E6AEC1 /* SongSectionTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SongSectionTests.swift; sourceTree = "<group>"; };
+		7CD6DFFDE35B4765A5820FCC /* SectionTrackTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SectionTrackTests.swift; sourceTree = "<group>"; };
+		97D0FBFE09134141A2C1BF36 /* SectionControlsTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SectionControlsTests.swift; sourceTree = "<group>"; };
+		4D238ADBC3454480B340EC6E /* SectionTempoTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SectionTempoTests.swift; sourceTree = "<group>"; };
+		0993FDC6ED8D448AAFB50704 /* SectionGlobalsTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SectionGlobalsTests.swift; sourceTree = "<group>"; };
+		F2E5EC2612E24687B45BF135 /* SectionAudioTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SectionAudioTests.swift; sourceTree = "<group>"; };
 		08738E277FFD4E1D8D9A8E82 /* SessionProjectTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SessionProjectTests.swift; sourceTree = "<group>"; };
 		E9E015EDF8514177ACEE2153 /* SessionPlaybackTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SessionPlaybackTests.swift; sourceTree = "<group>"; };
 		21B7B41470DE4A4CB1D8AE4D /* SessionKeysTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SessionKeysTests.swift; sourceTree = "<group>"; };
@@ -561,6 +593,14 @@
 				E8D00353F803120EA63BE4CD /* MasteringPreset.swift */,
 				990179803307DAC28D7EC1C6 /* MasteringView.swift */,
 				56016A73CB9027C6F493520A /* AutoMasterView.swift */,
+				3658822CF0054234AC8D4A88 /* SectionLinks.swift */,
+				382A06BF6BAC4AF5A4AEB822 /* SongSection.swift */,
+				7773529D82CB4D5BAA7BF82C /* SectionTrack.swift */,
+				B02A6A2552924396AA0E3962 /* SectionTempo.swift */,
+				631B73F5F3A54ECB83891E20 /* SectionLane.swift */,
+				677F222B104842E49CADC923 /* SectionGlobals.swift */,
+				B1AB5A0B0BDA4635A076EDD7 /* SectionControls.swift */,
+				E9AE89DED2814023BBFC21DE /* SectionAudio.swift */,
 				5C04B48AECFC406182402FF5 /* SessionEditor.swift */,
 				C825C12B612248FE8557355D /* SessionPreview.swift */,
 				638564BA0B9D437E8E9A10CF /* SessionPad.swift */,
@@ -648,6 +688,14 @@
 				A10101010101010101010158 /* MIDIEraserTests.swift */,
 				3C7816B47CCCCBB707361194 /* ComparisonTests.swift */,
 				986820BF6F41924C50D2B71A /* MasteringTests.swift */,
+				3BFEF880614743ECA2CCFE22 /* SectionLinksTests.swift */,
+				D196F9021F8F4D7DB04B12A8 /* SectionRenderTests.swift */,
+				A85AA55F90DC443A98E6AEC1 /* SongSectionTests.swift */,
+				7CD6DFFDE35B4765A5820FCC /* SectionTrackTests.swift */,
+				97D0FBFE09134141A2C1BF36 /* SectionControlsTests.swift */,
+				4D238ADBC3454480B340EC6E /* SectionTempoTests.swift */,
+				0993FDC6ED8D448AAFB50704 /* SectionGlobalsTests.swift */,
+				F2E5EC2612E24687B45BF135 /* SectionAudioTests.swift */,
 				08738E277FFD4E1D8D9A8E82 /* SessionProjectTests.swift */,
 				E9E015EDF8514177ACEE2153 /* SessionPlaybackTests.swift */,
 				21B7B41470DE4A4CB1D8AE4D /* SessionKeysTests.swift */,
@@ -963,6 +1011,14 @@
 				774359BA6F2A9589E6162C1C /* PresetFit.cpp in Sources */,
 				9A6C2F1F25AF3877A6B06FE3 /* LevelMatching.cpp in Sources */,
 				88C1BDC8A098E59FC21B435C /* AutoMasterView.swift in Sources */,
+				1E7845B828854E91B778DC5E /* SectionLinks.swift in Sources */,
+				DD58012C833F4C06B78C5397 /* SongSection.swift in Sources */,
+				15E69CE14A5F4C4D92A2ACC8 /* SectionTrack.swift in Sources */,
+				48A1CA0B4C614419A72624A8 /* SectionTempo.swift in Sources */,
+				31ADD2EBEAC846539F44C73D /* SectionLane.swift in Sources */,
+				C462930F43A245F2A44A8DB5 /* SectionGlobals.swift in Sources */,
+				382A4114C0DE4D928A3D5DC0 /* SectionControls.swift in Sources */,
+				6F4CA86B87744108A47C3D48 /* SectionAudio.swift in Sources */,
 				8C47D5FB5BF048F0B606C34B /* SessionEditor.swift in Sources */,
 				55D2FF3C387947F4A580064D /* SessionPreview.swift in Sources */,
 				411C8BA72AB8463195051558 /* SessionPad.swift in Sources */,
@@ -1051,6 +1107,14 @@
 				A10101010101010101010157 /* MIDIEraserTests.swift in Sources */,
 				46F2B4B953BA8A0EE80BE8D6 /* ComparisonTests.swift in Sources */,
 				55B55B203189892C548694FA /* MasteringTests.swift in Sources */,
+				9E73CCFD6E4647198B299F83 /* SectionLinksTests.swift in Sources */,
+				7BF8C781CCC248EDA64DE8E3 /* SectionRenderTests.swift in Sources */,
+				8E858E6D492646FE80412BDE /* SongSectionTests.swift in Sources */,
+				8877FDBC381A4ED287F870ED /* SectionTrackTests.swift in Sources */,
+				F549C03C1E904A89A59B9A74 /* SectionControlsTests.swift in Sources */,
+				6C6339088B9C44C0979673E7 /* SectionTempoTests.swift in Sources */,
+				0B33EC3AB6614C7B99D2AFF6 /* SectionGlobalsTests.swift in Sources */,
+				E1E9B866897A4B58AC600926 /* SectionAudioTests.swift in Sources */,
 				5FDF4E7E10C54390903D4C6D /* SessionProjectTests.swift in Sources */,
 				69A8B6235C2D472CA8768547 /* SessionPlaybackTests.swift in Sources */,
 				B4A35A7895C343BBA70BEF92 /* SessionKeysTests.swift in Sources */,
