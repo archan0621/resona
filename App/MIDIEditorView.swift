@@ -8,6 +8,7 @@ struct MIDIEditorView: View {
     @State private var projectID = UUID()
     @State private var exportingTracks = false
     @AppStorage("resona.midi.groove") private var grooveData = Data()
+    @State private var selectingNotes = false
     @State private var showsEvents = false
     @State private var bounceRequest: BounceRequest?
     @State private var wavName = ""
@@ -574,6 +575,13 @@ struct MIDIEditorView: View {
         projectView
         .sheet(isPresented: $exportingTracks) {
             TrackExportSheet(song: composition, title: project.title, selection: cycle ?? selectedTime ?? bounceRegions)
+        }
+        .sheet(isPresented: $selectingNotes) {
+            MIDISelectNotes(song: composition, selected: selectedNotes) { ids in
+                activate(composition.active)
+                rollScope = .track
+                setNoteSelection(ids)
+            }
         }
         .sheet(isPresented: $showsEvents) {
             MIDIEventListView(song: composition, selected: selectedNotes) { original, track in
@@ -3767,6 +3775,10 @@ struct MIDIEditorView: View {
                 Button("Reset Brush Pattern") { brushPattern = nil }
             }
             Menu("Select") {
+                Button("Notes by Condition…") {
+                    preview.stop()
+                    selectingNotes = true
+                }.disabled(composition.notes.isEmpty)
                 noteSelectionMenu.disabled(!canSelectVoice)
                 Button("Muted Regions") {
                     let keys = composition.tracks.flatMap { part in
