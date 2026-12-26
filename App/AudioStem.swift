@@ -141,10 +141,11 @@ extension AudioStem {
     }
 
     enum NormalizationError: LocalizedError {
-        case invalidTarget, invalidAudio, silent, overload
+        case invalidTarget, invalidAudio, silent, overload, invalidThreshold
 
         var errorDescription: String? {
             switch self {
+            case .invalidThreshold: "Choose a silence threshold between −96 and 0 dBFS."
             case .invalidTarget: "Choose a sample peak between −36 and 0 dBFS."
             case .invalidAudio: "The selected audio could not be measured. Check the linked file and region boundaries."
             case .silent: "There is no signal in this region after fades."
@@ -157,11 +158,35 @@ extension AudioStem {
     func normalization(for region: AudioRegion, targetDB: Double) async throws -> PeakNormalization {
         try Task.checkCancellation()
         guard (-36...0).contains(targetDB) else { throw NormalizationError.invalidTarget }
+        let peak = try await measure(region, threshold: nil).peak
+        guard peak > 0 else { throw NormalizationError.silent }
+        let db = 20 * log10(Double(peak))
+        guard db <= 60 else { throw NormalizationError.overload }
+        let gain = Float(min(12, max(-60, targetDB - db)))
+        return PeakNormalization(peakDB: db, targetDB: targetDB, gainDB: gain)
+    }
+
+    /// Read raw source samples so later changes to gain or fades cannot change the cut points.
+    func signalRange(for region: AudioRegion, thresholdDB: Double) async throws -> Range<Int64>? {
+        guard (-96...0).contains(thresholdDB) else { throw NormalizationError.invalidThreshold }
+        let threshold = Float(pow(10, thresholdDB / 20))
+        let result = try await measure(region, threshold: threshold)
+        return result.first < result.end ? result.first..<result.end : nil
+    }
+
+    private struct Measurement: Sendable {
+        var peak: Float = 0
+        var first = Int64.max
+        var end: Int64 = 0
+    }
+
+    private func measure(_ region: AudioRegion, threshold: Float?) async throws -> Measurement {
+        try Task.checkCancellation()
         guard region.firstFrame >= 0, region.firstFrame < region.endFrame,
               region.endFrame <= frames, region.envelope?.isValid(frames: frames) != false else {
             throw NormalizationError.invalidAudio
         }
-        let work = Task.detached(priority: .userInitiated) { () throws -> PeakNormalization in
+        let work = Task.detached(priority: .userInitiated) { () throws -> Measurement in
             try Task.checkCancellation()
             let file = try open()
             let format = file.processingFormat
@@ -169,28 +194,32 @@ extension AudioStem {
                   let channels = buffer.floatChannelData else { throw NormalizationError.invalidAudio }
             var offset = region.firstFrame
             file.framePosition = offset
-            var peak: Float = 0
+            var result = Measurement()
             while offset < region.endFrame {
                 try Task.checkCancellation()
                 let count = min(region.endFrame - offset, Int64(buffer.frameCapacity))
                 try file.read(into: buffer, frameCount: AVAudioFrameCount(count))
                 guard buffer.frameLength > 0 else { throw NormalizationError.invalidAudio }
-                region.envelope?.apply(to: buffer, at: offset)
+                if threshold == nil { region.envelope?.apply(to: buffer, at: offset) }
                 for c in 0..<Int(format.channelCount) {
                     let samples = channels[c]
                     for frame in 0..<Int(buffer.frameLength) {
                         let value = abs(samples[frame])
                         guard value.isFinite else { throw NormalizationError.invalidAudio }
-                        peak = max(peak, value)
+                        if let threshold {
+                            if value >= threshold {
+                                let position = offset + Int64(frame)
+                                result.first = min(result.first, position)
+                                result.end = max(result.end, position + 1)
+                            }
+                        } else {
+                            result.peak = max(result.peak, value)
+                        }
                     }
                 }
                 offset += Int64(buffer.frameLength)
             }
-            guard peak > 0 else { throw NormalizationError.silent }
-            let db = 20 * log10(Double(peak))
-            guard db <= 60 else { throw NormalizationError.overload }
-            let gain = Float(min(12, max(-60, targetDB - db)))
-            return PeakNormalization(peakDB: db, targetDB: targetDB, gainDB: gain)
+            return result
         }
         return try await withTaskCancellationHandler {
             let result = try await work.value
@@ -334,6 +363,21 @@ struct AudioRegion: Codable, Equatable, Identifiable, Sendable {
 
     func untrimmedStart(_ grid: AudioFrameGrid) -> Int {
         max(0, Int(grid.tick(at: Double(grid.frame(at: startTick) - firstFrame)).rounded()))
+    }
+
+    func trimmingSilence(around signal: Range<Int64>, padding: Int64, grid: AudioFrameGrid) -> Self {
+        guard !signal.isEmpty, signal.lowerBound >= firstFrame, signal.upperBound <= endFrame else { return self }
+        let pad = min(visibleFrames, max(0, padding))
+        let lead = max(0, signal.lowerBound - firstFrame - pad)
+        var result = self
+        // Round the leading cut outward to a musical tick. Keeping the same absolute
+        // source offset also keeps fades and transients in sync across tempo changes.
+        if lead > 0 {
+            result.startTick = max(startTick, grid.firstTick(reaching: grid.frame(at: startTick) + lead + 1) - 1)
+            result.firstFrame = frame(at: result.startTick, grid: grid)
+        }
+        result.endFrame = min(endFrame, signal.upperBound + pad)
+        return result
     }
 
     enum Edit { case move, left, right }

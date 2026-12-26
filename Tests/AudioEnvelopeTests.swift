@@ -95,6 +95,57 @@ final class AudioEnvelopeTests: XCTestCase {
         } catch is CancellationError { }
     }
 
+    @MainActor
+    func testSilenceTrimDetectsBothChannelsInsideEditAndPreservesTimelineAndFades() async throws {
+        let stem = try fixture { pcm in
+            let samples = pcm.floatChannelData!
+            for c in 0..<2 { samples[c].update(repeating: 0.0009, count: 44100) }
+            samples[0][999] = 1
+            samples[1][8001] = -0.001
+            samples[0][36000] = 0.004
+            samples[0][40000] = 1
+        }.stems[0]
+        var region = stem.regions[0]
+        region.startTick = 123
+        region.firstFrame = 1000
+        region.endFrame = 40000
+        let detected = try await stem.signalRange(for: region, thresholdDB: -60)
+        let signal = try XCTUnwrap(detected)
+        XCTAssertEqual(signal, 8001..<36001)
+        let map = MIDITempoMap(bpm: 120, events: [MIDITempoPoint(tick: 180, bpm: 90)])
+        let grid = AudioFrameGrid(rate: stem.rate, tempoMap: map)
+        let result = region.trimmingSilence(around: signal, padding: 441, grid: grid)
+        XCTAssertEqual(result.id, region.id)
+        XCTAssertEqual(result.envelope, region.envelope)
+        XCTAssertGreaterThan(result.startTick, 180)
+        XCTAssertLessThanOrEqual(result.firstFrame, 7560)
+        XCTAssertGreaterThan(result.frame(at: result.startTick + 1, grid: grid), 7560)
+        XCTAssertEqual(result.frame(at: 460, grid: grid), region.frame(at: 460, grid: grid))
+        XCTAssertEqual(result.endFrame, 36442)
+        XCTAssertEqual(result.trimmingSilence(around: signal, padding: 441, grid: grid), result)
+        XCTAssertEqual(region.trimmingSilence(around: signal, padding: 44100, grid: grid), region)
+        let transient = try await stem.signalRange(for: region, thresholdDB: -50)
+        XCTAssertEqual(transient, 36000..<36001)
+    }
+
+    @MainActor
+    func testSilenceTrimHandlesNoSignalInvalidThresholdAndCancellation() async throws {
+        let stem = try fixture().stems[0]
+        let region = stem.regions[0]
+        let signal = try await stem.signalRange(for: region, thresholdDB: -6)
+        XCTAssertNil(signal)
+        do {
+            _ = try await stem.signalRange(for: region, thresholdDB: .nan)
+            XCTFail("Invalid threshold accepted")
+        } catch AudioStem.NormalizationError.invalidThreshold { }
+        let scan = Task { try await stem.signalRange(for: region, thresholdDB: -50) }
+        scan.cancel()
+        do {
+            _ = try await scan.value
+            XCTFail("Cancelled scan published a value")
+        } catch is CancellationError { }
+    }
+
     func testGainAndFadesReachSelectedBounceAtOriginalSourceOffsets() throws {
         let song = try fixture()
         let output = temporaryWAV()

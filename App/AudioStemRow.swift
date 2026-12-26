@@ -23,6 +23,7 @@ struct AudioStemRow: View {
     @State private var dragStart: AudioRegion?
     @State private var edit = AudioRegion.Edit.move
     @State private var editingEnvelope: AudioRegion?
+    @State private var trimming: AudioRegion?
     private var trackTint: Color { stem.trackColor?.color ?? Color(red: 0.24, green: 0.65, blue: 1) }
     private var grid: AudioFrameGrid { AudioFrameGrid(rate: stem.rate, tempoMap: tempoMap) }
 
@@ -77,6 +78,14 @@ struct AudioStemRow: View {
         .contextMenu { trackActions }
         .sheet(item: $editingEnvelope) { original in
             AudioEnvelopeEditor(stem: stem, region: original) { result in
+                if let index = stem.regions.firstIndex(of: original) {
+                    stem.regions[index] = result
+                    select(result.id)
+                }
+            }
+        }
+        .sheet(item: $trimming) { original in
+            SilenceTrimEditor(stem: stem, original: original, grid: grid) { result in
                 if let index = stem.regions.firstIndex(of: original) {
                     stem.regions[index] = result
                     select(result.id)
@@ -140,6 +149,7 @@ struct AudioStemRow: View {
             })
         .contextMenu {
             Button("Region Gain & Fades…") { editingEnvelope = part }
+            Button("Trim Silence…") { trimming = part }
             Button("Analyze Chords & Key…") { analyze(part) }
             Divider()
             Button("Split at Playhead    ⌘T") { perform(part.id, .split(playhead)) }
@@ -221,6 +231,7 @@ struct AudioStemRow: View {
         TrackColorMenu(value: $stem.trackColor)
         if let region = stem.regions.first(where: { $0.id == selection }) ?? (stem.regions.count == 1 ? stem.regions.first : nil) {
             Button("Region Gain & Fades…") { editingEnvelope = region }
+            Button("Trim Silence…") { trimming = region }
             Button("Analyze Selected Audio…") { analyze(region) }
         }
         actions
@@ -372,5 +383,87 @@ private struct AudioEnvelopeEditor: View {
                 .accessibilityValue(String(format: "%.3f seconds", seconds))
             Text(String(format: "%.3f s", seconds))
         }
+    }
+}
+
+private struct SilenceTrimEditor: View {
+    let stem: AudioStem
+    let original: AudioRegion
+    let grid: AudioFrameGrid
+    let apply: (AudioRegion) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var threshold = -50.0
+    @State private var padding = 20.0
+    @State private var measuredAt: Double?
+    @State private var signal: Range<Int64>?
+    @State private var failure: String?
+
+    private var preview: AudioRegion? {
+        guard measuredAt == threshold, let signal else { return nil }
+        let frames = Int64(ceil(padding * stem.rate / 1000))
+        return original.trimmingSilence(around: signal, padding: frames, grid: grid)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Trim Silence").font(.title2.bold())
+            Text(stem.name).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+            Grid(horizontalSpacing: 10, verticalSpacing: 10) {
+                GridRow {
+                    Text("Threshold").gridColumnAlignment(.leading)
+                    Slider(value: $threshold, in: -96...0, step: 1).accessibilityLabel("Silence threshold")
+                    Text(String(format: "%.0f dBFS", threshold)).gridColumnAlignment(.trailing)
+                }
+                GridRow {
+                    Text("Padding")
+                    Slider(value: $padding, in: 0...500, step: 1).accessibilityLabel("Padding per edge")
+                    Text(String(format: "%.0f ms", padding))
+                }
+            }.monospacedDigit()
+            Text("Uses the source signal before gain and fades. Keeps pauses inside the region and preserves timing.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Divider()
+            if measuredAt != threshold {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text("Scanning samples…")
+                }
+            } else if let preview {
+                if preview == original {
+                    Text("No silence to trim with these settings.").foregroundStyle(.secondary)
+                } else {
+                    let before = Double(preview.firstFrame - original.firstFrame) / stem.rate
+                    let after = Double(original.endFrame - preview.endFrame) / stem.rate
+                    Text(String(format: "Remove %.4f s from start · %.4f s from end", before, after))
+                        .monospacedDigit().foregroundStyle(.mint)
+                }
+            } else {
+                Text(failure ?? "Entire region below threshold. Try a lower threshold.").foregroundStyle(.orange)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Trim") {
+                    if let preview { apply(preview); dismiss() }
+                }.keyboardShortcut(.defaultAction).disabled(preview == nil || preview == original)
+            }
+        }
+        .task(id: threshold) { [threshold] in
+            do {
+                try await Task.sleep(for: .milliseconds(180))
+                let detected = try await stem.signalRange(for: original, thresholdDB: threshold)
+                try Task.checkCancellation()
+                signal = detected
+                failure = nil
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                signal = nil
+                failure = error.localizedDescription
+            }
+            measuredAt = threshold
+        }
+        .tint(.mint).padding(22).frame(width: 460).environment(\.colorScheme, .dark)
     }
 }
