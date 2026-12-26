@@ -136,6 +136,13 @@ final class SessionArrangementTests: XCTestCase {
             XCTAssertEqual(song, original)
         }
         XCTAssertFalse(song.commitSession(recipe, notes: [], replace: true))
+        let hit = MIDINote(pitch: 48, startTick: 0)
+        for invalid in [[hit, hit], [MIDINote(pitch: 48, startTick: Int.max)],
+                        [MIDINote(pitch: 48, startTick: 1, durationTicks: Int.max)],
+                        [MIDINote(pitch: 48, startTick: 0, velocity: 0)]] {
+            XCTAssertFalse(song.commitSession(recipe, notes: invalid, replace: true))
+            XCTAssertEqual(song, original)
+        }
         guard !song.notes.isEmpty else { return XCTFail("Expected generated bass notes") }
         song.notes[0].velocity = 1
         XCTAssertNil(song.current.session)

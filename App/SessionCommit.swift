@@ -1,10 +1,8 @@
 import Foundation
 
 extension MIDIComposition {
-    /// Commit a preview in absolute project ticks as an independently editable take.
-    @discardableResult
-    mutating func addPerformance(_ notes: [MIDINote], role: SessionRole, ticks: Range<Int>) -> Bool {
-        guard tracks.count < 65_534, !notes.isEmpty, !ticks.isEmpty,
+    func validPerformance(_ notes: [MIDINote], ticks: Range<Int>) -> Bool {
+        guard !notes.isEmpty, !ticks.isEmpty,
               ticks.lowerBound >= 0, ticks.upperBound <= endTick else { return false }
         for note in notes {
             guard ticks.contains(note.startTick), note.durationTicks > 0,
@@ -14,6 +12,13 @@ extension MIDIComposition {
             if let tick = note.originalTick, !(0..<1024 * MIDIMeter.maxBarTicks).contains(tick) { return false }
         }
 
+        return true
+    }
+
+    /// Commit a preview in absolute project ticks as an independently editable take.
+    @discardableResult
+    mutating func addPerformance(_ notes: [MIDINote], role: SessionRole, ticks: Range<Int>) -> Bool {
+        guard tracks.count < 65_534, validPerformance(notes, ticks: ticks) else { return false }
         let region = MIDIRegion(startTick: ticks.lowerBound, durationTicks: ticks.count)
         var track = MIDITrack(notes: notes.map { note in
             var copy = note

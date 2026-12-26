@@ -41,6 +41,7 @@ struct MIDITrack: Codable, Equatable, Identifiable, Sendable {
             if accompaniment != nil && !notes.elementsEqual(oldValue, by: { $0.matchesExceptMute($1) }) {
                 accompaniment = nil
             }
+            if session != nil && notes != oldValue { session = nil }
             reconcileRegions()
         }
     }
@@ -56,12 +57,18 @@ struct MIDITrack: Codable, Equatable, Identifiable, Sendable {
 
     var regionBars: Int?
     var regionLayout: [MIDIRegion]? {
-        didSet { if accompaniment != nil && regionLayout != oldValue { accompaniment = nil } }
+        didSet {
+            if regionLayout != oldValue {
+                if accompaniment != nil { accompaniment = nil }
+                session = nil
+            }
+        }
     }
     var accompaniment: Accompaniment? {
         didSet { if accompaniment == nil { performance = nil } }
     }
     var performance: PerformanceMap?
+    var session: SessionSettings?
     var program: UInt8 = 0
     var drums = false {
         didSet { if drums { accompaniment = nil } }
