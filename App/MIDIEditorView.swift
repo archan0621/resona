@@ -2814,7 +2814,7 @@ struct MIDIEditorView: View {
             }
             if let groove = MIDIGroove.read(grooveData) {
                 Divider()
-                Text("1/\(1920 / groove.step) · \(groove.pulses.count) positions per bar")
+                Text("1/\(1920 / groove.step) · Positions per bar  \(groove.pulses.count)")
                 ForEach([50, 75, 100], id: \.self) { strength in
                     Button("Apply Timing \(strength)%") { applyCorrection(.groove(groove, strength, false)) }
                 }
