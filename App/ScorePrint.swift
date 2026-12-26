@@ -32,6 +32,46 @@ enum ScorePrint {
         var height: CGFloat { crop.upperBound - crop.lowerBound }
     }
 
+    static func glyphs(for system: System, meter: MIDIMeter, preferFlats: Bool) -> [ScoreGlyph] {
+        let ticks = meter.range(ofBar: system.bar)
+        let events = ScoreMeasure(notes: system.notes, ticks: ticks, meter: meter, preferFlats: preferFlats).events
+        let original = ScoreGlyph.arrange(events: events, ticks: ticks, width: contentWidth, flats: preferFlats)
+        // A chromatic chord can extend several head widths beyond its nominal onset.
+        // Move both staves together and retain space for flags and the final barline.
+        func fraction(_ glyph: ScoreGlyph) -> CGFloat {
+            CGFloat(glyph.event.tick - ticks.lowerBound) / CGFloat(ticks.count)
+        }
+        var inset: CGFloat = 0
+        for glyph in original where glyph.center.x > contentWidth - 26 {
+            guard fraction(glyph) > 0 else { continue }
+            inset = max(inset, (glyph.center.x - (contentWidth - 26)) / fraction(glyph))
+        }
+
+        // Mixed durations and beamed runs can point away from the staff. A triplet
+        // below MIDI 0 would otherwise land outside the fixed 500-point canvas.
+        var directions = [Int: Bool]()
+        if original.contains(where: { $0.event.triplet && $0.event.baseDuration <= 60 }) {
+            let beams = ScoreBeams(glyphs: original, meter: meter, ticks: ticks)
+            let safe = (system.crop.lowerBound + 18)...(system.crop.upperBound - 18)
+            for group in beams.groups where group.triplet && group.tips.contains(where: { !safe.contains($0.y) }) {
+                for glyph in group.glyphs {
+                    directions[glyph.event.tick * 2 + (glyph.event.bass ? 1 : 0)] = !group.stemUp
+                }
+            }
+        }
+        return original.map { glyph in
+            let tick = glyph.event.tick
+            let direction = directions[tick * 2 + (glyph.event.bass ? 1 : 0)]
+            var point = glyph.center
+            point.x -= min(inset, contentWidth / 2) * fraction(glyph)
+            var up = direction ?? glyph.stemUp
+            if point.y < 58 { up = false }
+            if point.y > 442 { up = true }
+            return ScoreGlyph(event: glyph.event, center: point, stemUp: up, showStem: glyph.showStem,
+                              accidentalOffset: glyph.accidentalOffset)
+        }
+    }
+
     static func export(song: MIDIComposition, title: String, bars: Range<Int>,
                        preferFlats: Bool, printNow: Bool) throws {
         let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -111,8 +151,8 @@ enum ScorePrint {
                 try draw(heading, in: context)
                 var top = firstSystem
                 for system in systems {
-                    let score = ScoreBar(song: song, bar: system.bar, width: contentWidth,
-                                         preferFlats: preferFlats, notes: system.notes)
+                    let score = ScoreBar(song: song, bar: system.bar, width: contentWidth, preferFlats: preferFlats,
+                                         suppliedGlyphs: glyphs(for: system, meter: song.meter, preferFlats: preferFlats))
                         .frame(width: contentWidth, height: 500)
                     context.saveGState()
                     defer { context.restoreGState() }

@@ -58,6 +58,57 @@ final class ScorePrintTests: XCTestCase {
     }
 
     @MainActor
+    func testPrintKeepsExtremeTripletsAndFinalChromaticChordInsidePage() throws {
+        let end = MIDIComposition.ticksPerBar
+        let song = MIDIComposition(bars: 1, notes: [
+            .init(pitch: 0, startTick: 0, durationTicks: 20),
+            .init(pitch: 12, startTick: 0, durationTicks: 30),
+            .init(pitch: 115, startTick: 0, durationTicks: 30),
+            .init(pitch: 127, startTick: 0, durationTicks: 20),
+            .init(pitch: 67, startTick: end - 40, durationTicks: 20),
+            .init(pitch: 60, startTick: end - 1, durationTicks: 1),
+            .init(pitch: 61, startTick: end - 1, durationTicks: 1),
+            .init(pitch: 62, startTick: end - 1, durationTicks: 1)
+        ])
+        for flats in [false, true] {
+            let pages = try ScorePrint.pages(song: song, bars: 0..<1, preferFlats: flats)
+            let system = try XCTUnwrap(pages.first?.first)
+            let glyphs = ScorePrint.glyphs(for: system, meter: song.meter, preferFlats: flats)
+            let attacks = glyphs.filter { $0.event.pitch != nil }
+            XCTAssertEqual(attacks.count, song.current.notes.count)
+            for pitch in [0, 127] {
+                let edge = try XCTUnwrap(attacks.first { $0.event.pitch == pitch })
+                XCTAssertTrue(edge.event.triplet)
+                let number = edge.center.y + (edge.stemUp ? -48 : 48)
+                XCTAssertTrue(system.crop.contains(number - 8))
+                XCTAssertTrue(system.crop.contains(number + 8))
+                XCTAssertEqual(edge.center.y, ScoreLayout.y(pitch: pitch, preferFlats: flats) + 100)
+            }
+            let preceding = try XCTUnwrap(attacks.first { $0.event.pitch == 67 })
+            let chord = attacks.filter { $0.event.tick == end - 1 }
+            XCTAssertEqual(chord.count, 3)
+            XCTAssertEqual(Set(chord.map { $0.center.x }).count, 3)
+            XCTAssertTrue(chord.allSatisfy { $0.center.x > preceding.center.x && $0.center.x <= 489.01 })
+        }
+    }
+
+    @MainActor
+    func testExtremeBeamedTripletStaysInsideCanvas() throws {
+        let song = MIDIComposition(bars: 1, notes: [
+            .init(pitch: 60, startTick: 0, durationTicks: 20),
+            .init(pitch: 127, startTick: 20, durationTicks: 20),
+            .init(pitch: 60, startTick: 40, durationTicks: 20)
+        ])
+        let pages = try ScorePrint.pages(song: song, bars: 0..<1, preferFlats: false)
+        let system = try XCTUnwrap(pages.first?.first)
+        let glyphs = ScorePrint.glyphs(for: system, meter: song.meter, preferFlats: false)
+        let beams = ScoreBeams(glyphs: glyphs, meter: song.meter, ticks: song.meter.range(ofBar: 0))
+        let beam = try XCTUnwrap(beams.groups.first)
+        XCTAssertTrue(beam.triplet)
+        XCTAssertTrue(beam.tips.allSatisfy { system.crop.contains($0.y - 18) && system.crop.contains($0.y + 18) })
+    }
+
+    @MainActor
     func testPDFHasA4PagesAndVisibleStaffLinesAcrossPageBreak() throws {
         var song = MIDIComposition(bars: 5, notes: [.init(pitch: 60, startTick: 1920)])
         song.tracks[0].name = "Piano"
