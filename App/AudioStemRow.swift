@@ -33,36 +33,93 @@ struct AudioStemRow: View {
         return view.meter.position(part.startTick) + " · " + length
     }
 
+    private var compact: Bool { height < 60 }
+    private var expanded: Bool { height >= 96 }
+
+    private var gainLabel: String {
+        stem.volume > 0.0001 ? String(format: "%.1f dB", 20 * log10(stem.volume)) : "−∞ dB"
+    }
+
+    private var panLabel: String {
+        abs(stem.pan) < 0.01 ? "C" : String(format: "%+.0f", stem.pan * 100)
+    }
+
+    private var panControl: some View {
+        Slider(value: $stem.pan, in: -1...1, onEditingChanged: editing)
+            .accessibilityLabel("Audio Pan").accessibilityValue(panLabel)
+            .help("Pan · Use the track menu to reset")
+    }
+
+    private var header: some View {
+        let active = stem.regions.contains { $0.id == selection }
+        return VStack(alignment: .leading, spacing: compact ? 2 : 6) {
+            HStack(spacing: 5) {
+                Button {
+                    if !active { select(stem.regions.min { $0.startTick < $1.startTick }?.id) }
+                } label: {
+                    HStack(spacing: 5) {
+                        Text("\(number)").monospacedDigit().foregroundStyle(.secondary)
+                        Image(systemName: "waveform").foregroundStyle(trackTint)
+                        Text(stem.name).lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 0)
+                    }.contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Select audio track \(number), \(stem.name)")
+                .help(stem.name)
+                Menu { trackActions } label: { Image(systemName: "ellipsis.circle") }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .accessibilityLabel("Audio Track Options")
+            }
+            if height >= 120 {
+                if let notes = stem.trackNotes, !notes.isEmpty {
+                    Label(notes, systemImage: "note.text").lineLimit(1)
+                        .foregroundStyle(.secondary).help(notes)
+                } else {
+                    Text(String(format: "%.3g kHz  ·  %.2f s", stem.rate / 1000, Double(stem.frames) / stem.rate))
+                        .monospacedDigit().foregroundStyle(.secondary).help("Source sample rate and duration")
+                }
+            }
+            HStack(spacing: 4) {
+                Toggle("M", isOn: $stem.muted).tint(.blue).help("Mute audio")
+                    .accessibilityLabel("Mute audio")
+                Toggle("S", isOn: $stem.solo).tint(.yellow).help("Solo audio")
+                    .accessibilityLabel("Solo audio")
+                Slider(value: $stem.volume, in: 0...1, onEditingChanged: editing)
+                    .tint(trackTint).accessibilityLabel("Audio Volume").accessibilityValue(gainLabel)
+                if expanded {
+                    Button(gainLabel) { stem.volume = 1 }
+                        .buttonStyle(.plain).monospacedDigit().frame(width: 48, alignment: .trailing)
+                        .help("Reset volume to 0 dB")
+                } else {
+                    panControl.frame(width: 38)
+                }
+            }.toggleStyle(.button)
+            if expanded {
+                HStack(spacing: 6) {
+                    Text("Pan").foregroundStyle(.secondary)
+                    panControl.tint(trackTint)
+                    Button(panLabel) { stem.pan = 0 }
+                        .buttonStyle(.plain).monospacedDigit().frame(width: 30, alignment: .trailing)
+                        .help("Center pan")
+                }
+            }
+        }
+        .controlSize(compact ? .mini : .small)
+        .font(compact ? .caption2 : .caption)
+        .padding(.horizontal, 10)
+        .frame(width: 184, height: height)
+        .background(Color(red: 0.12, green: 0.15, blue: 0.21))
+        .overlay(alignment: .leading) {
+            if active { Rectangle().fill(trackTint).frame(width: 3) }
+        }
+    }
+
     var body: some View {
         HStack(spacing: 0) {
-            VStack(spacing: 5) {
-                HStack(spacing: 5) {
-                    Text("\(number)").foregroundStyle(.secondary)
-                    Image(systemName: "waveform").foregroundStyle(trackTint)
-                    Text(stem.name).lineLimit(1).truncationMode(.middle)
-                    Spacer(minLength: 0)
-                    Menu { trackActions } label: { Image(systemName: "ellipsis.circle") }
-                        .menuStyle(.borderlessButton)
-                        .menuIndicator(.hidden)
-                        .fixedSize()
-                        .accessibilityLabel("Audio Track Options")
-                }
-                HStack(spacing: 4) {
-                    Toggle("M", isOn: $stem.muted).tint(.blue).help("Mute audio")
-                    Toggle("S", isOn: $stem.solo).tint(.yellow).help("Solo audio")
-                    Slider(value: $stem.volume, in: 0...1, onEditingChanged: editing)
-                        .tint(trackTint).accessibilityLabel("Audio Volume")
-                    Slider(value: $stem.pan, in: -1...1, onEditingChanged: editing)
-                        .frame(width: 38).accessibilityLabel("Audio Pan")
-                        .help("Pan · Use the track menu to reset")
-                }
-                .toggleStyle(.button)
-            }
-            .controlSize(.small)
-            .font(.caption)
-            .padding(.horizontal, 10)
-            .frame(width: 184, height: height)
-            .background(Color(red: 0.12, green: 0.15, blue: 0.21))
+            header
             Rectangle().fill(.white.opacity(0.09)).frame(width: 1)
             ZStack(alignment: .topLeading) {
                 Color.clear.contentShape(Rectangle()).onTapGesture { select(nil) }
@@ -121,7 +178,7 @@ struct AudioStemRow: View {
                     let point = value.startLocation
                     let grip = min(12, width / 3)
                     edit = .move
-                    if point.y >= height - 29 {
+                    if point.y >= max(rect.midY, rect.maxY - 21) {
                         if point.x < left + grip { edit = .left }
                         if point.x > rect.maxX - grip { edit = .right }
                     }
@@ -191,11 +248,13 @@ struct AudioStemRow: View {
         let multiplier = pow(10.0, Double(gain) / 20)
         let label = gain == 0 ? stem.name : String(format: "%+.1f dB · ", gain) + stem.name
         let title = dragStart?.id == part.id ? position(part) : label
-        if visible.width > 32 {
+        let showTitle = visible.width > 32 && (rect.height >= 38 || dragStart?.id == part.id)
+        if showTitle {
             context.draw(Text(title).font(.system(size: 10, weight: .semibold)).foregroundColor(.white),
                          in: CGRect(x: visible.minX + 5, y: rect.minY + 3, width: visible.width - 10, height: 14))
         }
-        let center = rect.midY + 7
+        let titleHeight = showTitle ? 14.0 : 0.0
+        let center = rect.midY + titleHeight / 2
         let framesPerPeak = Double((stem.frames + 4095) / 4096)
         let mapping = grid
         let offset = Double(part.firstFrame) - mapping.frames(at: Double(part.startTick))
@@ -216,9 +275,9 @@ struct AudioStemRow: View {
             let peak = Double(stem.peaks[first..<end].max() ?? 0) / 255
             let frame = min(part.endFrame - 1, Int64(bin(x) * framesPerPeak))
             let factor = Double(part.envelope?.factor(at: frame) ?? 1)
-            let amplitude = max(0.5, min(1, peak * factor * multiplier) * (rect.height - 22) / 2)
+            let amplitude = max(0.5, min(1, peak * factor * multiplier) * (rect.height - titleHeight - 8) / 2)
             if fading {
-                let point = CGPoint(x: x, y: rect.maxY - 3 - factor * (rect.height - 20))
+                let point = CGPoint(x: x, y: rect.maxY - 3 - factor * (rect.height - titleHeight - 6))
                 if curve.isEmpty { curve.move(to: point) } else { curve.addLine(to: point) }
             }
             waveform.move(to: CGPoint(x: x, y: center - amplitude))
