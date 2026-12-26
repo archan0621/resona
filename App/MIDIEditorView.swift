@@ -755,6 +755,7 @@ struct MIDIEditorView: View {
         if showsMixer {
             MixerView(song: $workspace.composition, transport: transport, piano: piano, preview: preview.player,
                       editing: editMixer, activate: activate, openEQ: { eqTarget = $0 }) { showsMixer = false }
+                .id(projectID)
         } else {
             editorArea
         }
