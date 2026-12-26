@@ -3080,7 +3080,7 @@ extension MIDICompositionTests {
         try transport.play(song, cycle: cycle)
         defer { transport.stop() }
         let levels = transport.levels
-        func check(_ ids: [UUID]) async throws {
+        func check(_ ids: [UUID], line: UInt = #line) async throws {
             var heard = Set<UUID>()
             for _ in 0..<17 {
                 try await Task.sleep(for: .milliseconds(50))
@@ -3090,8 +3090,8 @@ extension MIDICompositionTests {
                 XCTAssertTrue((960...1440).contains(transport.tick(bpm: song.bpm)))
                 for id in ids where levels.tracks[id, default: StereoPeak()].left > 0.001 { heard.insert(id) }
             }
-            XCTAssertEqual(heard, Set(ids))
-            XCTAssertEqual(Set(levels.tracks.keys), Set(ids))
+            XCTAssertEqual(heard, Set(ids), "Silent track positions \(ids.indices.filter { !heard.contains(ids[$0]) })", line: line)
+            XCTAssertEqual(Set(levels.tracks.keys), Set(ids), line: line)
         }
         try await check([original])
         var before = song
