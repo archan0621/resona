@@ -64,6 +64,7 @@ struct MIDITrack: Codable, Equatable, Identifiable, Sendable {
         didSet { if drums { accompaniment = nil } }
     }
     var variation: UInt8?
+    var customPatch: SoundBankPatch?
     var muted = false
     var solo = false
     var volume: Float = 1
@@ -96,7 +97,8 @@ struct MIDITrack: Codable, Equatable, Identifiable, Sendable {
         (65, "Alto Sax"), (73, "Flute"), (80, "Square Lead"), (89, "Warm Pad")
     ]
     var voice: MIDIInstrument? {
-        MIDIInstrument.lookup(program, drums: drums, bank: variation ?? 0)
+        if let customPatch { return customPatch.voice(program: program, drums: drums, bank: variation ?? 0) }
+        return MIDIInstrument.lookup(program, drums: drums, bank: variation ?? 0)
     }
     var instrument: String { voice?.name ?? (drums ? "Drum Kit" : "GM \(Int(program) + 1)") }
 
@@ -308,6 +310,7 @@ struct MIDIComposition: Codable, Equatable, Sendable {
             part.program = source.program
             part.drums = source.drums
             part.variation = source.variation
+            part.customPatch = source.customPatch
             part.sourceChannel = source.sourceChannel
             part.controls = source.clippedControls(to: range)
             parts.append(part)
@@ -834,6 +837,7 @@ final class MIDITransport: ObservableObject {
                     continue
                 }
                 let voiceChanged = before.program != after.program || before.drums != after.drums || before.variation != after.variation
+                    || before.customPatch != after.customPatch
                 if voiceChanged {
                     // A running sampler can drop attacks issued immediately after
                     // a bank reload. Prepare a new destination on the same strip.
@@ -926,7 +930,7 @@ final class MIDITransport: ObservableObject {
                                          levels: levels, elapsedTicks: elapsed)
         for player in players where ids.contains(player.id) {
             player.node.stop()
-            engine.detach(player.node)
+            player.detach(from: engine)
         }
         players.removeAll { ids.contains($0.id) }
         players.append(contentsOf: next)
@@ -1441,7 +1445,7 @@ final class MIDILivePiano {
 
 private nonisolated func attachInstrument(_ part: MIDITrack, to engine: AVAudioEngine, levels: MixerLevels? = nil) throws -> AVAudioUnitSampler {
     let soundBank = MIDIInstrument.soundBank
-    guard FileManager.default.fileExists(atPath: soundBank.path) else {
+    guard part.customPatch != nil || FileManager.default.fileExists(atPath: soundBank.path) else {
         throw MIDIComposerError.soundBankMissing
     }
     let sampler = AVAudioUnitSampler()
@@ -1452,6 +1456,7 @@ private nonisolated func attachInstrument(_ part: MIDITrack, to engine: AVAudioE
 }
 
 private nonisolated func loadVoice(_ part: MIDITrack, into sampler: AVAudioUnitSampler) throws {
+    if let patch = part.customPatch { return try patch.load(part, into: sampler) }
     try sampler.loadSoundBankInstrument(at: MIDIInstrument.soundBank, program: part.program,
                                         bankMSB: part.drums ? 0x78 : 0x79, bankLSB: part.variation ?? 0)
 }
@@ -1772,11 +1777,11 @@ final class MIDIWorkspace: ObservableObject {
 final class MIDINotePreview: ObservableObject {
     @Published private(set) var pitches = Set<Int>()
     let player = MIDILivePiano()
-    private var voice: (UInt8, Bool, UInt8?)?
+    private var voice: (UInt8, Bool, UInt8?, SoundBankPatch?)?
     private var releaseTask: Task<Void, Never>?
 
     func play(_ notes: [MIDINote], on track: MIDITrack, mix: InstrumentMix? = nil, held: Bool = false) throws {
-        let instrument = (track.program, track.drums, track.variation)
+        let instrument = (track.program, track.drums, track.variation, track.customPatch)
         if let voice, voice != instrument { close() }
         stop()
         guard !notes.isEmpty else { return }
