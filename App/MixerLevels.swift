@@ -69,7 +69,8 @@ private final class PeakReader: Sendable {
     func attach(_ node: AVAudioNode) {
         node.installTap(onBus: 0, bufferSize: 1024, format: nil) { [pending] buffer, time in
             let new = StereoPeak(buffer)
-            _ = pending.withLockIfAvailable { reading in
+            // The tap owns this non-Sendable PCM buffer. Read it synchronously without retaining it.
+            _ = pending.withLockIfAvailableUnchecked { reading in
                 reading.peak.combine(new)
                 // Only scan the first audible buffer of an explicitly armed strip.
                 if let threshold = reading.threshold, new.left > threshold {
