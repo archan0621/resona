@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 
 struct MIDIEditorView: View {
     @ObservedObject var handoff: MasterHandoff
+    @State private var checkingMedia = false
     @State private var templates = false
     @State private var previousSaves = false
     @State private var projectID = UUID()
@@ -417,6 +418,7 @@ struct MIDIEditorView: View {
             Divider()
             Button("Save Project") { _ = saveProject() }
             Button("Save Project As…") { _ = saveProject(asCopy: true) }
+            Button("Project Health…") { stopPlayback(); checkingMedia = true }
             Button("Collect Project and Media…") { chooseCollection(open: false) }
             Divider()
             Button("Import MIDI…") { importing = true }
@@ -680,6 +682,13 @@ struct MIDIEditorView: View {
     }
 
     private var projectDialogs: some View {
+        projectFiles
+        .sheet(isPresented: $checkingMedia) {
+            ProjectHealthSheet(song: composition) { updated in composition = updated }
+        }
+    }
+
+    private var projectFiles: some View {
         projectView
         .sheet(isPresented: $templates) {
             ProjectTemplatesSheet(song: composition, apply: openCopy)
