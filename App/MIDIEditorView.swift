@@ -6,6 +6,8 @@ import UniformTypeIdentifiers
 struct MIDIEditorView: View {
     @ObservedObject var handoff: MasterHandoff
     @State private var projectID = UUID()
+    @State private var exportingTracks = false
+    @State private var showsEvents = false
     @State private var bounceRequest: BounceRequest?
     @State private var wavName = ""
     private static let storageKey = "resona.midi.composition"
@@ -569,6 +571,19 @@ struct MIDIEditorView: View {
 
     private var projectDialogs: some View {
         projectView
+        .sheet(isPresented: $exportingTracks) {
+            TrackExportSheet(song: composition, title: project.title, selection: cycle ?? selectedTime ?? bounceRegions)
+        }
+        .sheet(isPresented: $showsEvents) {
+            MIDIEventListView(song: composition, selected: selectedNotes) { original, track in
+                guard original == composition else {
+                    errorMessage = "The project changed. Reopen the event list."
+                    return
+                }
+                composition.current = track
+                selectedNotes.formIntersection(Set(composition.tracks.flatMap { $0.notes.map(\.id) }))
+            }
+        }
         .sheet(item: $bounceRequest) { request in
             BounceSheet(request: request) { range, tail in
                 bounce(request, range: range, tail: tail)
@@ -778,6 +793,10 @@ struct MIDIEditorView: View {
                     let audible = monitorState.mix.hasAudibleContent
                     Button("Audio WAV…") { chooseBounce(mastering: false) }
                         .disabled(!audible)
+                    Button("Tracks as Separate WAV Files…") {
+                        stopPlayback()
+                        exportingTracks = true
+                    }
                     Button("Send to Auto Master…") { chooseBounce(mastering: true) }
                         .disabled(!audible)
                 } label: {
@@ -787,7 +806,7 @@ struct MIDIEditorView: View {
                 .help("Export MIDI or WAV, or send to Auto Master")
                 .menuIndicator(.hidden)
                 .fixedSize()
-                .disabled(take != nil || (composition.stems.isEmpty && !composition.tracks.contains(where: \.hasExportableMIDI)) || rendering)
+                .disabled(take != nil || (composition.stems.isEmpty && !composition.tracks.contains(where: { !$0.notes.isEmpty || !$0.controls.isEmpty })) || rendering)
                 Button {
                     if showsLivePiano { closeKeyboard() } else { showsLivePiano = true }
                 } label: { Image(systemName: "pianokeys") }
@@ -1793,6 +1812,10 @@ struct MIDIEditorView: View {
             Button("Convert to Independent MIDI") { composition.tracks[index].accompaniment = nil }
             Divider()
         }
+        Button("MIDI Event List…") {
+            if composition.active != index { activate(index) }
+            showEvents()
+        }.disabled(take != nil || rendering)
         Button("Select All Regions on Track") { selectTrackRegions(index) }
         Button("Rename Track…") {
             activate(index)
@@ -2668,7 +2691,7 @@ struct MIDIEditorView: View {
             .accessibilityLabel("Automation and MIDI Lane")
             .accessibilityValue(showsVelocity ? "On" : "Off")
             .keyboardShortcut("v", modifiers: [.command, .option])
-            .help("Velocity, pitch bend and modulation (⌥⌘V)")
+            .help("Velocity, pitch bend and MIDI controllers (⌥⌘V)")
             .contextMenu {
                 ForEach(MIDILaneParameter.allCases, id: \.self) { item in
                     Button(item.rawValue) {
@@ -3659,8 +3682,16 @@ struct MIDIEditorView: View {
         return MIDIPhrase(composition.current, ids: selectedNotes, time: time, span: span)
     }
 
+    private func showEvents() {
+        stopPlayback()
+        preview.stop()
+        showsEvents = true
+    }
+
     @ViewBuilder
     private var phraseMenu: some View {
+        Button("MIDI Event List…", action: showEvents).disabled(take != nil || rendering)
+        Divider()
         let empty = selectedNotes.isEmpty && selectedPhrase == nil && !regionSelected
         Group {
             Button(regionSelected ? "Cut Regions    ⌘X" : "Cut Notes    ⌘X") { editPhrase(.cut) }.disabled(empty)
@@ -4094,7 +4125,7 @@ struct MIDIEditorView: View {
         if !transport.isPlaying { play(leadIn: countIn ? countInBeats : 0) }
         if transport.isPlaying {
             recordingTrack = composition.current
-            take = MIDITake(endTick: composition.endTick)
+            take = MIDITake(endTick: composition.endTick, recordPedal: true)
         }
     }
 
