@@ -189,6 +189,34 @@ final class AudioEnvelopeTests: XCTestCase {
         }
     }
 
+    func testEditedTransientSlicesMeetAtOneFrameAfterSeekAndCycleStart() throws {
+        // At 44.1 kHz and 120 BPM the two relative tick intervals round one
+        // sample too late and one too early, respectively, if rounded directly.
+        for (origin, tick) in [(1, 105), (9, 100)] {
+            var song = try fixture()
+            let original = song.stems[0].regions[0]
+            let grid = AudioFrameGrid(rate: 44100, tempoMap: song.tempoMap)
+            song.stems[0].splitAtTransients(original, ticks: [tick], grid: grid)
+            guard song.stems[0].regions.count == 2 else { return XCTFail("Expected two slices") }
+            // Editing the far edge separates the players but leaves the shared fade-in intact.
+            song.stems[0].regions[1].setFade(leading: false, frames: 4410)
+            let cut = original.frame(at: tick, grid: grid)
+            for end in [960, 2880] {
+                let engine = AVAudioEngine()
+                let players = try StemPlayer.attach(to: engine, song: song, cycle: origin..<end)
+                guard players.count == 2 else { return XCTFail("Expected separate players") }
+                let left = players[0], right = players[1]
+                XCTAssertEqual(left.offset + Int64(left.count), cut)
+                XCTAssertEqual(right.offset, cut)
+                XCTAssertEqual(left.delay + Int64(left.count), right.delay)
+                XCTAssertEqual(right.delay, cut - grid.frame(at: origin))
+            }
+            let resumed = try StemPlayer.attach(to: AVAudioEngine(), song: song, origin: origin,
+                                                elapsedTicks: Double(tick - origin))
+            XCTAssertEqual(resumed.map(\.offset), [cut])
+        }
+    }
+
     func testSplitPreservesFadeAndEditingOnlyOneSideSeparatesDecoders() throws {
         var song = try fixture()
         let original = song.stems[0].regions[0]

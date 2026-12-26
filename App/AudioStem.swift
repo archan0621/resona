@@ -560,12 +560,15 @@ final class StemPlayer {
 
     init?(_ stem: AudioStem, region: AudioRegion, in engine: AVAudioEngine, tempoMap: MIDITempoMap, origin: Int, end: Int, loop: Bool, levels: MixerLevels?, elapsedTicks: Double) throws {
         let grid = AudioFrameGrid(rate: stem.rate, tempoMap: tempoMap)
-        let zero = grid.frames(at: Double(origin))
-        let start = Int64((grid.frames(at: Double(region.startTick)) - zero).rounded())
-        let length = grid.frames(at: Double(end)) - zero
-        let limit = Int64(length.rounded())
-        let elapsed = grid.frames(at: Double(origin) + elapsedTicks) - zero
-        phase = max(0, min(limit, Int64(elapsed.rounded())))
+        // Region edits use rounded absolute source frames. Subtract the same
+        // rounded origin on every player so a cut cannot gain or lose a sample.
+        let zero = grid.frame(at: origin)
+        let start = grid.frame(at: region.startTick) - zero
+        let elapsed = grid.frames(at: Double(origin) + elapsedTicks)
+        // Keep the musical period independent of the start tick's rounding.
+        let length = grid.frames(at: Double(end)) - grid.frames(at: Double(origin))
+        let limit = loop ? Int64(length.rounded()) : grid.frame(at: end) - zero
+        phase = max(0, min(limit, Int64(elapsed.rounded()) - zero))
         let delay = max(0, start)
         let offset = region.firstFrame + max(0, -start)
         let count = min(region.endFrame - offset, limit - delay)
