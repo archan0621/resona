@@ -94,7 +94,6 @@ struct MixerView: View {
             var next = [UUID: StereoPeak]()
             var master = StereoPeak()
             for source in [piano, preview] {
-                source.levels.update()
                 for (id, peak) in source.levels.tracks { next[id, default: StereoPeak()].combine(peak) }
                 master.combine(source.levels.master)
             }
