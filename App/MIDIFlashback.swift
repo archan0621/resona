@@ -34,7 +34,7 @@ struct MIDIFlashback {
         let idle = tick == nil
         if case let .control(kind, value) = event {
             let amount = min(kind.range.upperBound, max(kind.range.lowerBound, value))
-            guard expression[kind, default: 0] != amount else { return }
+            guard expression[kind, default: kind.neutral] != amount else { return }
             expression[kind] = amount
             // Wheel motion before the first key or between phrases sets the next initial state.
             guard available, finished == nil, idle == (origin != nil), self.cycle == cycle,
@@ -55,7 +55,7 @@ struct MIDIFlashback {
                 }
                 finished = nil
                 if pedal { take.receive(.pedal(true), at: 0) }
-                for (kind, value) in expression where value != 0 {
+                for (kind, value) in expression where value != kind.neutral {
                     take.receive(.control(kind, value), at: tick.map { $0 - cycleOffset } ?? 0)
                 }
             }

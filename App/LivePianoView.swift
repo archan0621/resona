@@ -28,6 +28,7 @@ struct LivePianoView: View {
     @State private var expression = MIDIExpression()
     @State private var bendSource: MIDIHeldKeys.Origin?
     @State private var modSource: MIDIHeldKeys.Origin?
+    @State private var controlSources: [MIDIControlPoint.Kind: MIDIHeldKeys.Origin] = [:]
     @State private var mousePitch: UInt8?
     @State private var audioError: String?
     @State private var autoStep = false
@@ -67,7 +68,14 @@ struct LivePianoView: View {
                 case .modulation(let value):
                     modSource = origin
                     expression.modulation = value
+                case .controller(let kind, let value):
+                    controlSources[kind] = origin
+                    expression[kind] = value
                 case .resetControllers, .reset:
+                    if controlSources[.expression] == origin {
+                        expression[.expression] = MIDIControlPoint.Kind.expression.neutral
+                        controlSources[.expression] = nil
+                    }
                     if bendSource == origin { expression.bend = 0; bendSource = nil }
                     if modSource == origin { expression.modulation = 0; modSource = nil }
                 default: break
@@ -75,6 +83,10 @@ struct LivePianoView: View {
                 if case .reset = action { step.cancel() }
                 play(held.route(action, from: origin))
             case .disconnect(let source):
+                for (kind, owner) in controlSources where owner.source == source {
+                    expression[kind] = kind.neutral
+                    controlSources[kind] = nil
+                }
                 if bendSource?.source == source { expression.bend = 0; bendSource = nil }
                 if modSource?.source == source { expression.modulation = 0; modSource = nil }
                 step.cancel()
@@ -372,8 +384,9 @@ struct LivePianoView: View {
         guard expression != prior else { return }
         piano.setExpression(expression)
         let track = soundingTrack ?? part.id
-        if prior.bend != expression.bend { receive(.control(.bend, expression.bend), track) }
-        if prior.modulation != expression.modulation { receive(.control(.modulation, expression.modulation), track) }
+        for kind in MIDIControlPoint.Kind.allCases where prior[kind] != expression[kind] {
+            receive(.control(kind, expression[kind]), track)
+        }
     }
 
     private func resetExpression() {
@@ -381,6 +394,7 @@ struct LivePianoView: View {
         expression = MIDIExpression()
         bendSource = nil
         modSource = nil
+        controlSources.removeAll()
         publishExpression(from: prior)
     }
 

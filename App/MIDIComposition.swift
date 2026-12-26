@@ -428,8 +428,9 @@ struct MIDIComposition: Codable, Equatable, Sendable {
                 let value = point.value + 8192
                 events.append(Event(tick: point.tick, order: 2,
                                     bytes: [0xE0 | channel, UInt8(value & 127), UInt8(value >> 7)]))
-            case .modulation:
-                events.append(Event(tick: point.tick, order: 3, bytes: [0xB0 | channel, 1, UInt8(point.value)]))
+            default:
+                events.append(Event(tick: point.tick, order: 3,
+                                    bytes: [0xB0 | channel, UInt8(point.kind.rawValue), UInt8(point.value)]))
             }
         }
         for note in part.playbackNotes {
@@ -616,9 +617,9 @@ struct PlaybackWindow {
     private func controls(_ part: MIDITrack) -> [MIDIControlPoint] {
         var points = part.clippedControls(to: range)
         guard looping else { return points }
-        for kind in [MIDIControlPoint.Kind.bend, .modulation] {
+        for kind in MIDIControlPoint.Kind.allCases {
             if let first = points.first(where: { $0.kind == kind }), first.tick > 0 {
-                points.insert(MIDIControlPoint(tick: 0, kind: kind, value: 0), at: 0)
+                points.insert(MIDIControlPoint(tick: 0, kind: kind, value: kind.neutral), at: 0)
             }
         }
         return points
@@ -633,8 +634,9 @@ struct PlaybackWindow {
             case .bend:
                 let event = AVMIDIPitchBendEvent(channel: channel, value: UInt32(point.value + 8192))
                 track.addEvent(event, at: beat)
-            case .modulation:
-                let event = AVMIDIControlChangeEvent(channel: channel, messageType: .modWheel, value: UInt32(point.value))
+            default:
+                guard let type = AVMIDIControlChangeMessageType(rawValue: point.kind.rawValue) else { return }
+                let event = AVMIDIControlChangeEvent(channel: channel, messageType: type, value: UInt32(point.value))
                 track.addEvent(event, at: beat)
             }
         }
@@ -697,10 +699,7 @@ struct PlaybackWindow {
         let at = looping && tick == range.upperBound ? range.lowerBound : max(range.lowerBound, min(tick, range.upperBound - 1))
         var value = MIDIExpression()
         for point in part.clippedControls(to: at..<(at + 1)) {
-            switch point.kind {
-            case .bend: value.bend = point.value
-            case .modulation: value.modulation = point.value
-            }
+            value[point.kind] = point.value
         }
         return value
     }
@@ -851,7 +850,7 @@ final class MIDITransport: ObservableObject {
                     window.replace(before, with: after, on: track, previousWindow: previousWindow)
                 }
                 if controlsChanged {
-                    chaseControls(after, sampler: sampler, window: window, bpm: song.bpm)
+                    chaseControls(after, sampler: sampler, window: window, bpm: song.bpm, previous: before)
                 }
                 if notesChanged {
                     chase(before, after, sampler: sampler, window: window, bpm: song.bpm)
@@ -939,11 +938,17 @@ final class MIDITransport: ObservableObject {
         for player in next { player.node.play(at: at) }
     }
 
-    private func chaseControls(_ part: MIDITrack, sampler: AVAudioUnitSampler, window: PlaybackWindow, bpm: Int) {
+    private func chaseControls(_ part: MIDITrack, sampler: AVAudioUnitSampler, window: PlaybackWindow,
+                               bpm: Int, previous: MIDITrack? = nil) {
         let value = window.expression(part, at: tick(bpm: bpm))
+        // Reset removed lanes, but leave a patch's untouched controller defaults alone.
+        var lanes = Set(part.controls.map(\.kind))
+        if let previous { lanes.formUnion(previous.controls.map(\.kind)) }
         for channel: UInt8 in [0, 1] {
             sampler.sendPitchBend(value.pitchBendValue, onChannel: channel)
-            sampler.sendController(1, withValue: UInt8(value.modulation), onChannel: channel)
+            for kind in lanes where kind != .bend {
+                sampler.sendController(UInt8(kind.rawValue), withValue: UInt8(value[kind]), onChannel: channel)
+            }
         }
     }
 
@@ -1106,6 +1111,7 @@ final class MIDITransport: ObservableObject {
                                             origin: origin,
                                             cycle: cycle, levels: levels, elapsedTicks: Double(offset))
         levels.apply(composition)
+        try levels.checkInserts()
         levels.monitor(engine)
         clickEnd = end
         clickTrack = try Self.addClick(to: sequencer, engine: engine, range: cycle ?? start..<end,
@@ -1209,6 +1215,7 @@ final class MIDITransport: ObservableObject {
         let (engine, sequencer, _) = try makeGraph(composition, levels: channels)
         let players = try StemPlayer.attach(to: engine, song: composition, levels: channels)
         channels.apply(composition)
+        try channels.checkInserts()
         let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 2)!
         try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 4096)
         try engine.start()
@@ -1371,6 +1378,7 @@ final class MIDILivePiano {
             trackID = part.id
         }
         apply(mix)
+        try levels.checkInserts()
         if let graph, !graph.engine.isRunning {
             try graph.engine.start()
             setExpression(expression)
@@ -1415,13 +1423,21 @@ final class MIDILivePiano {
     }
 
     func setSustain(_ enabled: Bool) {
-        graph?.sampler.sendController(64, withValue: enabled ? 127 : 0, onChannel: 0)
+        expression[.sustain] = enabled ? 127 : 0
+        graph?.sampler.sendController(64, withValue: UInt8(expression[.sustain]), onChannel: 0)
     }
 
     func setExpression(_ value: MIDIExpression) {
+        // Pedal ownership is merged separately across hardware and typing keys.
+        let pedal = expression[.sustain]
+        for kind in MIDIControlPoint.Kind.allCases where kind != .bend && kind != .sustain {
+            if value[kind] != kind.neutral || value[kind] != expression[kind] {
+                graph?.sampler.sendController(UInt8(kind.rawValue), withValue: UInt8(value[kind]), onChannel: 0)
+            }
+        }
         expression = value
+        expression[.sustain] = pedal
         graph?.sampler.sendPitchBend(value.pitchBendValue, onChannel: 0)
-        graph?.sampler.sendController(1, withValue: UInt8(value.modulation), onChannel: 0)
     }
 
     func silence() {
@@ -1467,7 +1483,7 @@ extension MIDIComposition {
 
         var errorDescription: String? {
             switch self {
-            case .empty: "No notes, pitch bend or modulation events were found."
+            case .empty: "No supported MIDI notes or controller events were found."
             case .unsupported: "Choose a format 0 or 1 Standard MIDI file."
             case .unsupportedTempo: "This MIDI file contains an invalid tempo or a tempo outside 4–999 BPM."
             case .unsupportedMeter: "This MIDI file uses an invalid or unsupported time signature."
@@ -1509,13 +1525,17 @@ extension MIDIComposition {
                     switch control.messageType.rawValue {
                     case 0 where channels[control.channel]?.notes.isEmpty != false:
                         channels[control.channel, default: MIDITrack()].variation = UInt8(control.value)
-                    case 1:
-                        controls[control.channel, default: []].append(
-                            MIDIControlPoint(tick: start, kind: .modulation, value: Int(control.value)))
                     case 121:
-                        controls[control.channel, default: []].append(MIDIControlPoint(tick: start, kind: .bend, value: 0))
-                        controls[control.channel, default: []].append(MIDIControlPoint(tick: start, kind: .modulation, value: 0))
-                    default: break
+                        // Reset All Controllers leaves channel volume and pan unchanged.
+                        for kind in [MIDIControlPoint.Kind.bend, .modulation, .expression, .sustain] {
+                            controls[control.channel, default: []].append(
+                                MIDIControlPoint(tick: start, kind: kind, value: kind.neutral))
+                        }
+                    default:
+                        if let kind = MIDIControlPoint.Kind(rawValue: control.messageType.rawValue), kind != .bend {
+                            controls[control.channel, default: []].append(
+                                MIDIControlPoint(tick: start, kind: kind, value: Int(control.value)))
+                        }
                     }
                 }
                 if let change = event as? AVMIDIProgramChangeEvent {
@@ -1585,8 +1605,12 @@ struct MIDITake {
     private var held: [Int: Int] = [:]
     private var deferred: Set<Int> = []
     private var sustaining = false
+    private var recordPedal = false
 
-    init(endTick: Int) { self.endTick = endTick }
+    init(endTick: Int, recordPedal: Bool = false) {
+        self.endTick = endTick
+        self.recordPedal = recordPedal
+    }
 
     init(bars: Int) {
         endTick = bars * MIDIComposition.ticksPerBar
@@ -1607,6 +1631,10 @@ struct MIDITake {
             if sustaining { deferred.insert(pitch) }
             else { release(pitch, at: time) }
         case let .pedal(down):
+            if recordPedal {
+                receive(.control(.sustain, down ? 127 : 0), at: time)
+                return
+            }
             sustaining = down
             if !down {
                 for pitch in deferred { release(pitch, at: time) }

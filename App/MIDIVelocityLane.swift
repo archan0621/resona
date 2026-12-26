@@ -175,12 +175,20 @@ enum MIDILaneParameter: String, CaseIterable {
     case velocity = "Note Velocity"
     case bend = "Pitch Bend"
     case modulation = "Modulation · CC1"
+    case volume = "Volume · CC7"
+    case pan = "Pan · CC10"
+    case expression = "Expression · CC11"
+    case sustain = "Sustain · CC64"
 
     var shortName: String {
         switch self {
         case .velocity: "Vel"
         case .bend: "PB"
         case .modulation: "CC1"
+        case .volume: "CC7"
+        case .pan: "CC10"
+        case .expression: "CC11"
+        case .sustain: "CC64"
         }
     }
 
@@ -189,6 +197,10 @@ enum MIDILaneParameter: String, CaseIterable {
         case .velocity: nil
         case .bend: .bend
         case .modulation: .modulation
+        case .volume: .volume
+        case .pan: .pan
+        case .expression: .expression
+        case .sustain: .sustain
         }
     }
 }
@@ -212,7 +224,7 @@ struct MIDILaneMenu: View {
         }
         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
         .accessibilityLabel("MIDI Parameter").accessibilityValue(parameter.rawValue)
-        .help("Choose note velocity, pitch bend or modulation")
+        .help("Choose note velocity, pitch bend or a MIDI controller")
     }
 }
 
@@ -235,7 +247,7 @@ struct MIDIControllerLane: View {
     var body: some View {
         let points = song.current.expandedControls.filter { $0.kind == kind }
         let live = recording.filter { $0.kind == kind }
-        let current = points.last { Double($0.tick) * scale <= playhead }?.value ?? 0
+        let current = points.last { Double($0.tick) * scale <= playhead }?.value ?? kind.neutral
         HStack(spacing: 0) {
             VStack(spacing: 5) {
                 MIDILaneMenu(parameter: $parameter)
@@ -293,7 +305,8 @@ struct MIDIControllerLane: View {
         }
         let fraction = min(1, max(0, (location.y - inset) / max(1, size.height - 2 * inset)))
         let raw = Double(kind.range.upperBound) - fraction * Double(kind.range.upperBound - kind.range.lowerBound)
-        let value = kind == .bend && abs(fraction - 0.5) < 0.025 ? 0 : Int(raw.rounded())
+        let centered = (kind == .bend || kind == .pan) && abs(fraction - 0.5) < 0.025
+        let value = centered ? kind.neutral : Int(raw.rounded())
         readout = value
         var track = song.current
         stroke?.draw(&track, tick: tick, value: value, tolerance: Int(4 / scale))
@@ -314,9 +327,9 @@ struct MIDIControllerLane: View {
 
     private func drawGrid(_ context: inout GraphicsContext, size: CGSize) {
         MIDIRollGrid(song: song, beatWidth: beatWidth).drawLines(in: &context, size: size, scrollX: scrollX)
-        for value in [kind.range.lowerBound, kind.range.upperBound, 0] {
+        for value in [kind.range.lowerBound, kind.range.upperBound, kind == .sustain ? 64 : kind.neutral] {
             context.fill(Path(CGRect(x: 0, y: height(value, in: size), width: size.width, height: 1)),
-                         with: .color(.white.opacity(value == 0 ? 0.23 : 0.12)))
+                         with: .color(.white.opacity(value == kind.neutral ? 0.23 : 0.12)))
         }
     }
 
@@ -326,7 +339,7 @@ struct MIDIControllerLane: View {
         let right = min(size.width, (initial ? end : min(end, playhead)) - scrollX)
         guard right >= 0 else { return }
         var line = Path()
-        var y = height(0, in: size)
+        var y = height(kind.neutral, in: size)
         let zero = y
         var handles = Path()
         var lastX = -10.0

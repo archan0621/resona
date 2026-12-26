@@ -232,7 +232,7 @@ extension MIDIExpressionTests {
         XCTAssertEqual(imported.current.name, "Expression")
         XCTAssertEqual(imported.current.sourceChannel, 14)
         XCTAssertEqual(imported.current.program, 41)
-        XCTAssertThrowsError(try MIDIComposition.readMIDI(file([[0, 0xC5, 21, 0, 0xB5, 7, 100]]))) { error in
+        XCTAssertThrowsError(try MIDIComposition.readMIDI(file([[0, 0xC5, 21, 0, 0xB5, 70, 100]]))) { error in
             guard case MIDIComposition.ImportError.empty = error else { return XCTFail("Expected an empty file error") }
         }
     }

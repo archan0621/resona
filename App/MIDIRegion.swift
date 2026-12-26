@@ -386,7 +386,7 @@ extension MIDITrack {
         let initial = MIDIControlPoint.state(expandedControls, before: block.startTick)
         let existing = Set(controls.filter { $0.tick == newTick }.map(\.kind))
         controls = controls.compactMap { point in
-            guard point.tick == oldTick, point.value == 0 || point.value == initial[point.kind] else { return point }
+            guard point.tick == oldTick, point.value == point.kind.neutral || point.value == initial[point.kind] else { return point }
             return existing.contains(point.kind) ? nil : MIDIControlPoint(tick: newTick, kind: point.kind, value: point.value)
         }
     }
@@ -399,7 +399,7 @@ extension MIDITrack {
             ($0.endTick, MIDIControlPoint.state(playback, before: $0.startTick))
         })
         controls.removeAll { point in
-            if let state = initial[point.tick], point.value == 0 || point.value == state[point.kind] { return true }
+            if let state = initial[point.tick], point.value == point.kind.neutral || point.value == state[point.kind] { return true }
             return blocks.contains { $0.ticks.contains(point.tick) }
         }
     }
@@ -418,11 +418,11 @@ extension MIDITrack {
             let restore = MIDIControlPoint.state(destination, before: end)
             result.removeAll { (start..<end).contains($0.tick) }
             for kind in MIDIControlPoint.Kind.allCases {
-                if previous[kind, default: 0] != 0 && !slice.points.contains(where: { $0.kind == kind && $0.tick == 0 }) {
-                    result.append(MIDIControlPoint(tick: start, kind: kind, value: 0))
+                if previous[kind, default: kind.neutral] != kind.neutral && !slice.points.contains(where: { $0.kind == kind && $0.tick == 0 }) {
+                    result.append(MIDIControlPoint(tick: start, kind: kind, value: kind.neutral))
                 }
-                let value = restore[kind, default: 0]
-                if slice.ending[kind, default: 0] != value && !destination.contains(where: { $0.tick == end && $0.kind == kind }) {
+                let value = restore[kind, default: kind.neutral]
+                if slice.ending[kind, default: kind.neutral] != value && !destination.contains(where: { $0.tick == end && $0.kind == kind }) {
                     result.append(MIDIControlPoint(tick: end, kind: kind, value: value))
                 }
             }

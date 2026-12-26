@@ -2,7 +2,17 @@ import Foundation
 
 struct MIDIControlPoint: Codable, Equatable, Sendable {
     enum Kind: Int, Codable, CaseIterable, Sendable {
-        case bend, modulation
+        // Existing project values 0 and 1 remain stable. Other cases use the MIDI CC number.
+        case bend = 0, modulation = 1, volume = 7, pan = 10, expression = 11, sustain = 64
+
+        var neutral: Int {
+            switch self {
+            case .volume: 100
+            case .pan: 64
+            case .expression: 127
+            case .bend, .modulation, .sustain: 0
+            }
+        }
 
         var range: ClosedRange<Int> {
             self == .bend ? -8192...8191 : 0...127
@@ -44,7 +54,9 @@ struct MIDIControlPoint: Codable, Equatable, Sendable {
             }
         }
         let initial = Kind.allCases.compactMap { kind -> Self? in
-            guard let value = state[kind], value != 0 else { return nil }
+            // An explicit centered pan or channel volume still overrides the
+            // destination instrument's initial state, including for selected exports.
+            guard let value = state[kind], value != kind.neutral || kind.neutral != 0 else { return nil }
             return Self(tick: 0, kind: kind, value: value)
         }
         return initial.isEmpty ? result : ordered(initial + result)
@@ -77,11 +89,9 @@ extension MIDITrack {
 extension MIDITake {
     mutating func seedExpression(_ expression: MIDIExpression, at tick: Int) {
         guard notes.isEmpty else { return }
-        if expression.bend != 0 && !controls.contains(where: { $0.kind == .bend }) {
-            receive(.control(.bend, expression.bend), at: tick)
-        }
-        if expression.modulation != 0 && !controls.contains(where: { $0.kind == .modulation }) {
-            receive(.control(.modulation, expression.modulation), at: tick)
+        for kind in MIDIControlPoint.Kind.allCases where expression[kind] != kind.neutral {
+            guard !controls.contains(where: { $0.kind == kind }) else { continue }
+            receive(.control(kind, expression[kind]), at: tick)
         }
     }
 }
@@ -106,8 +116,8 @@ extension MIDITrack {
             let restore = merged.last { $0.kind == kind && $0.tick <= end }
             merged.removeAll { $0.kind == kind && (first.tick..<end).contains($0.tick) }
             merged += lane
-            if restore?.tick != end, (restore?.value ?? 0) != last.value {
-                merged.append(MIDIControlPoint(tick: end, kind: kind, value: restore?.value ?? 0))
+            if restore?.tick != end, (restore?.value ?? kind.neutral) != last.value {
+                merged.append(MIDIControlPoint(tick: end, kind: kind, value: restore?.value ?? kind.neutral))
             }
         }
         controls = merged

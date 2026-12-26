@@ -238,7 +238,7 @@ extension MIDITrack {
                     while cursor < points.count && points[cursor].tick == block.endTick {
                         let point = points[cursor]
                         cursor += 1
-                        if suppressed.contains(point.kind), point.value == 0 || point.value == state[point.kind] { continue }
+                        if suppressed.contains(point.kind), point.value == point.kind.neutral || point.value == state[point.kind] { continue }
                         state[point.kind] = point.value
                         result.append(point)
                     }
@@ -257,12 +257,12 @@ extension MIDITrack {
             let source = points[first..<cursor]
             guard !source.isEmpty else { continue }
             let resets = MIDIControlPoint.Kind.allCases.filter { kind in
-                initial[kind, default: 0] != state[kind, default: 0] &&
+                initial[kind, default: kind.neutral] != state[kind, default: kind.neutral] &&
                 !source.contains { $0.kind == kind && $0.tick == block.startTick }
             }
             for start in stride(from: block.sourceEnd, to: block.endTick, by: period) {
                 for kind in resets {
-                    let value = initial[kind, default: 0]
+                    let value = initial[kind, default: kind.neutral]
                     result.append(MIDIControlPoint(tick: start, kind: kind, value: value))
                     state[kind] = value
                 }

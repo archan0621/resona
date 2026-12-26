@@ -9,7 +9,7 @@ struct MIDIInputMessage: Sendable {
 
     enum Action: Sendable, Equatable {
         case note(UInt8, UInt8), pedal(Bool), reset
-        case pitchBend(Int), modulation(Int), resetControllers
+        case pitchBend(Int), modulation(Int), controller(MIDIControlPoint.Kind, Int), resetControllers
     }
 
     init?(_ message: MIDIUniversalMessage) {
@@ -28,6 +28,9 @@ struct MIDIInputMessage: Sendable {
             guard voice.controlChange.data < 128 else { return nil }
             switch voice.controlChange.index {
             case 1: action = .modulation(Int(voice.controlChange.data))
+            case 7, 10, 11:
+                guard let kind = MIDIControlPoint.Kind(rawValue: Int(voice.controlChange.index)) else { return nil }
+                action = .controller(kind, Int(voice.controlChange.data))
             case 64: action = .pedal(voice.controlChange.data >= 64)
             case 120, 123: action = .reset
             case 121: action = .resetControllers
@@ -75,7 +78,7 @@ struct MIDIHeldKeys {
             let previous = !pedals.isEmpty
             if down { pedals.insert(origin) } else { pedals.remove(origin) }
             return previous == !pedals.isEmpty ? [] : [.pedal(!pedals.isEmpty)]
-        case .pitchBend, .modulation:
+        case .pitchBend, .modulation, .controller:
             return []
         case .resetControllers:
             return route(.pedal(false), from: origin)

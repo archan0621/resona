@@ -1,6 +1,26 @@
 import SwiftUI
 
 struct MIDIExpression: Equatable, Sendable {
+    private var controllers = [MIDIControlPoint.Kind: Int]()
+
+    subscript(kind: MIDIControlPoint.Kind) -> Int {
+        get {
+            switch kind {
+            case .bend: bend
+            case .modulation: modulation
+            default: controllers[kind] ?? kind.neutral
+            }
+        }
+        set {
+            let amount = min(kind.range.upperBound, max(kind.range.lowerBound, newValue))
+            switch kind {
+            case .bend: bend = amount
+            case .modulation: modulation = amount
+            default: controllers[kind] = amount == kind.neutral ? nil : amount
+            }
+        }
+    }
+
     private var wheel = 0
     private var held = [UInt16]()
     private var pointer: Int?
