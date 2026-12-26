@@ -9,6 +9,7 @@ struct MIDIEditorView: View {
     @State private var templates = false
     @State private var previousSaves = false
     @State private var projectID = UUID()
+    @State private var exportingMarkers = false
     @State private var exportFormat: TrackExport.Format?
     @AppStorage("resona.midi.groove") private var grooveData = Data()
     @State private var selectingNotes = false
@@ -704,6 +705,9 @@ struct MIDIEditorView: View {
         .sheet(isPresented: $previousSaves) {
             if let file = project.url { PreviousSavesSheet(file: file, openCopy: openCopy) }
         }
+        .sheet(isPresented: $exportingMarkers) {
+            MarkerBounceSheet(song: monitorState.mix, title: project.title)
+        }
         .sheet(item: $exportFormat) { format in
             TrackExportSheet(song: composition, title: project.title, selection: cycle ?? selectedTime ?? bounceRegions, format: format)
         }
@@ -964,6 +968,10 @@ struct MIDIEditorView: View {
                         stopPlayback()
                         exportFormat = .wav
                     }
+                    Button("Markers as Separate WAV Files…") {
+                        stopPlayback()
+                        exportingMarkers = true
+                    }.disabled(!audible || composition.markers.isEmpty)
                     Button("Send to Auto Master…") { chooseBounce(mastering: true) }
                         .disabled(!audible)
                 } label: {
@@ -4558,6 +4566,11 @@ private extension MIDIEditorView {
             reason: composition.stems.isEmpty && !composition.tracks.contains(where: \.hasPlayingNotes) ? "Add notes or audio first" : nil) {
             stopPlayback()
             exportFormat = .wav
+        }
+        add("markerWav", "Markers as Separate WAV Files", "Export", "마커별 구간 오디오 추출 bounce",
+            reason: composition.markers.isEmpty ? "Add a marker first" : sound) {
+            stopPlayback()
+            exportingMarkers = true
         }
         add("wav", "Export Audio WAV", "Export", "오디오 내보내기 추출 바운스 bounce", reason: sound) { chooseBounce(mastering: false) }
         add("bounce", "Bounce Track in Place", "Export", "트랙 바운스 오디오 변환", reason: composition.current.hasPlayingNotes ? nil : "Choose a track with notes") {
