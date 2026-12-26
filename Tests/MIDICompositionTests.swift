@@ -2095,8 +2095,11 @@ extension MIDICompositionTests {
         XCTAssertLessThan(output[(start + 11027)...].map(abs).max() ?? 1, 0.0001)
         XCTAssertGreaterThan(output[start..<(start + 11025)].map(abs).max() ?? 0, 0.35)
         let seek = try XCTUnwrap(StemPlayer.attach(to: AVAudioEngine(), song: song, origin: 720).first)
-        XCTAssertEqual(seek.offset, 11026)
-        XCTAssertEqual(seek.count, 5512)
+        // Tick 720 is frame 33075. The trimmed audio starts on frame 27563,
+        // so seeking skips 5512 played samples, including the rounded half frame only once.
+        let skipped: Int64 = 33075 - 27563
+        XCTAssertEqual(seek.offset, both.firstFrame + skipped)
+        XCTAssertEqual(Int64(seek.count), both.visibleFrames - skipped)
         try song.editAudio(both.id, .restore)
         XCTAssertEqual(song.stems[0], full)
         XCTAssertEqual(try Data(contentsOf: source), bytes)
