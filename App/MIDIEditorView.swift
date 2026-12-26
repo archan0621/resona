@@ -7,6 +7,7 @@ struct MIDIEditorView: View {
     @ObservedObject var handoff: MasterHandoff
     @State private var projectID = UUID()
     @State private var exportingTracks = false
+    @AppStorage("resona.midi.groove") private var grooveData = Data()
     @State private var showsEvents = false
     @State private var bounceRequest: BounceRequest?
     @State private var wavName = ""
@@ -2762,6 +2763,32 @@ struct MIDIEditorView: View {
         }
     }
 
+    @ViewBuilder
+    private var grooveMenu: some View {
+        Menu("Groove") {
+            ForEach([240, 120], id: \.self) { step in
+                Button("Capture Selection at 1/\(1920 / step)") {
+                    let selection = QuantizeSelection(notes: selectedNotes, time: selectedTime, regions: selectedRegions)
+                    guard let groove = MIDIGroove(song: composition, selection: selection, step: step),
+                          let data = try? JSONEncoder().encode(groove) else {
+                        errorMessage = "Select unmuted source notes to capture a groove."
+                        return
+                    }
+                    grooveData = data
+                }
+            }
+            if let groove = MIDIGroove.read(grooveData) {
+                Divider()
+                Text("1/\(1920 / groove.step) · \(groove.pulses.count) positions per bar")
+                ForEach([50, 75, 100], id: \.self) { strength in
+                    Button("Apply Timing \(strength)%") { applyCorrection(.groove(groove, strength, false)) }
+                }
+                Button("Apply Timing and Velocity") { applyCorrection(.groove(groove, 100, true)) }
+                Button("Clear Groove") { grooveData = Data() }
+            }
+        }.disabled(!canQuantize)
+    }
+
     private func quantizeSelected() {
         applyCorrection(.time(quantization.timing(snap: snapTicks)))
     }
@@ -3728,6 +3755,7 @@ struct MIDIEditorView: View {
             }.disabled(!canChangeSelection)
             separationMenu(selectedRegions)
             Menu("Trim") { trimMenu }.disabled(!canQuantize)
+            grooveMenu
             Menu("Quantize") {
                 Button("Apply Timing", action: quantizeSelected)
                 Button("Restore Original Timing") { applyCorrection(.time(nil)) }
