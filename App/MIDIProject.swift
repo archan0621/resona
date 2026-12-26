@@ -283,6 +283,10 @@ struct ProjectActions: FocusedValueKey {
     let previous: (() -> Void)?
     let health: () -> Void
     let collect: () -> Void
+    let controlBar: Binding<Bool>
+    let customizeControlBar: () -> Void
+    let largeBeats: Binding<Bool>
+    let largeTime: Binding<Bool>
 }
 
 struct ProjectOpenMenu: View {
@@ -319,6 +323,15 @@ extension FocusedValues {
     }
 }
 
+private struct ProjectVisibilityCommand: View {
+    let name: String
+    @Binding var visible: Bool
+
+    var body: some View {
+        Button(visible ? "Hide \(name)" : "Show \(name)") { visible.toggle() }
+    }
+}
+
 struct ProjectCommands: Commands {
     @FocusedValue(\.projectActions) private var actions
 
@@ -343,6 +356,16 @@ struct ProjectCommands: Commands {
                 .keyboardShortcut("i", modifiers: [.command, .option]).disabled(actions == nil)
             Button("Import Audio Files…") { actions?.importAudio() }
                 .keyboardShortcut("i", modifiers: [.command, .shift]).disabled(actions == nil)
+        }
+        CommandGroup(after: .toolbar) {
+            Group {
+                ProjectVisibilityCommand(name: "Control Bar", visible: actions?.controlBar ?? .constant(false))
+                Button("Customize Control Bar…") { actions?.customizeControlBar() }
+                Divider()
+                ProjectVisibilityCommand(name: "Large Beats Display", visible: actions?.largeBeats ?? .constant(false))
+                ProjectVisibilityCommand(name: "Large Time Display", visible: actions?.largeTime ?? .constant(false))
+            }
+            .disabled(actions == nil)
         }
     }
 }
